@@ -18,9 +18,13 @@ host-service = { path = "tools/claude-tools/host-service" }
 host-prompt = { path = "tools/claude-tools/host-prompt" }
 test-support = { path = "tools/claude-tools/test-support" }
 anyhow = { version = "1.0", default-features = false, features = ["std"] }
+axum = { version = "0.8", default-features = false }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+http-body-util = { version = "0.1", default-features = false }
 httparse = "1.10"
+hyper = { version = "1.12", default-features = false, features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 libc = "0.2"
 nix = { version = "0.31", default-features = false }
 ratatui-core = "0.1"
@@ -29,3 +33,4 @@ serde_json = "1"
 signal-hook = { version = "0.4", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 ssh-encoding = { version = "0.3", default-features = false }
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "time"] }
