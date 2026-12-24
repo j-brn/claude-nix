@@ -28,8 +28,14 @@ pub(crate) const SETTINGS: [(&str, &str); 3] = [
     ),
 ];
 
+const DAYS: (&str, &str) = ("AGENT_SWEEP_CARGO_DAYS", "1");
+const TIMEOUT_SECS: u64 = 120;
+
 const FAKE_CARGO: &str = r#"#!/bin/sh
 printf '%s|%s|%s|%s\n' "$*" "$CARGO_NET_OFFLINE" "${RUSTC_WRAPPER-unset}" "${CARGO_BUILD_RUSTC_WRAPPER-unset}" >> '@base@/cargo.log'
+for lock in "$4/target/debug/.cargo-lock" "$4/target/debug/.cargo-build-lock"; do
+    [ -e "$lock" ] && { flock -n "$lock" true; echo "$?" >> '@base@/lock.log'; }
+done
 touch "$4/target/swept"
 touch "$4/escaped" 2>/dev/null
 true
@@ -50,6 +56,14 @@ pub(crate) struct Fixture {
 impl Fixture {
     pub(crate) fn new() -> Option<Self> {
         (!no_userns_mounts()).then(Self::without_namespaces)
+    }
+
+    pub(crate) fn main_checkout() -> Option<Self> {
+        let f = Self::new()?;
+
+        cargo_target(&f.repo);
+
+        Some(f)
     }
 
     pub(crate) fn without_namespaces() -> Self {
@@ -110,10 +124,10 @@ impl Fixture {
         // The worker may exit before it reads the scan, and the input fits in the pipe.
         let _ = child.stdin.take().unwrap().write_all(input);
 
-        if !wait_until(|| child.try_wait().unwrap().is_some(), 60) {
+        if !wait_until(|| child.try_wait().unwrap().is_some(), TIMEOUT_SECS) {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("{command:?} did not finish within 60 s");
+            panic!("{command:?} did not finish within {TIMEOUT_SECS} s");
         }
 
         let status = child.wait().unwrap();
@@ -176,6 +190,10 @@ impl Fixture {
         assert!(run.status.success(), "backdate: {}", run.stderr);
     }
 
+    pub(crate) fn backdate_target(&self) {
+        self.backdate(&self.repo.join("target"));
+    }
+
     pub(crate) fn sweep(&self, args: &[&str], scan: &[&str]) -> Run {
         self.sweep_env(&[], args, scan)
     }
@@ -201,6 +219,16 @@ impl Fixture {
         assert!(run.status.success(), "sweep failed: {}", run.stderr);
 
         run.stdout
+    }
+
+    /// Sweeps with a limit that makes cargo output old when it was backdated.
+    pub(crate) fn sweep_old_output(&self, args: &[&str], scan: &[&str]) -> Run {
+        let args = [args, &[self.root.to_str().unwrap()]].concat();
+        let run = self.sweep_env(&[DAYS], &args, scan);
+
+        assert!(run.status.success(), "sweep failed: {}", run.stderr);
+
+        run
     }
 
     pub(crate) fn sweep_with(&self, scan: &[&str]) -> String {
@@ -240,10 +268,68 @@ fn unlock(path: &Path) {
     }
 }
 
+pub(crate) fn cargo_target(project: &Path) -> PathBuf {
+    let target = project.join("target");
+
+    fs::create_dir_all(&target).unwrap();
+    fs::write(project.join("Cargo.toml"), "").unwrap();
+    fs::write(target.join("CACHEDIR.TAG"), "").unwrap();
+
+    target
+}
+
 pub(crate) fn cargo_profile_dir(dir: &Path) {
     fs::create_dir_all(dir.join(".fingerprint")).unwrap();
     fs::write(dir.join(".fingerprint/marker"), "x\n").unwrap();
     fs::write(dir.join("binary"), "x\n").unwrap();
+}
+
+// A build unit as cargo 1.100 and later write it; `deps` are the hashes of other units.
+pub(crate) fn cargo_unit(profile: &Path, name: &str, hash: u64, deps: &[u64]) -> PathBuf {
+    let unit = profile.join(format!("build/{name}/{hash:016x}"));
+
+    fs::create_dir_all(unit.join("fingerprint")).unwrap();
+    fs::create_dir_all(unit.join("out")).unwrap();
+    fs::write(profile.join(".cargo-lock"), "").unwrap();
+    fs::write(profile.join(".cargo-build-lock"), "").unwrap();
+    fs::write(unit.join("out/artifact"), "x\n").unwrap();
+    add_fingerprint(&unit, "lib", hash, deps);
+
+    unit
+}
+
+pub(crate) fn add_fingerprint(unit: &Path, name: &str, hash: u64, deps: &[u64]) {
+    let file = unit.join("fingerprint").join(name);
+    let deps: Vec<String> = deps
+        .iter()
+        .map(|dep| format!(r#"[1,"dep",false,{dep}]"#))
+        .collect();
+
+    fs::write(&file, format!("{:016x}", hash.swap_bytes())).unwrap();
+    fs::write(
+        file.with_extension("json"),
+        format!(r#"{{"rustc":1,"deps":[{}]}}"#, deps.join(",")),
+    )
+    .unwrap();
+}
+
+pub(crate) fn set_mode(paths: &[PathBuf], mode: u32) {
+    for path in paths {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+/// Makes 16 directories in `dir` that hold a file each. A removal in directory order likely meets
+/// one of them before any other given name, and stops there once they are read-only.
+pub(crate) fn stuck_dirs(dir: &Path) -> Vec<PathBuf> {
+    let stuck: Vec<PathBuf> = (0..16).map(|n| dir.join(format!("stuck{n}"))).collect();
+
+    for dir in &stuck {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("file"), "x\n").unwrap();
+    }
+
+    stuck
 }
 
 pub(crate) fn real(path: &Path) -> String {

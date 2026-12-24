@@ -18,7 +18,7 @@ The home module needs the NixOS module, which provides the egress filter.
 - `claude-meta [<task> [<repo>...]]`: starts a task across several repositories; `--from <handoff>` plans from a handoff, `--list` lists tasks, `--clear` deletes finished ones (needs `claude.task.enable`, which the profile sets).
 - `claude-attach <task> [<session>]`: attaches to a task's child session, or lists them (needs `claude.task.enable`).
 - `claude-gateway login|key|usage`: signs the model gateway in to claude.ai, creates its client key without a login, or prints account limits.
-- `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees under `<dir>`; a timer also runs it hourly on `claude.projectsDir`.
+- `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees and unused cargo output under `<dir>`; a timer also runs it hourly on `claude.projectsDir`.
 - `host-run '<command>'`: inside the jail, runs a command on the host after you approve it.
 - `ssh`, `scp`, `sftp`, `rsync`: inside the jail, log in as any user to a host in `claude.jail.knownHosts`. You approve each login, and a hook asks the session for a reason in `CLAUDE_SSH_REASON`.
 - `graphify`: queries a graph of the repository, which the profile builds in `graphify-out/` in the background at session start; git ignores it only where `programs.git.enable` is on.

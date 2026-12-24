@@ -27,7 +27,7 @@ in {
 
   claude-tools = craneLib.buildPackage (commonArgs // {
     inherit cargoArtifacts;
-    nativeCheckInputs = [ pkgs.git pkgs.libgit2 ];
+    nativeCheckInputs = [ pkgs.git pkgs.libgit2 pkgs.util-linux ];
   });
 
   claude-tools-clippy = craneLib.cargoClippy (commonArgs // {

@@ -122,13 +122,11 @@ fn idle_hours_setting_keeps_a_younger_worktree() {
 
 #[test]
 fn cargo_sweep_days_setting_reaches_cargo_sweep() {
-    let Some(f) = Fixture::new() else {
+    let Some(f) = Fixture::main_checkout() else {
         return;
     };
     let repo = f.repo.display();
 
-    fs::write(f.repo.join("Cargo.toml"), "").unwrap();
-    fs::create_dir_all(f.repo.join("target")).unwrap();
     assert!(
         f.sweep_idle_with("AGENT_SWEEP_CARGO_DAYS", "30")
             .contains(&format!("run cargo sweep --time 30 in {repo} ("))

@@ -11,6 +11,7 @@ use clap::builder::{PathBufValueParser, TypedValueParser};
 use host_service::absolute;
 use nix::sys::prctl::set_dumpable;
 
+mod build_output;
 mod checks;
 mod scan;
 mod sweep;

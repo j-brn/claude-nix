@@ -54,6 +54,8 @@ The jail narrows what a session can write. It does not control everything a host
 - A hard link or symlink that already exists in a read-only directory stays as it is.
 - `~/.claude.json` can change between the launcher's MCP server check and Claude Code reading it.
 - Host tools run jail-written content with your rights, for example direnv's cached files and cargo or rust-analyzer build scripts.
+- `agent-sweep` runs git in every repository below its directory, and git runs the filters a repository configures. They cannot write below that directory. The timer's service also closes off the network and the rest of the home directory. A manual run does not: a planted filter can then read your whole home directory, write to it outside the swept directory and use the network.
+- A session can keep `agent-sweep` from working, for example with a git filter that leaves processes behind or fills shared memory. That costs disk space, not data.
 - `CLAUDE_GPU=1` exposes the NVIDIA kernel driver to the jail. It keeps CUDA's compiled kernels in the cache all jails share, so one jail can change what another runs on the GPU.
 - A session start runs Graphify over the repository's content inside the jail. The graph in `graphify-out/` comes from that content, so it is untrusted data. A repository can commit its own graph, which the hook leaves alone and only the instructions tell agents not to use.
 

@@ -1,10 +1,10 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-use crate::fixture::{Fixture, IDLE_SCAN, SCAN_DONE, cargo_profile_dir, real};
+use crate::fixture::{Fixture, IDLE_SCAN, SCAN_DONE, cargo_profile_dir, cargo_unit, real};
 
 #[test]
-fn target_content_without_fingerprint_is_kept() {
+fn target_content_without_cargo_marker_is_kept() {
     let Some(f) = Fixture::new() else {
         return;
     };
@@ -19,7 +19,7 @@ fn target_content_without_fingerprint_is_kept() {
     f.sweep_idle();
     assert!(
         wt.join("target/debug/file.txt").exists(),
-        "target dir without a fingerprint marker was touched"
+        "target dir without a file that marks cargo output was touched"
     );
 }
 
@@ -68,6 +68,45 @@ fn cargo_output_and_node_modules_go_and_verify_reports_stay() {
 }
 
 #[test]
+fn newer_cargo_output_goes_and_unmarked_target_content_stays() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    let wt = f.root.join("wt-newer-cargo");
+    let target = wt.join("target");
+    let split = target.join("build-dir/debug");
+    let reports = target.join("reports/build/label/1");
+
+    f.worktree(&wt);
+    cargo_unit(&target.join("debug"), "dep", 1, &[]);
+    cargo_unit(
+        &target.join("x86_64-unknown-linux-gnu/release"),
+        "dep",
+        2,
+        &[],
+    );
+    fs::create_dir_all(split.join("build")).unwrap();
+    fs::write(split.join(".cargo-build-lock"), "").unwrap();
+    fs::create_dir_all(reports.join("fingerprint")).unwrap();
+    fs::write(reports.join("fingerprint/report.json"), "{}\n").unwrap();
+    f.backdate(&wt);
+    f.sweep_idle();
+
+    for profile in [
+        "debug",
+        "x86_64-unknown-linux-gnu/release",
+        "build-dir/debug",
+    ] {
+        assert!(!target.join(profile).exists(), "{profile} was not deleted");
+    }
+
+    assert!(
+        reports.join("fingerprint/report.json").exists(),
+        "target content that cargo did not write was deleted"
+    );
+}
+
+#[test]
 fn unreadable_directory_fails_closed() {
     let Some(f) = Fixture::new() else {
         return;
@@ -99,15 +138,11 @@ fn unreadable_directory_fails_closed() {
 
 #[test]
 fn main_checkout_gets_cargo_sweep() {
-    let Some(f) = Fixture::new() else {
+    let Some(f) = Fixture::main_checkout() else {
         return;
     };
     let log = f.base.join("cargo.log");
     let repo = f.repo.display();
-
-    fs::write(f.repo.join("Cargo.toml"), "").unwrap();
-    fs::create_dir_all(f.repo.join("target")).unwrap();
-
     let run = f.sweep(&["--dry-run", f.root.to_str().unwrap()], &IDLE_SCAN);
 
     assert!(

@@ -1,6 +1,9 @@
 use std::fs;
 
-use crate::fixture::{Fixture, cargo_profile_dir};
+use nix::sys::stat::Mode;
+use nix::unistd::mkfifo;
+
+use crate::fixture::{Fixture, IDLE_SCAN, cargo_profile_dir};
 
 #[test]
 fn broken_gitdir_is_untouched() {
@@ -66,7 +69,7 @@ fn planted_filter_cannot_write_into_another_repo() {
             "config",
             "filter.x.clean",
             &format!(
-                "touch '{}'; touch '{}/planted' 2>/dev/null; cat",
+                "ulimit -d > '{}'; touch '{}/planted' 2>/dev/null; cat",
                 ran.display(),
                 other.display()
             ),
@@ -75,9 +78,40 @@ fn planted_filter_cannot_write_into_another_repo() {
     fs::write(f.repo.join(".git/info/attributes"), "* filter=x\n").unwrap();
     f.backdate(&wt);
     f.sweep_idle();
-    assert!(ran.exists(), "the clean filter never ran");
+    assert_eq!(
+        fs::read_to_string(&ran).expect("the clean filter never ran"),
+        "1048576\n",
+        "git runs without a memory limit"
+    );
     assert!(
         !other.join("planted").exists(),
         "a probe's clean filter wrote into another repo"
+    );
+}
+
+#[test]
+fn repository_that_blocks_git_is_skipped() {
+    let Some(f) = Fixture::main_checkout() else {
+        return;
+    };
+    let blocked = f.root.join("a-blocked");
+    let head = blocked.join(".git/HEAD");
+
+    f.git(&f.repo, &["init", "-q", blocked.to_str().unwrap()]);
+    fs::remove_file(&head).unwrap();
+    mkfifo(&head, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+
+    let run = f.sweep(&[f.root.to_str().unwrap()], &IDLE_SCAN);
+
+    assert!(run.status.success(), "sweep failed: {}", run.stderr);
+    assert!(
+        run.stderr
+            .contains(&format!("skipped {}: ", blocked.display())),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        f.repo.join("target/swept").exists(),
+        "the other repository was not swept"
     );
 }

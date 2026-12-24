@@ -24,7 +24,7 @@ in
     cargoSweepDays = mkOption {
       type = types.ints.positive;
       default = 7;
-      description = "Age in days passed to `cargo sweep --time` in main checkouts; older build artifacts are deleted.";
+      description = "Age in days at which agent-sweep deletes cargo build output in main checkouts, unless a newer build depends on it. For cargo before 1.100 it leaves the choice to `cargo sweep --time`, apart from incremental data.";
     };
     defaultBranches = mkOption {
       type = types.nonEmptyListOf (types.strMatching "refs/[^[:space:]:\"'\\\\%]+");
@@ -44,6 +44,11 @@ in
           ExecStart = "${lib.getExe wrapper} ${config.claude.projectsDir}";
           Nice = 19;
           IOSchedulingClass = "idle";
+          # Ends a run that planted files make endless before the timer starts the next one.
+          TimeoutStartSec = "45min";
+          MemoryMax = "2G";
+          # The sweep goes on when only one of its git or cargo processes runs out of memory.
+          OOMPolicy = "continue";
           NoNewPrivileges = true;
           LockPersonality = true;
           RestrictAddressFamilies = "AF_UNIX";

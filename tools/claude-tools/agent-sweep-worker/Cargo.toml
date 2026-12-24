@@ -9,9 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
 host-service.workspace = true
-nix = { workspace = true, features = ["dir", "mount", "sched", "user"] }
+nix = { workspace = true, features = ["dir", "mount", "process", "resource", "sched", "signal", "user"] }
+serde.workspace = true
+serde_json.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]

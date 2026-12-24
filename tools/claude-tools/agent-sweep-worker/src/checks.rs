@@ -1,25 +1,35 @@
-//! Fail-closed filesystem and git probes: an error always reads as "found" or "blocked".
+//! Filesystem and git probes, and the limits on the child processes that run them. A filesystem
+//! probe that cannot tell answers "found" or "in use"; a git probe that cannot run is an error.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::File;
+use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
-use std::{fs, mem};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+use std::{fs, io, mem, thread};
 
 use nix::NixPath;
 use nix::errno::Errno;
-use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::fcntl::{AT_FDCWD, FcntlArg, OFlag, OpenHow, ResolveFlag, fcntl, open, openat2};
 use nix::libc;
 use nix::mount::{MsFlags, mount};
 use nix::sched::{CloneFlags, unshare};
 use nix::sys::prctl::set_dumpable;
+use nix::sys::resource::{Resource, setrlimit};
+use nix::sys::signal::{Signal, killpg};
 use nix::sys::stat::{FileStat, Mode, fstat};
-use nix::unistd::{chdir, getegid, geteuid, write};
+use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+use nix::unistd::{Pid, chdir, getegid, geteuid, write};
 use walkdir::{DirEntry, WalkDir};
+
+const GIT_TIME_LIMIT: Duration = Duration::from_secs(30);
+const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(2);
+const MAX_CHILD_DATA_BYTES: u64 = 1 << 30;
 
 pub(crate) fn is_owned(path: &Path) -> bool {
     let euid = geteuid().as_raw();
@@ -54,9 +64,10 @@ fn found(path: &Path, min_depth: usize, prune: &[&Path], hit: impl Fn(&DirEntry)
         .any(|entry| entry.map_or(true, |entry| hit(&entry)))
 }
 
-pub(crate) fn is_artifact_dir(root: &Path, path: &Path, wt: &Path) -> bool {
-    if path.is_symlink() || !path.is_dir() {
-        return false;
+/// Whether `path` is a real directory of the worktree `wt` without files that git tracks.
+pub(crate) fn is_artifact_dir(root: &Path, path: &Path, wt: &Path) -> io::Result<bool> {
+    if !is_real_dir(path) {
+        return Ok(false);
     }
 
     prints_nothing(
@@ -72,7 +83,7 @@ pub(crate) fn can_remove(
     repo: &Path,
     stripped: &[PathBuf],
     branches: &[String],
-) -> bool {
+) -> io::Result<bool> {
     let mut status = git(root, wt);
 
     status.args(["status", "--porcelain", "--ignored", "--", "."]);
@@ -81,18 +92,24 @@ pub(crate) fn can_remove(
         status.arg(pathspec(":(exclude,literal)", path, wt));
     }
 
-    prints_nothing(&mut status) && is_merged(root, wt, repo, branches) && !has_git_below(wt, 2)
+    Ok(prints_nothing(&mut status)?
+        && is_merged(root, wt, repo, branches)?
+        && !has_git_below(wt, 2))
 }
 
-fn is_merged(root: &Path, wt: &Path, repo: &Path, branches: &[String]) -> bool {
-    let Some(base) = branches
-        .iter()
-        .find(|name| succeeds(git(root, repo).args(["show-ref", "-q", "--verify", name])))
-    else {
-        return false;
-    };
+fn is_merged(root: &Path, wt: &Path, repo: &Path, branches: &[String]) -> io::Result<bool> {
+    for name in branches {
+        if prints_nothing(git(root, repo).args(["show-ref", "-q", "--verify", name]))? {
+            return prints_nothing(git(root, wt).args([
+                "merge-base",
+                "--is-ancestor",
+                "HEAD",
+                name,
+            ]));
+        }
+    }
 
-    succeeds(git(root, wt).args(["merge-base", "--is-ancestor", "HEAD", base]))
+    Ok(false)
 }
 
 pub(crate) fn git(root: &Path, dir: &Path) -> Command {
@@ -107,14 +124,15 @@ pub(crate) fn git(root: &Path, dir: &Path) -> Command {
         "-C",
     ])
     .arg(dir)
+    .env("GIT_NO_LAZY_FETCH", "1")
     .stdin(Stdio::null());
     confined(&mut git, root, &[]);
 
     git
 }
 
-/// Makes `command` run in its own user and mount namespace, where `root` is read-only apart
-/// from the directories in `holes` below it.
+/// Makes `command` run with a memory limit in its own user and mount namespace, where `root` is
+/// read-only apart from the directories in `holes` below it.
 pub(crate) fn confined(command: &mut Command, root: &Path, holes: &[&Path]) {
     let maps = [
         (c"/proc/self/setgroups", "deny".to_owned()),
@@ -142,6 +160,11 @@ pub(crate) fn confined(command: &mut Command, root: &Path, holes: &[&Path]) {
 // Runs between fork and exec, so it makes syscalls only. The worker is not dumpable; the child
 // turns dumpable, which writing its maps needs, only once it holds no writable view of root.
 fn enter(maps: &[(&CStr, String)], holes: &[CString]) -> nix::Result<()> {
+    setrlimit(
+        Resource::RLIMIT_DATA,
+        MAX_CHILD_DATA_BYTES,
+        MAX_CHILD_DATA_BYTES,
+    )?;
     unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS)?;
     mount(
         None::<&CStr>,
@@ -270,15 +293,122 @@ pub(crate) fn open_beneath<P: ?Sized + NixPath>(
     openat2(dir, path, how)
 }
 
-pub(crate) fn succeeds(command: &mut Command) -> bool {
-    command.status().is_ok_and(|status| status.success())
+/// Opens `path`, which must be below `root`, as `open_beneath` does.
+pub(crate) fn open_below_root(root: &Path, path: &Path, flags: OFlag) -> nix::Result<OwnedFd> {
+    let rel = path.strip_prefix(root).map_err(|_| Errno::EXDEV)?;
+
+    open_beneath(open_root(root)?, rel, flags)
 }
 
-fn prints_nothing(command: &mut Command) -> bool {
-    command
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
+pub(crate) fn open_root(root: &Path) -> nix::Result<OwnedFd> {
+    open(
+        root,
+        OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+/// Reads at most `limit` bytes of the file at `path` below `root`.
+pub(crate) fn read_beneath(root: &Path, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    // O_NONBLOCK keeps a planted FIFO from stalling the sweep.
+    let file = open_below_root(root, path, OFlag::O_RDONLY | OFlag::O_NONBLOCK)?;
+    let mut content = Vec::new();
+
+    File::from(file).take(limit).read_to_end(&mut content)?;
+
+    Ok(content)
+}
+
+/// Runs `command` until it ends or has printed more than `max_output` bytes to a piped stdout,
+/// then kills what is left of its process group. Running for longer than `time_limit` is an error.
+pub(crate) fn run(
+    command: &mut Command,
+    time_limit: Duration,
+    max_output: usize,
+) -> io::Result<Output> {
+    let mut child = command.process_group(0).spawn()?;
+    let stdout = read_until_end(&mut child, time_limit, max_output);
+    // The child is not reaped yet, so this group still exists, and killing it cannot fail.
+    let _ = killpg(pid(&child), Signal::SIGKILL);
+    let status = child.wait()?;
+
+    Ok(Output {
+        status,
+        stdout: stdout?,
+        stderr: Vec::new(),
+    })
+}
+
+fn read_until_end(
+    child: &mut Child,
+    time_limit: Duration,
+    max_output: usize,
+) -> io::Result<Vec<u8>> {
+    let started = Instant::now();
+    let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+    let mut stdout = child.stdout.take();
+    let mut printed = Vec::new();
+
+    // Not a blocking read, because a process that left the group can keep the pipe open.
+    if let Some(pipe) = &stdout {
+        fcntl(pipe, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    }
+
+    loop {
+        let has_ended = waitid(Id::Pid(pid(child)), flags)? != WaitStatus::StillAlive;
+
+        if let Some(pipe) = &mut stdout {
+            let left = max_output + 1 - printed.len();
+
+            match pipe.take(left as u64).read_to_end(&mut printed) {
+                Err(err) if err.kind() != io::ErrorKind::WouldBlock => return Err(err),
+                _ => {}
+            }
+        }
+
+        if has_ended || printed.len() > max_output {
+            return Ok(printed);
+        }
+
+        if started.elapsed() > time_limit {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("a child process ran for over {} s", time_limit.as_secs()),
+            ));
+        }
+
+        thread::sleep(CHILD_POLL_INTERVAL);
+    }
+}
+
+fn pid(child: &Child) -> Pid {
+    Pid::from_raw(child.id().cast_signed())
+}
+
+/// Runs a command from `git` and returns its output, of which more than `max_output` bytes are an
+/// error.
+pub(crate) fn run_git(git: &mut Command, max_output: usize) -> io::Result<Output> {
+    let output = run(
+        git.stdout(Stdio::piped()).stderr(Stdio::null()),
+        GIT_TIME_LIMIT,
+        max_output,
+    )?;
+
+    if output.stdout.len() > max_output {
+        return Err(io::Error::other("git printed too much"));
+    }
+
+    Ok(output)
+}
+
+fn prints_nothing(git: &mut Command) -> io::Result<bool> {
+    let output = run(
+        git.stdout(Stdio::piped()).stderr(Stdio::null()),
+        GIT_TIME_LIMIT,
+        0,
+    )?;
+
+    Ok(output.status.success() && output.stdout.is_empty())
 }
 
 fn pathspec(magic: &str, path: &Path, wt: &Path) -> OsString {

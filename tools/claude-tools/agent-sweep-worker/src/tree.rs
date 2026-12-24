@@ -1,29 +1,35 @@
 //! Removes or measures a directory tree below ROOT, and formats the size.
 
 use std::ffi::CString;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::Path;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::path::{Path, PathBuf};
 
 use nix::NixPath;
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, open};
-use nix::sys::stat::{FileStat, Mode, fstat, fstatat};
+use nix::fcntl::{AtFlags, OFlag};
+use nix::sys::stat::{FileStat, fstat, fstatat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
-use crate::checks::{is_dir, open_beneath};
-
-pub(crate) fn open_root(root: &Path) -> nix::Result<OwnedFd> {
-    open(
-        root,
-        OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )
-}
+use crate::checks::{is_dir, open_beneath, open_root};
 
 // Nothing is followed out of root, through a symlink or onto another file system.
 pub(crate) fn remove_tree(root: &Path, path: &Path) -> nix::Result<u64> {
     walk_tree(root, path, true)
+}
+
+/// Removes `path`, and before the rest of it the paths in `first` that exist.
+pub(crate) fn remove_in_order(root: &Path, path: &Path, first: &[PathBuf]) -> nix::Result<u64> {
+    let mut size = 0;
+
+    for path in first {
+        size += match remove_tree(root, path) {
+            Err(Errno::ENOENT) => 0,
+            removed => removed?,
+        };
+    }
+
+    Ok(size + remove_tree(root, path)?)
 }
 
 pub(crate) fn measure(root: &Path, path: &Path) -> nix::Result<u64> {
@@ -110,7 +116,6 @@ pub(crate) fn human(bytes: u64) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
     use std::{fs, process};
 
     use super::*;
