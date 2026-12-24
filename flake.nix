@@ -53,6 +53,7 @@
           };
         in {
           homeModules.default = home;
+          nixosModules.default = ./modules/nixos;
         };
     };
 }
