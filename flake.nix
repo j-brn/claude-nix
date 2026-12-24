@@ -31,7 +31,7 @@
           # The checked derivations run their tests at build time.
           checks = packages // {
             inherit (rust) claude-tools-clippy claude-tools-fmt;
-          };
+          } // import ./checks.nix { inherit inputs pkgs lib system rust packages; };
           devShells.default = pkgs.mkShell {
             packages = [ rust.devToolchain pkgs.python3 pkgs.shellcheck pkgs.jq pkgs.libgit2 ];
             # Outside the tree, so a path: copy of the flake never carries build output.
