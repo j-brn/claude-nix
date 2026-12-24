@@ -1,0 +1,496 @@
+//! A yes/no or checklist question on the host, shown by tmux or zenity.
+
+use std::env;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use host_service::wait;
+
+use crate::answer::Answer;
+use crate::limits::{OUTPUT_LIMIT, seconds_left};
+use crate::terminal::{Terminal, option};
+
+/// A yes/no or checklist question on the host, one at a time: in a tmux session of its
+/// own on the jail session's terminal when [`Prompt::with_tmux`] applies, as a zenity
+/// dialog otherwise.
+pub struct Prompt {
+    zenity: PathBuf,
+    timeout: u32,
+    open: AtomicBool,
+    pub(crate) terminal: Option<Terminal>,
+}
+
+impl Prompt {
+    /// A prompt that runs the zenity binary at `zenity` and waits up to
+    /// `timeout` seconds for an answer.
+    pub fn new(zenity: PathBuf, timeout: u32) -> Self {
+        Self {
+            zenity,
+            timeout,
+            open: AtomicBool::new(false),
+            terminal: None,
+        }
+    }
+
+    /// Shows questions in a tmux session of their own, made through the binary at `tmux`
+    /// when one is given, that runs this executable's `prompt` subcommand (see
+    /// [`prompt_subcommand`]) and to which the jail session's client is switched for the
+    /// question. Takes effect only when the environment has `CLAUDE_JAIL_TMUX=1`, `TMUX`,
+    /// `TMUX_PANE` and an absolute `XDG_RUNTIME_DIR`; a question tmux cannot show still goes
+    /// to zenity. With a session slug in `CLAUDE_PROMPT_ORIGIN`, every title starts with it;
+    /// with an absolute path in `CLAUDE_PROMPT_DISPLAY` too, a question for a pane without a
+    /// client shows on the pane that file names instead: `TMUX` and `TMUX_PANE` of a pane on
+    /// another tmux server, one per line, in a private regular file of this user. Such a
+    /// question holds an exclusive flock on `<session slug>.prompt.lock` beside that file from
+    /// before it queues for the pane until its answer.
+    ///
+    /// [`prompt_subcommand`]: crate::prompt_subcommand
+    #[must_use]
+    pub fn with_tmux(mut self, tmux: Option<PathBuf>) -> Self {
+        self.terminal = tmux.and_then(Terminal::from_env);
+        self
+    }
+
+    /// Whether a question is on screen.
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+
+    /// Shows `text` with the extra zenity `options`, of which a tmux prompt uses only
+    /// `--title=` and `--extra-button=`; No is the default answer. A question that waited for
+    /// another on the same tmux pane is refused unshown when `alive` then says its requester
+    /// has left.
+    pub fn ask(&self, options: &[&str], text: &str, alive: &dyn Fn() -> bool) -> Answer {
+        // One question per prompt, so a flood of requests cannot stack up in the pane's queue.
+        if self.open.swap(true, Ordering::SeqCst) {
+            return Answer::Refused;
+        }
+
+        let deadline = self.deadline();
+        let titled = self.titled(options);
+        let options: Vec<&str> = titled.iter().map(String::as_str).collect();
+        let shown = self.terminal.as_ref().and_then(|terminal| {
+            terminal.show(self.timeout, "ask", &options, text, &[], deadline, alive)
+        });
+        let answer = match shown {
+            Some(Ok(reply)) => match reply.as_str() {
+                "allow" => Answer::Allowed,
+                "extra" if !option(&options, "--extra-button=").is_empty() => Answer::Extra,
+                _ => Answer::Denied,
+            },
+            Some(Err(answer)) => answer,
+            None => self.confirm(&options, text, deadline),
+        };
+
+        self.open.store(false, Ordering::SeqCst);
+
+        answer
+    }
+
+    /// Shows `text` above a checklist with the extra zenity `options` (a tmux prompt uses
+    /// only `--title=`) and one checked row per `[path, new, brief]`. `Ok` holds, per row,
+    /// whether it stayed checked; `Err` is [`Answer::Denied`] or [`Answer::Refused`] and
+    /// covers every row. Paths must be distinct and free of `|` and newlines, and no cell
+    /// may begin with `-`. A checklist that waited for another question on the same tmux
+    /// pane is refused unshown when `alive` then says its requester has left.
+    ///
+    /// # Errors
+    ///
+    /// Denied when the rows break that rule, on cancel, timeout or a missing display, and
+    /// when the answer names anything but a row's path.
+    pub fn pick(
+        &self,
+        options: &[&str],
+        text: &str,
+        rows: &[[&str; 3]],
+        alive: &dyn Fn() -> bool,
+    ) -> Result<Vec<bool>, Answer> {
+        // zenity reads a leading dash as an option; a separator, newline or repeated path makes the answer ambiguous.
+        if rows.iter().flatten().any(|cell| cell.starts_with('-'))
+            || rows.iter().any(|row| row[0].contains(['|', '\n']))
+            || rows
+                .iter()
+                .enumerate()
+                .any(|(i, row)| rows[..i].iter().any(|other| other[0] == row[0]))
+        {
+            return Err(Answer::Denied);
+        }
+
+        if self.open.swap(true, Ordering::SeqCst) {
+            return Err(Answer::Refused);
+        }
+
+        let deadline = self.deadline();
+        let titled = self.titled(options);
+        let options: Vec<&str> = titled.iter().map(String::as_str).collect();
+        let shown = self.terminal.as_ref().and_then(|terminal| {
+            let cells = rows.as_flattened();
+
+            terminal.show(self.timeout, "pick", &options, text, cells, deadline, alive)
+        });
+        let picked = match shown {
+            Some(Ok(reply)) => reply
+                .strip_prefix("pick ")
+                .and_then(|bits| {
+                    bits.bytes()
+                        .map(|bit| match bit {
+                            b'0' => Some(false),
+                            b'1' => Some(true),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<bool>>>()
+                })
+                .filter(|picked| picked.len() == rows.len())
+                .ok_or(Answer::Denied),
+            Some(Err(answer)) => Err(answer),
+            None => self
+                .checklist(&options, text, rows, deadline)
+                .ok_or(Answer::Denied),
+        };
+
+        self.open.store(false, Ordering::SeqCst);
+
+        picked
+    }
+
+    fn titled(&self, options: &[&str]) -> Vec<String> {
+        let origin = self
+            .terminal
+            .as_ref()
+            .and_then(|terminal| terminal.origin.as_ref());
+        let mut titled: Vec<String> = options
+            .iter()
+            .filter(|option| origin.is_none() || !option.starts_with("--title="))
+            .map(ToString::to_string)
+            .collect();
+
+        if let Some(origin) = origin {
+            titled.push(match option(options, "--title=") {
+                "" => format!("--title={origin}"),
+                title => format!("--title={origin}: {title}"),
+            });
+        }
+
+        titled
+    }
+
+    fn deadline(&self) -> Instant {
+        Instant::now() + Duration::from_secs(self.timeout.into())
+    }
+
+    fn confirm(&self, options: &[&str], text: &str, deadline: Instant) -> Answer {
+        let mut command = Command::new(&self.zenity);
+
+        command
+            .args(["--question", "--no-markup", "--default-cancel"])
+            .arg(format!("--timeout={}", seconds_left(deadline)))
+            .args(options)
+            .arg(format!("--text={text}"));
+
+        match self.run(command, deadline) {
+            Some((status, _)) if status.success() => Answer::Allowed,
+            // zenity prints the clicked extra button's label; GLib debug output must not count as a click.
+            Some((_, out)) => match options
+                .iter()
+                .find_map(|option| option.strip_prefix("--extra-button="))
+            {
+                Some(label) if out == format!("{label}\n").as_bytes() => Answer::Extra,
+                _ => Answer::Denied,
+            },
+            None => Answer::Denied,
+        }
+    }
+
+    fn checklist(
+        &self,
+        options: &[&str],
+        text: &str,
+        rows: &[[&str; 3]],
+        deadline: Instant,
+    ) -> Option<Vec<bool>> {
+        let mut command = Command::new(&self.zenity);
+
+        command
+            .args(["--list", "--checklist", "--separator=|", "--print-column=2"])
+            .arg(format!("--timeout={}", seconds_left(deadline)))
+            .args(options)
+            // The list dialog parses its text as Pango markup after g_strcompress.
+            .arg(format!(
+                "--text={}",
+                text.replace('\\', "\\\\")
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            ))
+            .args([
+                "--column=Start",
+                "--column=Repository",
+                "--column=New",
+                "--column=Brief",
+            ]);
+
+        for row in rows {
+            command.arg("TRUE").args(row);
+        }
+
+        let (status, out) = self.run(command, deadline)?;
+
+        if !status.success() {
+            return None;
+        }
+
+        let out = String::from_utf8(out).ok()?;
+        let mut picked = vec![false; rows.len()];
+
+        // zenity ends every answer with a newline, so one without was cut off.
+        if !out.is_empty() {
+            for token in out.strip_suffix('\n')?.split('|') {
+                picked[rows.iter().position(|row| row[0] == token)?] = true;
+            }
+        }
+
+        Some(picked)
+    }
+
+    fn run(&self, mut command: Command, deadline: Instant) -> Option<(ExitStatus, Vec<u8>)> {
+        let display = ["WAYLAND_DISPLAY", "DISPLAY"]
+            .iter()
+            .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()));
+
+        if !display {
+            return None;
+        }
+
+        wait(
+            &mut command,
+            deadline + Duration::from_secs(10),
+            OUTPUT_LIMIT,
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::fs;
+    use std::sync::Once;
+    use std::time::Instant;
+
+    use test_support::Zenity;
+
+    use super::*;
+
+    const ROWS: [[&str; 3]; 2] = [["/r/a", "new", "alpha"], ["/r/b", "", "beta"]];
+
+    pub(crate) fn zenity(name: &str) -> Zenity {
+        static DISPLAY: Once = Once::new();
+
+        // SAFETY: the Once holds every test that uses this helper until the write ends, and no other
+        // test in this binary reads the environment, so nothing reads it concurrently.
+        DISPLAY.call_once(|| unsafe { env::set_var("DISPLAY", ":test") });
+
+        let base = env::current_exe()
+            .unwrap()
+            .with_file_name(format!("prompt-{name}"));
+
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        Zenity::install(&base)
+    }
+
+    // Rounded as the prompt rounds it, so only the time the test itself spent can lower it.
+    pub(crate) fn assert_left(seconds: &str, timeout: u32, since: Instant) {
+        let spent = since.elapsed().as_millis();
+        let least = (u128::from(timeout) * 1000).saturating_sub(spent) + 500;
+        let least = u32::try_from(least / 1000).unwrap().max(1);
+        let left: u32 = seconds.parse().unwrap();
+
+        assert!(
+            (least..=timeout).contains(&left),
+            "{left} not in {least}..={timeout}"
+        );
+    }
+
+    #[test]
+    fn pick_starts_every_row_by_default() {
+        let z = zenity("default");
+        let start = Instant::now();
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&["--title=T"], "start?", &ROWS, &|| true),
+            Ok(vec![true, true])
+        );
+
+        let args = z.args();
+
+        assert_left(args[4].strip_prefix("--timeout=").unwrap(), 5, start);
+        assert_eq!(
+            args,
+            [
+                "--list",
+                "--checklist",
+                "--separator=|",
+                "--print-column=2",
+                &args[4],
+                "--title=T",
+                "--text=start?",
+                "--column=Start",
+                "--column=Repository",
+                "--column=New",
+                "--column=Brief",
+                "TRUE",
+                "/r/a",
+                "new",
+                "alpha",
+                "TRUE",
+                "/r/b",
+                "",
+                "beta",
+            ]
+        );
+    }
+
+    #[test]
+    fn pick_follows_the_selection() {
+        let z = zenity("selection");
+
+        z.set("selection", "/r/b\n");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], "start?", &ROWS, &|| true),
+            Ok(vec![false, true])
+        );
+    }
+
+    #[test]
+    fn pick_denies_a_token_that_is_no_row_path() {
+        let z = zenity("stranger");
+
+        z.set("selection", "/r/b|/r/c\n");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], "start?", &ROWS, &|| true),
+            Err(Answer::Denied)
+        );
+    }
+
+    #[test]
+    fn pick_refuses_a_cell_that_starts_with_a_dash() {
+        let z = zenity("dash");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], "start?", &[["/r/a", "", "-x"]], &|| true),
+            Err(Answer::Denied)
+        );
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn pick_escapes_markup_in_the_text() {
+        let z = zenity("markup");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], r"start <slug> & a\b?", &ROWS, &|| true),
+            Ok(vec![true, true])
+        );
+        assert!(
+            z.args()
+                .contains(&r"--text=start &lt;slug&gt; &amp; a\\b?".to_string())
+        );
+    }
+
+    #[test]
+    fn pick_takes_an_empty_answer_as_nothing_selected() {
+        let z = zenity("empty");
+
+        z.set("selection", "");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], "start?", &ROWS, &|| true),
+            Ok(vec![false, false])
+        );
+    }
+
+    #[test]
+    fn pick_denies_an_answer_without_its_newline() {
+        let z = zenity("cut");
+
+        z.set("selection", "/r/a");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], "start?", &ROWS, &|| true),
+            Err(Answer::Denied)
+        );
+    }
+
+    #[test]
+    fn pick_denies_a_selection_printed_on_zenity_timeout() {
+        let z = zenity("expired");
+
+        z.set("answer", "5");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], "start?", &ROWS, &|| true),
+            Err(Answer::Denied)
+        );
+    }
+
+    #[test]
+    fn pick_denies_on_cancel() {
+        let z = zenity("cancel");
+
+        z.set("answer", "1");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(&[], "start?", &ROWS, &|| true),
+            Err(Answer::Denied)
+        );
+    }
+
+    #[test]
+    fn pick_refuses_a_path_with_a_separator_or_newline() {
+        let z = zenity("separator");
+        let prompt = Prompt::new(z.path(), 5);
+
+        for path in ["/r/a|/r/b", "/r/a\n/r/b"] {
+            assert_eq!(
+                prompt.pick(&[], "start?", &[[path, "", "alpha"]], &|| true),
+                Err(Answer::Denied)
+            );
+        }
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn pick_refuses_a_repeated_path() {
+        let z = zenity("repeated");
+
+        assert_eq!(
+            Prompt::new(z.path(), 5).pick(
+                &[],
+                "start?",
+                &[["/r/a", "", "alpha"], ["/r/a", "", "beta"]],
+                &|| true
+            ),
+            Err(Answer::Denied)
+        );
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn pick_denies_on_timeout() {
+        let z = zenity("timeout");
+        let prompt = Prompt::new(z.path(), 0);
+
+        z.hold_prompt();
+
+        assert_eq!(
+            prompt.pick(&[], "start?", &ROWS, &|| true),
+            Err(Answer::Denied)
+        );
+        assert!(z.entered());
+        assert!(!prompt.is_open());
+    }
+}

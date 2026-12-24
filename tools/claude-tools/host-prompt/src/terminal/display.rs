@@ -1,0 +1,933 @@
+//! The session's tmux pane and server, the client that shows them and the locks prompts take.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use std::{env, fs, str, thread};
+
+use host_service::{task, wait};
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
+use nix::unistd::geteuid;
+
+use super::wire::{CONTEXT_LIMIT, digits};
+use crate::answer::Answer;
+use crate::limits::OUTPUT_LIMIT;
+
+pub(super) const TMUX_TIMEOUT: Duration = Duration::from_secs(5);
+const CAPTURE_LIMIT: usize = 1024 * 1024;
+const DISPLAY_LIMIT: u64 = 4096;
+
+pub(crate) struct Terminal {
+    pub(super) tmux: PathBuf,
+    pub(super) socket: Option<PathBuf>,
+    pub(super) server: String,
+    pub(super) pane: String,
+    pub(super) dir: PathBuf,
+    pub(super) display: Option<PathBuf>,
+    pub(crate) origin: Option<String>,
+}
+
+impl Terminal {
+    pub(crate) fn from_env(tmux: PathBuf) -> Option<Self> {
+        Self::from_vars(tmux, |name| env::var_os(name))
+    }
+
+    fn from_vars(tmux: PathBuf, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+        let var = |name: &str| var(name).filter(|value| !value.is_empty());
+        let runtime = PathBuf::from(var("XDG_RUNTIME_DIR")?);
+        let pane = var("TMUX_PANE")?.into_string().ok()?;
+        let tmux_var = var("TMUX")?;
+        let (_, server) = split_tmux(tmux_var.to_str()?)?;
+        let origin = var("CLAUDE_PROMPT_ORIGIN")
+            .and_then(|origin| origin.into_string().ok())
+            .filter(|origin| task::is_session(origin.as_bytes()));
+        // A prompt on another session's terminal must say which session asks.
+        let display = var("CLAUDE_PROMPT_DISPLAY")
+            .map(PathBuf::from)
+            .filter(|display| display.is_absolute() && origin.is_some());
+
+        if var("CLAUDE_JAIL_TMUX")? != "1"
+            || !runtime.is_absolute()
+            || !is_id(&pane, '%')
+            || !digits(server)
+        {
+            return None;
+        }
+
+        Some(Self {
+            tmux,
+            socket: None,
+            server: server.to_string(),
+            pane,
+            dir: runtime.join("claude-prompt"),
+            display,
+            origin,
+        })
+    }
+
+    pub(super) fn command(&self) -> Command {
+        let mut command = Command::new(&self.tmux);
+
+        if let Some(socket) = &self.socket {
+            command.arg("-S").arg(socket);
+        }
+
+        command
+    }
+
+    pub(super) fn displayed(&self) -> Option<Self> {
+        let mut file = host_service::open_regular(self.display.as_deref()?).ok()?;
+        let meta = file.metadata().ok()?;
+        let mut text = String::new();
+
+        if meta.uid() != geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+            || (&mut file)
+                .take(DISPLAY_LIMIT)
+                .read_to_string(&mut text)
+                .ok()? as u64
+                == DISPLAY_LIMIT
+        {
+            return None;
+        }
+
+        let (tmux, pane) = text.strip_suffix('\n')?.split_once('\n')?;
+        let (socket, server) = split_tmux(tmux)?;
+
+        if !socket.starts_with('/') || !digits(server) || !is_id(pane, '%') {
+            return None;
+        }
+
+        let target = Self {
+            tmux: self.tmux.clone(),
+            socket: Some(socket.into()),
+            server: server.to_string(),
+            pane: pane.to_string(),
+            dir: self.dir.clone(),
+            display: None,
+            origin: None,
+        };
+        // Another server may have taken over the socket path since the file was written.
+        let (status, out) = wait(
+            target
+                .command()
+                .args(["display-message", "-p", "-t"])
+                .arg(&target.pane)
+                .arg("#{pid}"),
+            Instant::now() + TMUX_TIMEOUT,
+            OUTPUT_LIMIT,
+        )?;
+
+        (status.success() && out == format!("{server}\n").as_bytes()).then_some(target)
+    }
+
+    pub(super) fn client(&self) -> Option<Client> {
+        let (status, out) = wait(
+            self.command()
+                .args(["list-clients", "-t"])
+                .arg(&self.pane)
+                .args(["-F", "#{client_activity} #{session_id} #{client_name}"]),
+            Instant::now() + TMUX_TIMEOUT,
+            OUTPUT_LIMIT,
+        )?;
+
+        if !status.success() {
+            return None;
+        }
+
+        latest_client(str::from_utf8(&out).ok()?)
+    }
+
+    pub(super) fn context(&self) -> String {
+        let capture = wait(
+            self.command()
+                .args(["capture-pane", "-p", "-t"])
+                .arg(&self.pane)
+                .args(["-S", "-500"]),
+            Instant::now() + TMUX_TIMEOUT,
+            CAPTURE_LIMIT,
+        )
+        // A capture that fills the limit was cut off, so its end is not the screen's.
+        .filter(|(status, out)| status.success() && out.len() < CAPTURE_LIMIT)
+        .map(|(_, out)| out)
+        .unwrap_or_default();
+
+        capture_text(&capture)
+    }
+
+    pub(super) fn private_dir(&self) -> Option<()> {
+        host_service::private_dir(&self.dir).then_some(())
+    }
+
+    pub(super) fn lock(&self, until: Instant) -> Option<Result<(Flock<File>, bool), Answer>> {
+        lock_until(
+            &self.dir.join(format!(
+                "{}.{}.lock",
+                self.server,
+                self.pane.trim_start_matches('%')
+            )),
+            until,
+        )
+    }
+
+    // The launcher probes it with a shared lock to show that this session waits on a prompt.
+    pub(super) fn wait_lock(&self, until: Instant) -> Option<Result<(Flock<File>, bool), Answer>> {
+        let origin = self.origin.as_ref()?;
+
+        lock_until(
+            &self
+                .display
+                .as_ref()?
+                .with_file_name(format!("{origin}.prompt.lock")),
+            until,
+        )
+    }
+
+    pub(super) fn client_until(&self, until: Instant) -> Option<Client> {
+        loop {
+            match self.client() {
+                Some(client) => return Some(client),
+                None if Instant::now() < until => thread::sleep(Duration::from_millis(100)),
+                None => return None,
+            }
+        }
+    }
+}
+
+// Only a blocking attempt follows a failed one, so a shared lock held for a moment cannot
+// make it fail.
+fn lock_until(path: &Path, until: Instant) -> Option<Result<(Flock<File>, bool), Answer>> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+
+    let file = match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+        Ok(lock) => return Some(Ok((lock, false))),
+        Err((file, Errno::EWOULDBLOCK)) => file,
+        Err(_) => return None,
+    };
+    let (sender, receiver) = mpsc::channel();
+
+    // flock cannot time out; a lock taken after the receiver gave up drops with the failed send.
+    let waiter = thread::Builder::new().spawn(move || {
+        let _ = sender.send(Flock::lock(file, FlockArg::LockExclusive));
+    });
+
+    if waiter.is_err() {
+        return Some(Err(Answer::Refused));
+    }
+
+    match receiver.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        Ok(Ok(lock)) => Some(Ok((lock, true))),
+        _ => Some(Err(Answer::Refused)),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Client {
+    pub(super) session: String,
+    pub(super) name: String,
+}
+
+fn latest_client(clients: &str) -> Option<Client> {
+    let mut latest: Option<(u64, &str, &str)> = None;
+
+    for line in clients.lines() {
+        let (activity, rest) = line.split_once(' ')?;
+        let (session, name) = rest.split_once(' ')?;
+
+        if !digits(activity)
+            || !is_id(session, '$')
+            || !name.starts_with('/')
+            || name.chars().any(char::is_control)
+        {
+            return None;
+        }
+
+        let activity = activity.parse().ok()?;
+
+        if latest.is_none_or(|(most, ..)| activity > most) {
+            latest = Some((activity, session, name));
+        }
+    }
+
+    latest.map(|(_, session, name)| Client {
+        session: session.to_string(),
+        name: name.to_string(),
+    })
+}
+
+fn capture_text(capture: &[u8]) -> String {
+    let text = String::from_utf8_lossy(capture)
+        .replace('\0', "")
+        .replace('\t', " ");
+    let text = text.trim_end();
+    let start = match text.len().checked_sub(CONTEXT_LIMIT) {
+        None | Some(0) => 0,
+        Some(cut) => text.as_bytes()[cut - 1..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(text.len(), |i| cut + i),
+    };
+
+    text[start..].to_string()
+}
+
+// TMUX is `socket,pid,session`, and the socket path may itself contain commas.
+fn split_tmux(tmux: &str) -> Option<(&str, &str)> {
+    match tmux.rsplitn(3, ',').collect::<Vec<_>>()[..] {
+        [_, pid, socket] => Some((socket, pid)),
+        _ => None,
+    }
+}
+
+pub(super) fn is_id(id: &str, sigil: char) -> bool {
+    id.strip_prefix(sigil).is_some_and(digits)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+    use nix::sys::stat::Mode;
+    use nix::unistd::mkfifo;
+    use test_support::{Tmux, Zenity, flock_waiter};
+
+    use super::*;
+    use crate::answer::Answer;
+    use crate::prompt::Prompt;
+    use crate::terminal::fixture::{KILL, ROWS, SCREEN, setup};
+
+    const META: &str = "/run/meta.sock";
+
+    fn write_display_file(path: &Path, text: &str) {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn routed(name: &str, timeout: u32) -> (Prompt, Tmux, Zenity, PathBuf, PathBuf) {
+        let (mut prompt, tmux, z, socket) = setup(name, timeout);
+        let display = socket.parent().unwrap().with_file_name("display");
+        let terminal = prompt.terminal.as_mut().unwrap();
+
+        terminal.display = Some(display.clone());
+        terminal.origin = Some("app".into());
+        write_display_file(&display, &format!("{META},88,0\n%5\n"));
+        tmux.set("list-clients", "", 0);
+        tmux.set("socket.list-clients", "1 $0 /dev/pts/5\n", 0);
+        tmux.set("socket.display-message", "88\n", 0);
+
+        (prompt, tmux, z, socket, display)
+    }
+
+    #[test]
+    fn terminal_needs_a_valid_tmux_environment() {
+        let terminal = |vars: &[(&str, &str)]| {
+            let vars: Vec<(String, OsString)> = vars
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.into()))
+                .collect();
+
+            Terminal::from_vars(PathBuf::from("/bin/tmux"), |name| {
+                vars.iter()
+                    .find(|(var, _)| var == name)
+                    .map(|(_, value)| value.clone())
+            })
+        };
+        let good = [
+            ("CLAUDE_JAIL_TMUX", "1"),
+            ("TMUX", "/run/a,b/sock,4242,0"),
+            ("TMUX_PANE", "%7"),
+            ("XDG_RUNTIME_DIR", "/run/user/1000"),
+        ];
+        let found = terminal(&good).unwrap();
+
+        assert_eq!((found.server.as_str(), found.pane.as_str()), ("4242", "%7"));
+        assert_eq!(found.dir, Path::new("/run/user/1000/claude-prompt"));
+        assert_eq!((found.display, found.origin), (None, None));
+
+        for (display, origin, routed) in [
+            ("/run/d", "app", (Some("/run/d"), Some("app"))),
+            ("run/d", "app", (None, Some("app"))),
+            ("/run/d", "app+api", (Some("/run/d"), Some("app+api"))),
+            ("/run/d", "a.b", (None, None)),
+            ("/run/d", "app+", (None, None)),
+            ("/run/d", "+api", (None, None)),
+            ("/run/d", "app+API", (None, None)),
+            ("/run/d", "#{pid}", (None, None)),
+            ("/run/d", "", (None, None)),
+        ] {
+            let vars = [
+                &good[..],
+                &[
+                    ("CLAUDE_PROMPT_DISPLAY", display),
+                    ("CLAUDE_PROMPT_ORIGIN", origin),
+                ],
+            ]
+            .concat();
+            let found = terminal(&vars).unwrap();
+
+            assert_eq!(
+                (found.display.as_deref(), found.origin.as_deref()),
+                (routed.0.map(Path::new), routed.1),
+                "{display} {origin}"
+            );
+        }
+
+        for (name, value) in [
+            ("CLAUDE_JAIL_TMUX", "yes"),
+            ("TMUX", "/run/sock,42x,0"),
+            ("TMUX", "4242,0"),
+            ("TMUX", ""),
+            ("TMUX_PANE", "7"),
+            ("TMUX_PANE", "%"),
+            ("XDG_RUNTIME_DIR", "run/user/1000"),
+        ] {
+            let mut vars = good.to_vec();
+
+            vars.retain(|(var, _)| *var != name);
+            vars.push((name, value));
+            assert!(terminal(&vars).is_none(), "{name}={value}");
+        }
+
+        for missing in good.map(|(name, _)| name) {
+            let vars: Vec<_> = good
+                .iter()
+                .copied()
+                .filter(|(name, _)| *name != missing)
+                .collect();
+
+            assert!(terminal(&vars).is_none(), "{missing}");
+        }
+    }
+
+    #[test]
+    fn display_file_must_be_a_private_regular_file_naming_a_pane() {
+        let (prompt, _tmux, _z, _, display) = routed("display-file", 5);
+        let terminal = prompt.terminal.as_ref().unwrap();
+        let good = format!("{META},88,0\n%5\n");
+        let target = terminal.displayed().unwrap();
+
+        assert_eq!(
+            (
+                target.socket.as_deref(),
+                target.server.as_str(),
+                target.pane.as_str()
+            ),
+            (Some(Path::new(META)), "88", "%5")
+        );
+
+        write_display_file(&display, "/run/a,b.sock,88,0\n%5\n");
+        assert_eq!(
+            terminal.displayed().unwrap().socket.as_deref(),
+            Some(Path::new("/run/a,b.sock"))
+        );
+
+        for text in [
+            format!("{META},88,0\n%x\n"),
+            format!("{META},88,0\n5\n"),
+            format!("{META},88,0\n%\n"),
+            format!("{META},88,0\n%5"),
+            format!("{META},88,0\n%5\n\n"),
+            format!("{META},8x,0\n%5\n"),
+            "run/meta.sock,88,0\n%5\n".into(),
+            "88,0\n%5\n".into(),
+            format!("/run/{},88,0\n%5\n", "a".repeat(4096)),
+        ] {
+            write_display_file(&display, &text);
+            assert!(terminal.displayed().is_none(), "{text:?}");
+        }
+
+        write_display_file(&display, &good);
+        fs::set_permissions(&display, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(terminal.displayed().is_none());
+
+        let real = display.with_file_name("real");
+
+        write_display_file(&real, &good);
+        fs::remove_file(&display).unwrap();
+        symlink(&real, &display).unwrap();
+        assert!(terminal.displayed().is_none());
+
+        fs::remove_file(&display).unwrap();
+        mkfifo(&display, Mode::from_bits_truncate(0o600)).unwrap();
+        assert!(terminal.displayed().is_none());
+
+        fs::remove_file(&display).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&display).unwrap();
+        assert!(terminal.displayed().is_none());
+    }
+
+    #[test]
+    fn terminal_moves_the_most_recently_active_client() {
+        let (prompt, tmux, _, _) = setup("latest", 5);
+
+        tmux.set(
+            "list-clients",
+            "5 $0 /dev/pts/1\n9 $0 /dev/pts/2\n7 $0 /dev/pts/3\n",
+            0,
+        );
+
+        let answer = thread::scope(|s| {
+            s.spawn(|| tmux.answer("allow"));
+
+            prompt.ask(&[], "run?", &|| true)
+        });
+        let calls = tmux.calls();
+
+        assert_eq!(answer, Answer::Allowed);
+        assert_eq!(calls[3], ["switch-client", "-c", "/dev/pts/2", "-t", "$1"]);
+        assert_eq!(calls[4], ["switch-client", "-c", "/dev/pts/2", "-t", "$0"]);
+    }
+
+    #[test]
+    fn terminal_shows_zenity_for_a_malformed_client_list() {
+        let (prompt, tmux, z, _) = setup("bad-client", 5);
+        let lists = [
+            "1 $0 dev/pts/9\n",
+            "1 $0 /dev/pts/\x1b9\n",
+            "1 $0 /dev/\u{9b}9\n",
+            "x $0 /dev/pts/9\n",
+            "1 0 /dev/pts/9\n",
+            "1 $0\n",
+            "2 $0 /dev/pts/9\n1 $0 pts/8\n",
+        ];
+
+        for list in lists {
+            tmux.set("list-clients", list, 0);
+            assert_eq!(
+                prompt.ask(&[], "run?", &|| true),
+                Answer::Allowed,
+                "{list:?}"
+            );
+        }
+
+        assert_eq!(z.prompts().len(), lists.len());
+        assert!(
+            tmux.calls()
+                .iter()
+                .all(|call| call.first().is_some_and(|arg| arg == "list-clients"))
+        );
+    }
+
+    fn captured(name: &str, output: &str, status: i32) -> String {
+        let (prompt, tmux, z, _) = setup(name, 5);
+
+        tmux.set("capture-pane", output, status);
+
+        let (answer, question) = thread::scope(|s| {
+            let program = s.spawn(|| tmux.answer("allow"));
+
+            (prompt.ask(&[], "run?", &|| true), program.join().unwrap())
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert!(z.args().is_empty());
+
+        question[5].clone()
+    }
+
+    #[test]
+    fn terminal_shows_the_prompt_whatever_the_capture() {
+        assert_eq!(captured("no-capture", "partial", 1), "");
+        assert_eq!(captured("nul-capture", "a\0b\tc\n\n\n", 0), "ab c");
+        assert_eq!(
+            captured("full-capture", &"x\n".repeat(CAPTURE_LIMIT / 2), 0),
+            ""
+        );
+        assert_eq!(
+            captured("under-capture", &"x\n".repeat(CAPTURE_LIMIT / 2 - 1), 0).len(),
+            CONTEXT_LIMIT - 1
+        );
+
+        let long: String = (0..20_000).map(|i| format!("line {i}\n")).collect();
+        let context = captured("long-capture", &long, 0);
+
+        assert!(context.len() <= CONTEXT_LIMIT);
+        assert!(context.ends_with("\nline 19999"));
+        assert!(long.contains(&format!("\n{context}\n")));
+    }
+
+    #[test]
+    fn context_keeps_the_end_of_the_capture_in_whole_lines() {
+        let line = "x".repeat(99) + "\n";
+        let exact = "y".repeat(CONTEXT_LIMIT);
+
+        assert_eq!(capture_text(b"a\0b\tc\r\n\xff\n  \n\n"), "ab c\r\n\u{fffd}");
+        assert_eq!(capture_text(b""), "");
+        assert_eq!(
+            capture_text(line.repeat(1000).as_bytes()),
+            line.repeat(655).trim_end()
+        );
+        assert_eq!(capture_text(exact.as_bytes()), exact);
+        assert_eq!(capture_text(format!("a\n{exact}").as_bytes()), exact);
+        assert_eq!(capture_text(format!("{exact}y").as_bytes()), "");
+    }
+
+    const CLIENTS: &str = "#{client_activity} #{session_id} #{client_name}";
+
+    fn call(args: &[&str]) -> Vec<String> {
+        args.iter().map(ToString::to_string).collect()
+    }
+
+    fn on(socket: &str, args: &[&str]) -> Vec<String> {
+        call(&[&["-S", socket], args].concat())
+    }
+
+    #[test]
+    fn terminal_shows_on_the_displayed_pane_and_queues_on_its_lock() {
+        let (prompt, tmux, z, socket, _) = routed("routed", 10);
+        let meta_lock = socket.with_file_name("88.5.lock");
+
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(socket.parent().unwrap())
+            .unwrap();
+
+        let held = Flock::lock(
+            File::create(&meta_lock).unwrap(),
+            FlockArg::LockExclusiveNonblock,
+        )
+        .unwrap();
+        let (answer, question) = thread::scope(|s| {
+            let program = s.spawn(|| {
+                assert!(flock_waiter(&meta_lock, 10));
+                drop(held);
+                tmux.answer("allow")
+            });
+
+            (
+                prompt.ask(&["--title=T"], "run?", &|| true),
+                program.join().unwrap(),
+            )
+        });
+        let exe = env::current_exe().unwrap();
+
+        assert_eq!(answer, Answer::Allowed);
+        assert_eq!(
+            question,
+            ["ask", question[1].as_str(), "app: T", "", "run?", SCREEN]
+        );
+        assert_eq!(
+            tmux.calls(),
+            [
+                call(&["list-clients", "-t", "%3", "-F", CLIENTS]),
+                on(META, &["display-message", "-p", "-t", "%5", "#{pid}"]),
+                on(META, &["display-message", "-p", "-t", "%5", "#{pid}"]),
+                on(META, &["list-clients", "-t", "%5", "-F", CLIENTS]),
+                call(&["capture-pane", "-p", "-t", "%3", "-S", "-500"]),
+                on(
+                    META,
+                    &[
+                        "-N",
+                        "new-session",
+                        "-d",
+                        "-P",
+                        "-F",
+                        "#{session_id}",
+                        "--",
+                        exe.to_str().unwrap(),
+                        "prompt",
+                        socket.to_str().unwrap(),
+                    ]
+                ),
+                on(META, &["switch-client", "-c", "/dev/pts/5", "-t", "$1"]),
+                on(META, &["switch-client", "-c", "/dev/pts/5", "-t", "$0"]),
+                on(META, &KILL),
+            ]
+        );
+        assert!(z.args().is_empty());
+        assert!(!socket.with_file_name("77.3.lock").exists());
+    }
+
+    #[test]
+    fn a_line_session_holds_its_own_wait_lock_and_names_itself_in_the_title() {
+        let (mut prompt, tmux, _, socket, display) = routed("line-origin", 10);
+        let meta_lock = socket.with_file_name("88.5.lock");
+        let wait_lock = display.with_file_name("app+api.prompt.lock");
+
+        prompt.terminal.as_mut().unwrap().origin = Some("app+api".into());
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(socket.parent().unwrap())
+            .unwrap();
+
+        let held = Flock::lock(
+            File::create(&meta_lock).unwrap(),
+            FlockArg::LockExclusiveNonblock,
+        )
+        .unwrap();
+        let (answer, question) = thread::scope(|s| {
+            let program = s.spawn(|| {
+                assert!(flock_waiter(&meta_lock, 10));
+                assert!(!wait_lock_free(&wait_lock));
+                drop(held);
+                tmux.answer("allow")
+            });
+
+            (
+                prompt.ask(&["--title=T"], "run?", &|| true),
+                program.join().unwrap(),
+            )
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert_eq!(question[2], "app+api: T");
+        assert!(wait_lock_free(&wait_lock));
+        assert!(!display.with_file_name("app.prompt.lock").exists());
+    }
+
+    fn wait_lock_free(path: &Path) -> bool {
+        Flock::lock(File::open(path).unwrap(), FlockArg::LockSharedNonblock).is_ok()
+    }
+
+    #[test]
+    fn terminal_holds_the_wait_lock_from_the_queue_to_the_answer() {
+        let (prompt, tmux, z, socket, display) = routed("wait-lock", 10);
+        let meta_lock = socket.with_file_name("88.5.lock");
+        let wait_lock = display.with_file_name("app.prompt.lock");
+
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(socket.parent().unwrap())
+            .unwrap();
+
+        let held = Flock::lock(
+            File::create(&meta_lock).unwrap(),
+            FlockArg::LockExclusiveNonblock,
+        )
+        .unwrap();
+        let answer = thread::scope(|s| {
+            s.spawn(|| {
+                assert!(flock_waiter(&meta_lock, 10));
+                assert!(!wait_lock_free(&wait_lock));
+                drop(held);
+                tmux.answer("allow");
+            });
+
+            prompt.ask(&[], "run?", &|| true)
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert!(wait_lock_free(&wait_lock));
+        assert_eq!(
+            fs::symlink_metadata(&wait_lock).unwrap().mode() & 0o7777,
+            0o600
+        );
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn a_probe_on_the_wait_lock_delays_the_prompt_but_never_refuses_it() {
+        let (prompt, tmux, z, _, display) = routed("wait-probe", 10);
+        let wait_lock = display.with_file_name("app.prompt.lock");
+        let probe = Flock::lock(
+            File::create(&wait_lock).unwrap(),
+            FlockArg::LockSharedNonblock,
+        )
+        .unwrap();
+        let answer = thread::scope(|s| {
+            s.spawn(|| {
+                assert!(flock_waiter(&wait_lock, 10));
+                drop(probe);
+                tmux.answer("allow");
+            });
+
+            prompt.ask(&[], "run?", &|| true)
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn terminal_refuses_a_prompt_whose_requester_left_while_it_waited_on_the_wait_lock() {
+        let (prompt, tmux, z, _, display) = routed("wait-left", 10);
+        let wait_lock = display.with_file_name("app.prompt.lock");
+        let held = Flock::lock(
+            File::create(&wait_lock).unwrap(),
+            FlockArg::LockExclusiveNonblock,
+        )
+        .unwrap();
+        let answer = thread::scope(|s| {
+            s.spawn(|| {
+                assert!(flock_waiter(&wait_lock, 10));
+                drop(held);
+            });
+
+            prompt.ask(&[], "run?", &|| false)
+        });
+
+        assert_eq!(answer, Answer::Refused);
+        assert!(
+            !tmux
+                .calls()
+                .iter()
+                .any(|call| call.contains(&"new-session".to_string()))
+        );
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn terminal_shows_on_the_displayed_pane_without_its_wait_lock_file() {
+        let (prompt, tmux, z, _, display) = routed("wait-unopened", 5);
+
+        fs::create_dir(display.with_file_name("app.prompt.lock")).unwrap();
+        thread::scope(|s| {
+            s.spawn(|| tmux.answer("allow"));
+
+            assert_eq!(prompt.ask(&[], "run?", &|| true), Answer::Allowed);
+        });
+
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn terminal_takes_no_wait_lock_for_its_own_pane() {
+        let (prompt, tmux, _z, _, display) = routed("wait-own", 5);
+
+        tmux.set("list-clients", "1 $0 /dev/pts/9\n", 0);
+        thread::scope(|s| {
+            s.spawn(|| tmux.answer("allow"));
+
+            assert_eq!(prompt.ask(&[], "run?", &|| true), Answer::Allowed);
+        });
+
+        assert!(!display.with_file_name("app.prompt.lock").exists());
+    }
+
+    #[test]
+    fn terminal_shows_zenity_when_the_displayed_server_changed_during_the_wait() {
+        let (prompt, tmux, z, socket, _) = routed("routed-changed", 10);
+        let meta_lock = socket.with_file_name("88.5.lock");
+
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(socket.parent().unwrap())
+            .unwrap();
+
+        let held = Flock::lock(
+            File::create(&meta_lock).unwrap(),
+            FlockArg::LockExclusiveNonblock,
+        )
+        .unwrap();
+        let answer = thread::scope(|s| {
+            s.spawn(|| {
+                assert!(flock_waiter(&meta_lock, 10));
+                tmux.set("socket.display-message", "89\n", 0);
+                drop(held);
+            });
+
+            prompt.ask(&[], "run?", &|| true)
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert_eq!(z.prompts(), ["run?"]);
+        assert_eq!(
+            tmux.calls()
+                .iter()
+                .filter(|call| call[0] == "-S" && call[2] == "display-message")
+                .count(),
+            2
+        );
+        assert!(
+            !tmux
+                .calls()
+                .iter()
+                .any(|call| call.contains(&"new-session".to_string()))
+        );
+    }
+
+    #[test]
+    fn terminal_prefers_a_client_on_its_own_pane() {
+        let (prompt, tmux, z, _, _) = routed("own-client", 5);
+
+        tmux.set("list-clients", "1 $0 /dev/pts/9\n", 0);
+
+        let (answer, question) = thread::scope(|s| {
+            let program = s.spawn(|| tmux.answer("allow"));
+
+            (prompt.ask(&[], "run?", &|| true), program.join().unwrap())
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert_eq!(question[2], "app");
+        assert!(tmux.calls().iter().all(|call| call[0] != "-S"));
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn terminal_shows_zenity_for_another_server_on_the_displayed_socket() {
+        let (prompt, tmux, z, _, _) = routed("wrong-pid", 5);
+
+        tmux.set("socket.display-message", "89\n", 0);
+
+        assert_eq!(
+            prompt.ask(&["--title=T"], "run?", &|| true),
+            Answer::Allowed
+        );
+        assert_eq!(z.prompts(), ["run?"]);
+        assert!(z.args().contains(&"--title=app: T".to_string()));
+        assert_eq!(tmux.calls().len(), 2);
+
+        assert_eq!(
+            prompt.pick(&[], "start?", &ROWS, &|| true),
+            Ok(vec![true, true])
+        );
+        assert!(z.args().contains(&"--title=app".to_string()));
+    }
+
+    #[test]
+    fn terminal_follows_a_rewritten_display_file() {
+        let (prompt, tmux, z, _, display) = routed("rewritten", 5);
+        let ask = || {
+            thread::scope(|s| {
+                let program = s.spawn(|| tmux.answer("allow"));
+
+                (prompt.ask(&[], "run?", &|| true), program.join().unwrap())
+            })
+        };
+
+        assert_eq!(ask().0, Answer::Allowed);
+
+        let first = tmux.calls().len();
+
+        write_display_file(&display, "/run/new.sock,99,0\n%6\n");
+        tmux.set("socket.display-message", "99\n", 0);
+
+        assert_eq!(ask().0, Answer::Allowed);
+
+        let calls = tmux.calls();
+        let second = &calls[first..];
+
+        assert_eq!(
+            second[1],
+            on(
+                "/run/new.sock",
+                &["display-message", "-p", "-t", "%6", "#{pid}"]
+            )
+        );
+        assert_eq!(
+            second[2][..5],
+            on("/run/new.sock", &["list-clients", "-t", "%6"])
+        );
+        assert_eq!(second[3][..4], ["capture-pane", "-p", "-t", "%3"]);
+        assert!(
+            second[4..]
+                .iter()
+                .all(|call| call[..2] == ["-S", "/run/new.sock"])
+        );
+        assert!(z.args().is_empty());
+    }
+}
