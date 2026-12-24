@@ -1,0 +1,215 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use crate::fixture::{Launch, NOT_A_REPOSITORY, checked, property, without_projects_dir};
+
+const HOME_FATAL: &str =
+    "Fatal: refusing to launch from HOME, since this would expose everything.\n";
+
+#[test]
+fn ignores_the_worktree_in_the_git_config() {
+    let worktrees: [fn(&Launch) -> PathBuf; 3] = [
+        |_| "..".into(),
+        |f| f.home.clone(),
+        |f| f.base.join("elsewhere"),
+    ];
+
+    for worktree in worktrees {
+        let f = Launch::new();
+
+        fs::create_dir(f.base.join("elsewhere")).unwrap();
+        fs::write(
+            f.repo.join(".git/config"),
+            format!("[core]\n\tworktree = {}\n", worktree(&f).display()),
+        )
+        .unwrap();
+        f.assert_root(&f.repo, "");
+    }
+}
+
+#[test]
+fn ignores_the_git_environment() {
+    let mut f = Launch::new();
+    let other = f.base.join("other");
+    let repo = f.repo.clone();
+
+    fs::create_dir_all(other.join(".git")).unwrap();
+    fs::write(other.join(".git/HEAD"), "").unwrap();
+    f.set("GIT_DIR", Some(other.join(".git").to_str().unwrap()));
+    f.set("GIT_WORK_TREE", Some(other.to_str().unwrap()));
+    f.set("GIT_CEILING_DIRECTORIES", Some(repo.to_str().unwrap()));
+    f.assert_root(&f.repo, "");
+}
+
+#[test]
+fn accepts_a_gitdir_file_and_binds_it_read_only() {
+    let f = Launch::new();
+    let git = f.repo.join(".git");
+
+    fs::remove_dir_all(&git).unwrap();
+    fs::write(&git, "gitdir: /nonexistent\n").unwrap();
+    f.assert_root(&f.repo, "");
+
+    let argv = f.run_argv();
+
+    assert!(
+        property(&argv, "BindReadOnlyPaths").starts_with(&format!(
+            "/nix {} {} ",
+            git.display(),
+            f.read_only_binds(&[])
+        )),
+        "{argv:?}"
+    );
+    assert!(property(&argv, "BindPaths").contains(&format!(
+        "{} {}/.local/share/extra",
+        f.writable_binds(&[]),
+        f.home.display()
+    )));
+    assert_eq!(checked(&argv)[..3], f.checks_of(&[&f.repo, &git]));
+}
+
+#[test]
+fn stops_at_an_invalid_git_entry_and_refuses_it_in_the_root() {
+    for entry in ["empty", "file", "symlink"] {
+        let mut f = Launch::new();
+        let sub = f.repo.join("sub");
+        let git = sub.join(".git");
+        let target = f.base.join("target");
+
+        fs::create_dir(sub.join("deep")).unwrap();
+
+        match entry {
+            "empty" => fs::create_dir(&git).unwrap(),
+            "file" => fs::write(&git, "not a gitdir\n").unwrap(),
+            _ => {
+                fs::create_dir(&target).unwrap();
+                fs::write(target.join("HEAD"), "").unwrap();
+                symlink(&target, &git).unwrap();
+            }
+        }
+
+        f.cwd = sub.join("deep");
+        f.assert_root(&f.cwd, NOT_A_REPOSITORY);
+        fs::remove_file(f.base.join("run.argv")).unwrap();
+        f.cwd = sub;
+        f.assert_refused(&format!(
+            "{NOT_A_REPOSITORY}Fatal: {git:?} is not a repository: it needs a HEAD and your \
+             ownership, or must be a gitdir file; repair or remove it.\n"
+        ));
+    }
+}
+
+#[test]
+fn stops_at_the_nearest_git_entry() {
+    let f = Launch::new();
+    let sub = f.repo.join("sub");
+
+    fs::create_dir(sub.join(".git")).unwrap();
+    fs::write(sub.join(".git/HEAD"), "").unwrap();
+    f.assert_root(&sub, "");
+}
+
+#[test]
+fn refuses_to_launch_from_home() {
+    let f = Launch::new();
+
+    fs::remove_dir_all(f.repo.join(".git")).unwrap();
+    fs::create_dir(f.home.join(".git")).unwrap();
+    fs::write(f.home.join(".git/HEAD"), "").unwrap();
+    f.assert_refused(HOME_FATAL);
+}
+
+#[test]
+fn refuses_to_launch_from_a_directory_that_contains_home() {
+    let mut f = Launch::new();
+
+    fs::write(f.base.join(".git/HEAD"), "").unwrap();
+    fs::create_dir(f.base.join("other")).unwrap();
+    f.cwd = f.base.join("other");
+    f.assert_refused(HOME_FATAL);
+}
+
+#[test]
+fn refuses_to_launch_from_home_reached_through_a_symlink() {
+    let mut f = Launch::new();
+    let link = f.base.join("home-link");
+
+    symlink(&f.home, &link).unwrap();
+    f.cwd = link.clone();
+    f.set("HOME", Some(link.to_str().unwrap()));
+    f.assert_refused(&format!(
+        "Warning: Not in a git repository; assuming current directory\n{HOME_FATAL}"
+    ));
+}
+
+#[test]
+fn refuses_a_current_directory_reached_through_a_symlink() {
+    for in_repo in [false, true] {
+        let mut f = Launch::new();
+        let link = f.base.join("link");
+        let (target, cwd, real) = if in_repo {
+            (f.repo.clone(), link.join("sub"), f.repo.join("sub"))
+        } else {
+            (f.base.join("other"), link.clone(), f.base.join("other"))
+        };
+
+        fs::create_dir_all(&target).unwrap();
+        symlink(&target, &link).unwrap();
+        f.set("PWD", Some(cwd.to_str().unwrap()));
+        f.cwd = cwd;
+        f.assert_refused(&format!(
+            "Fatal: the current directory is {real:?}, reached through a symlink as {:?}; \
+             launch from the real path if that is the directory you mean.\n",
+            f.cwd
+        ));
+    }
+}
+
+#[test]
+fn launches_when_pwd_names_no_other_path() {
+    for pwd in ["cwd", "cwd/", "base", "/nonexistent", ".", "", "unset"] {
+        let mut f = Launch::new();
+        let cwd = f.cwd.display().to_string();
+        let pwd = match pwd {
+            "cwd" => Some(cwd),
+            "cwd/" => Some(format!("{cwd}/")),
+            "base" => Some(f.base.display().to_string()),
+            "unset" => None,
+            other => Some(other.to_owned()),
+        };
+
+        f.set("PWD", pwd.as_deref());
+        f.assert_root(&f.repo, "");
+    }
+}
+
+#[test]
+fn refuses_a_root_that_holds_the_projects_dir() {
+    let fatal = |root: &Path, projects_dir: &Path| {
+        format!(
+            "Fatal: refusing to launch from {root:?}, since it is or contains the projects \
+             directory {projects_dir:?}.\n"
+        )
+    };
+    let mut f = Launch::new();
+    let code = f.home.join("Code");
+
+    f.cwd = code.clone();
+    f.assert_refused(&format!("{NOT_A_REPOSITORY}{}", fatal(&code, &code)));
+
+    f.config["projectsDir"] = serde_json::json!(f.other);
+    f.assert_refused(&format!("{NOT_A_REPOSITORY}{}", fatal(&code, &f.other)));
+
+    without_projects_dir(&mut f);
+    f.assert_root(&code, NOT_A_REPOSITORY);
+
+    let mut f = Launch::new();
+    let code = f.home.join("Code");
+
+    fs::create_dir(code.join(".git")).unwrap();
+    fs::write(code.join(".git/HEAD"), "").unwrap();
+    fs::create_dir(code.join("plain")).unwrap();
+    f.cwd = code.join("plain");
+    f.assert_refused(&fatal(&code, &code));
+}

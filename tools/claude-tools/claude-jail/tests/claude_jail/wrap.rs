@@ -1,0 +1,245 @@
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::process;
+
+use crate::fixture::{CLAUDE_JAIL, Launch, NOT_A_REPOSITORY, UNSET_ENV};
+
+#[test]
+fn inner_run_takes_the_arguments_from_the_file() {
+    let mut f = Launch::new();
+    let dir = f.tmux_dir();
+    let file = dir.join("4242.args");
+    let server = format!("{},4243,0", dir.join("4242.sock").display());
+
+    fs::remove_dir_all(f.repo.join(".git")).unwrap();
+    DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    fs::write(&file, "-p\0x ; y\0\0").unwrap();
+    f.args = vec!["own"];
+    f.config["passEnv"] =
+        serde_json::json!(["JAIL_PASSED", "TMUX", "TMUX_PANE", "CLAUDE_PROMPT_DISPLAY"]);
+    f.config["env"] = serde_json::json!({
+        "JAIL_SET": "1",
+        "CLAUDE_JAIL_TMUX": "1",
+        "CLAUDE_JAIL_ARGS": "x",
+        "CLAUDE_PROMPT_ORIGIN": "x",
+    });
+    f.set("CLAUDE_PROMPT_DISPLAY", Some("/run/display"));
+    f.set("CLAUDE_JAIL_TMUX", Some("1"));
+    f.set("CLAUDE_JAIL_ARGS", file.to_str());
+    f.set("TMUX", Some(&server));
+    f.set("TMUX_PANE", Some("%0"));
+
+    assert_eq!(
+        f.run(),
+        (Some(7), NOT_A_REPOSITORY.into()),
+        "{}",
+        f.read("stderr")
+    );
+
+    let argv = f.run_argv();
+    let setsid = f.base.join("setsid").display().to_string();
+    let tmux = format!(" --tmux {} ", f.tmux.path().display());
+    let helpers = f.helpers();
+
+    assert!(
+        argv.ends_with(&[
+            "--".into(),
+            setsid,
+            "--ctty".into(),
+            "/store/claude".into(),
+            "-p".into(),
+            "x ; y".into(),
+            String::new(),
+        ]),
+        "{argv:?}"
+    );
+    assert!(!file.exists());
+    assert!(
+        argv.windows(2).any(|pair| pair
+            == [
+                "-p",
+                "UnsetEnvironment=TMUX TMUX_PANE CLAUDE_JAIL_TMUX \
+                 CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN CLAUDE_JAIL_ARGS"
+            ]),
+        "{argv:?}"
+    );
+    assert!(
+        !argv.iter().any(|arg| UNSET_ENV
+            .iter()
+            .any(|name| arg.starts_with(&format!("{name}=")))),
+        "{argv:?}"
+    );
+    assert_eq!(helpers.len(), 2, "{helpers:?}");
+    assert!(
+        helpers.iter().all(|(_, helper)| helper.contains(&tmux)),
+        "{helpers:?}"
+    );
+    assert_eq!(f.read("cat.env"), format!("{server}\n%0\n1\nunset\n"));
+    assert!(f.tmux.calls().is_empty());
+}
+
+#[test]
+fn dialog_prompts_keep_tmux_from_the_helpers() {
+    let mut f = Launch::new();
+
+    f.set("CLAUDE_PROMPT", Some("dialog"));
+
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+    let helpers = f.helpers();
+
+    assert_eq!(helpers.len(), 2, "{helpers:?}");
+    assert!(
+        !helpers.iter().any(|(_, helper)| helper.contains("--tmux")),
+        "{helpers:?}"
+    );
+}
+
+#[test]
+fn terminal_session_runs_again_in_a_private_tmux_server() {
+    let f = Launch::new();
+
+    fs::remove_dir_all(f.repo.join(".git")).unwrap();
+
+    let (_, shown, pid) = f.run_on_terminal();
+    let dir = f.tmux_dir();
+    let file = dir.join(format!("{pid}.args"));
+
+    assert!(!shown.contains(NOT_A_REPOSITORY), "{shown}");
+    assert_eq!(
+        f.tmux.calls(),
+        [[
+            "-u".into(),
+            "-S".into(),
+            format!("{}/{pid}.sock", dir.display()),
+            "-f".into(),
+            "/store/tmux.conf".into(),
+            "new-session".into(),
+            "-e".into(),
+            "CLAUDE_JAIL_TMUX=1".into(),
+            "-e".into(),
+            format!("CLAUDE_JAIL_ARGS={}", file.display()),
+            "--".into(),
+            fs::canonicalize(CLAUDE_JAIL).unwrap().display().to_string(),
+            f.base.join("config.json").display().to_string(),
+            ";".into(),
+            "set-option".into(),
+            "mouse".into(),
+            "on".into(),
+        ]],
+        "{shown}"
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"--resume\0a b\0");
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+    assert!(f.run_argv().is_empty());
+    assert!(f.helpers().is_empty());
+}
+
+#[test]
+fn terminal_session_stays_unwrapped_for_dialogs_or_a_marker() {
+    let variants: [fn(&mut Launch); 3] = [
+        |f| f.config["promptMode"] = serde_json::json!("dialog"),
+        |f| f.set("CLAUDE_JAIL_TMUX", Some("1")),
+        |f| {
+            f.cwd = f.repo.clone();
+            f.set("CLAUDE_HOST_EXEC", Some("off"));
+            f.set("CLAUDE_TASK_ROLE", Some("child"));
+            f.set("CLAUDE_JAIL_TMUX", Some("1"));
+        },
+    ];
+
+    for variant in variants {
+        let mut f = Launch::new();
+
+        variant(&mut f);
+
+        let (code, shown, _) = f.run_on_terminal();
+
+        assert_eq!(code, Some(7), "{shown}");
+        assert!(f.tmux.calls().is_empty());
+        assert!(!f.tmux_dir().exists());
+        assert!(!f.run_argv().is_empty());
+    }
+}
+
+#[test]
+fn terminal_child_without_the_marker_runs_again_in_tmux() {
+    let mut f = Launch::new();
+
+    f.cwd = f.repo.clone();
+    f.set("CLAUDE_HOST_EXEC", Some("off"));
+    f.set("CLAUDE_TASK_ROLE", Some("child"));
+
+    let (_, shown, _) = f.run_on_terminal();
+    let calls = f.tmux.calls();
+
+    assert_eq!(calls.len(), 1, "{shown}");
+    assert!(
+        calls[0].contains(&"CLAUDE_JAIL_TMUX=1".to_string()),
+        "{calls:?}"
+    );
+    assert!(f.run_argv().is_empty());
+}
+
+#[test]
+fn terminal_session_shows_a_refusal_before_the_wrap() {
+    let mut f = Launch::new();
+
+    f.set("CLAUDE_HOST_EXEC", Some("bogus"));
+
+    let (code, shown, _) = f.run_on_terminal();
+
+    assert_eq!(
+        (code, shown.as_str()),
+        (
+            Some(2),
+            "Fatal: CLAUDE_HOST_EXEC or hostExecMode must be on or off.\n"
+        )
+    );
+    assert!(f.tmux.calls().is_empty());
+    assert!(!f.tmux_dir().exists());
+}
+
+#[test]
+fn terminal_session_refuses_a_bad_gpu_setting_before_the_wrap() {
+    let mut f = Launch::new();
+
+    f.set("CLAUDE_GPU", Some("yes"));
+
+    let (code, shown, _) = f.run_on_terminal();
+
+    assert_eq!(
+        (code, shown.as_str()),
+        (Some(2), "Fatal: CLAUDE_GPU must be 0, 1 or unset.\n")
+    );
+    assert!(f.tmux.calls().is_empty());
+}
+
+#[test]
+fn terminal_session_sweeps_files_of_dead_launchers() {
+    let f = Launch::new();
+    let dir = f.tmux_dir();
+    let live = process::id();
+    let names = [
+        "999999999.sock".to_owned(),
+        "999999999.args".into(),
+        format!("{live}.sock"),
+        format!("{live}.args"),
+    ];
+
+    DirBuilder::new().mode(0o700).create(&dir).unwrap();
+
+    for name in &names {
+        fs::write(dir.join(name), "").unwrap();
+    }
+
+    let (_, shown, pid) = f.run_on_terminal();
+
+    assert_eq!(
+        names.map(|name| dir.join(name).exists()),
+        [false, false, true, true],
+        "{shown}"
+    );
+    assert!(dir.join(format!("{pid}.args")).exists());
+}

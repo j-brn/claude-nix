@@ -1,0 +1,57 @@
+//! The host side of the Claude jail: runs claude in a jail unit from CONFIG, the JSON config
+//! the home-manager module generates; `net` is its network helper and `check` the jail's first
+//! command.
+
+mod check;
+mod config;
+mod exit;
+mod gpu;
+mod held;
+mod jail;
+mod launch;
+mod mcp_servers;
+mod mounts;
+mod net;
+mod preset;
+mod repository;
+mod root;
+mod services;
+mod task_binds;
+mod wrap;
+
+use std::env;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use clap::Parser;
+use clap::builder::{PathBufValueParser, TypedValueParser};
+use host_service::absolute;
+
+#[derive(Parser)]
+#[command(
+    name = "claude-jail",
+    disable_help_flag = true,
+    override_usage = "claude-jail CONFIG [CLAUDE-ARG...]\n       claude-jail net CONFIG RUNTIME-DIR JAIL-PID\n       claude-jail check DEV:INO:PATH... -- COMMAND [ARG...]"
+)]
+struct Cli {
+    #[arg(value_parser = PathBufValueParser::new().try_map(absolute))]
+    config: PathBuf,
+}
+
+fn main() {
+    let args: Vec<OsString> = env::args_os().collect();
+
+    if args.get(1).is_some_and(|mode| mode == "net") {
+        net::main(&args[1..]);
+    }
+
+    if args.get(1).is_some_and(|mode| mode == "check") {
+        check::main(&args[1..]);
+    }
+
+    // clap sees only CONFIG: claude's own arguments, `--`, `-h` and `net` included, pass through unparsed.
+    let (head, claude) = args.split_at(args.len().min(2));
+    let cli = Cli::parse_from(head);
+
+    launch::main(&cli.config, claude)
+}

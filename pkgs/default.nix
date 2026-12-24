@@ -20,4 +20,4 @@ in {
     mkdir -p -- "$out/bin"
     ln -s -- ${claude-tools}/bin/claude-git-ssh "$out/bin/claude-git-ssh"
   '';
-}
+} // import ./tmux.nix { inherit pkgs; }

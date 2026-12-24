@@ -1,0 +1,8 @@
+.local/state/claude-task
+.cache
+.claude
+.claude.json
+.config/git
+.nix-profile
+.local/state/claude-gateway
+.local/state/nix

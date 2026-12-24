@@ -17,6 +17,7 @@ todo = "warn"
 host-service = { path = "tools/claude-tools/host-service" }
 host-prompt = { path = "tools/claude-tools/host-prompt" }
 test-support = { path = "tools/claude-tools/test-support" }
+anyhow = { version = "1.0", default-features = false, features = ["std"] }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 httparse = "1.10"

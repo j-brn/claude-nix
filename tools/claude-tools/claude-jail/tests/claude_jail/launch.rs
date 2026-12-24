@@ -1,0 +1,232 @@
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant};
+
+use test_support::WAIT;
+
+use crate::fixture::{FAKE_UNUSED, Launch, READ_ONLY_TAIL, checked, fake, property, sibling};
+
+// A helper killed after its parent died may stay a zombie until its new parent reaps it.
+fn is_running(pid: i32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, state)| !state.starts_with('Z'))
+    })
+}
+
+#[test]
+fn runs_claude_in_the_jail_with_both_helpers() {
+    let f = Launch::new();
+    let (home, repo, rt) = (f.home.display(), f.repo.display(), f.runtime.display());
+
+    fs::create_dir_all(f.home.join(".config/git")).unwrap();
+
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+    let argv = f.run_argv();
+    let unit = property(&argv, "--unit");
+    let agent = format!("{rt}/claude-ssh/{unit}.sock");
+    let host = format!("{rt}/claude-host-exec/{unit}.sock");
+    let cache = format!("{home}/.cache/claude-jail");
+    let writable = format!(
+        "{home}/.claude {home}/.claude.json {} {home}/.local/share/extra",
+        f.writable_binds(&[&f.repo])
+    );
+
+    assert!(unit.starts_with("claude-jail-"), "{unit}");
+    assert_eq!(
+        property(&argv, "BindPaths"),
+        format!("{repo} {cache}:{home}/.cache {writable} {agent} {host}")
+    );
+    assert_eq!(
+        property(&argv, "BindReadOnlyPaths"),
+        format!(
+            "/nix {home}/.config/git {} {READ_ONLY_TAIL}",
+            f.read_only_binds(&[&f.repo])
+        )
+    );
+    assert_eq!(
+        fs::metadata(f.runtime.join("claude-ssh")).unwrap().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(property(&argv, "WorkingDirectory"), format!("{repo}/sub"));
+    assert_eq!(property(&argv, "JAIL_PASSED"), "passed");
+    assert_eq!(property(&argv, "JAIL_SET"), "1");
+    assert_eq!(property(&argv, "SSH_AUTH_SOCK"), agent);
+    assert_eq!(
+        property(&argv, "CLAUDE_SSH_KNOWN_HOSTS"),
+        f.base.join("known_hosts").display().to_string()
+    );
+    assert!(argv.contains(&"TemporaryFileSystem=/run:ro".into()));
+    assert_eq!(property(&argv, "CLAUDE_HOST_EXEC_SOCK"), host);
+    assert!(
+        !argv
+            .iter()
+            .any(|arg| arg.starts_with("ANTHROPIC_BASE_URL="))
+    );
+    assert!(argv.ends_with(&["--resume".into(), "a b".into()]));
+    assert_eq!(
+        checked(&argv),
+        f.checks(&f.repo, &[&f.repo], &[&f.home.join(".local/share/extra")])
+    );
+    assert!(f.home.join(".claude.json").is_file());
+    assert!(f.home.join(".local/share/extra").is_dir());
+
+    let helpers: Vec<String> = f.helpers().into_iter().map(|(_, argv)| argv).collect();
+
+    assert_eq!(
+        helpers,
+        [
+            format!(
+                "-t claude-ssh-agent {} --zenity {} --tmux {} --prompt-timeout 60 --known-hosts \
+                 {} confirm {agent} {} {unit} {repo}",
+                sibling("ssh-filter"),
+                f.base.join("zenity").display(),
+                f.tmux.path().display(),
+                f.base.join("known_hosts").display(),
+                f.runtime.join("agent.sock").display(),
+            ),
+            format!(
+                "-t claude-host-exec {} serve --zenity {} --tmux {} --prompt-timeout 60 --bash \
+                 /store/bash {host} {unit} {repo} {repo} {cache} {writable} {agent}",
+                sibling("host-exec"),
+                f.base.join("zenity").display(),
+                f.tmux.path().display(),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn passes_claude_arguments_through_verbatim() {
+    for args in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["--", "-p", "x"],
+        vec!["net", "x"],
+    ] {
+        let mut f = Launch::new();
+
+        f.args.clone_from(&args);
+
+        assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+        let argv = f.run_argv();
+        let setsid = f.base.join("setsid").display().to_string();
+        let tail: Vec<String> = ["--", &setsid, "--ctty", "/store/claude"]
+            .into_iter()
+            .chain(args)
+            .map(String::from)
+            .collect();
+        let list = checked(&argv);
+
+        assert_eq!(
+            list,
+            f.checks(&f.repo, &[&f.repo], &[&f.home.join(".local/share/extra")])
+        );
+        assert!(argv.ends_with(&tail), "{argv:?}");
+        assert_eq!(
+            argv.len(),
+            argv.iter().position(|arg| arg == "check").unwrap() + 1 + list.len() + tail.len()
+        );
+    }
+}
+
+#[test]
+fn falls_back_to_the_current_directory_without_an_agent() {
+    let mut f = Launch::new();
+
+    fs::remove_dir_all(f.repo.join(".git")).unwrap();
+    f.set("SSH_AUTH_SOCK", None);
+    f.set("CLAUDE_HOST_EXEC", Some("off"));
+
+    assert_eq!(
+        f.run(),
+        (
+            Some(7),
+            "Warning: Not in a git repository; assuming current directory\n\
+             Warning: SSH_AUTH_SOCK is not a socket; the jail gets no SSH agent.\n"
+                .into()
+        )
+    );
+
+    let argv = f.run_argv();
+    let sub = f.repo.join("sub");
+
+    assert!(
+        property(&argv, "BindPaths").starts_with(&format!("{} ", sub.display())),
+        "{argv:?}"
+    );
+    assert_eq!(property(&argv, "SSH_AUTH_SOCK"), "");
+    assert_eq!(property(&argv, "CLAUDE_HOST_EXEC_SOCK"), "");
+    assert!(f.helpers().is_empty());
+}
+
+#[test]
+fn refuses_when_a_helper_does_not_start() {
+    let mut f = Launch::new();
+
+    f.config["sshFilter"] = serde_json::json!(fake(&f.base, "broken-filter", FAKE_UNUSED));
+    f.assert_refused(
+        "Fatal: the SSH agent filter did not start; see journalctl --user -t claude-ssh-agent.\n",
+    );
+}
+
+#[test]
+fn refuses_when_a_helper_hangs_past_the_default_timeout() {
+    let mut f = Launch::new();
+
+    f.config.as_object_mut().unwrap().remove("helperTimeout");
+    f.config["sshFilter"] = serde_json::json!(fake(
+        &f.base,
+        "hanging-filter",
+        "#!/bin/sh\nexec sleep 600\n"
+    ));
+
+    let started = Instant::now();
+
+    f.assert_refused(
+        "Fatal: the SSH agent filter did not start; see journalctl --user -t claude-ssh-agent.\n",
+    );
+    assert!(started.elapsed() >= Duration::from_secs(5));
+}
+
+#[test]
+fn refuses_without_the_egress_filter() {
+    for unit in ["claude-egress", "claude-onlink"] {
+        let f = Launch::new();
+
+        f.touch(&format!("down-{unit}"));
+        f.assert_refused(&format!(
+            "Fatal: {unit} is not active; the jail's egress would be unfiltered.\n"
+        ));
+    }
+}
+
+#[test]
+fn helpers_die_with_the_launcher() {
+    let f = Launch::new();
+
+    f.touch("hang");
+
+    let mut launcher = f.start();
+
+    assert!(
+        test_support::wait_until(|| !f.read("run.pid").is_empty(), WAIT),
+        "no systemd-run"
+    );
+
+    let helpers = f.helpers();
+
+    assert_eq!(helpers.len(), 2, "{helpers:?}");
+    assert!(helpers.iter().all(|&(pid, _)| is_running(pid)));
+    launcher.kill().unwrap();
+    launcher.wait().unwrap();
+
+    for (pid, _) in helpers {
+        assert!(
+            test_support::wait_until(|| !is_running(pid), WAIT),
+            "no helper exit"
+        );
+    }
+}
