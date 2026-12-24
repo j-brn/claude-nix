@@ -64,6 +64,41 @@ let
     text = builtins.readFile ../tools/gateway.sh;
   };
 
+  agentSweepWorker = pkgs.writeShellApplication {
+    name = "agent-sweep-worker";
+    runtimeInputs = [
+      pkgs.git
+      pkgs.cargo
+      pkgs.cargo-sweep
+    ];
+    text = ''
+      exec ${claude-tools}/bin/agent-sweep-worker "$@"
+    '';
+  };
+
+  # Only this scan sees host /proc; the worker runs repo-controlled git and cargo
+  # code, so it gets its own PID namespace.
+  agentSweep = pkgs.writeShellApplication {
+    name = "agent-sweep";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.util-linux
+    ];
+    text = ''
+      {
+        rc=0
+        find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\0' 2>/dev/null || rc=$?
+
+        # find fails routinely on vanished or foreign pids; only a signal death means a cut-off scan.
+        if ((rc < 128)); then
+          printf 'agent-sweep: scan complete\0'
+        fi
+      } | unshare --user --map-current-user --pid --fork --kill-child --mount-proc \
+        ${agentSweepWorker}/bin/agent-sweep-worker "$@"
+    '';
+  };
+
 in {
   inherit claude-tools;
 
@@ -90,5 +125,13 @@ in {
   } ''
     ${pkgs.bash}/bin/bash ${../tools/gateway-wire.test.sh} ${../tools/gateway.sh} ${../tools/fake-upstream.py}
     touch -- "$out"
+  '';
+
+  agent-sweep = pkgs.runCommand "agent-sweep" {
+    nativeBuildInputs = [ pkgs.git pkgs.util-linux ];
+  } ''
+    mkdir -p -- "$out/bin"
+    ln -s -- ${agentSweep}/bin/agent-sweep "$out/bin/agent-sweep"
+    ${pkgs.bash}/bin/bash ${../tools/agent-sweep.test.sh} ${agentSweep}/bin/agent-sweep
   '';
 } // import ./tmux.nix { inherit pkgs; }

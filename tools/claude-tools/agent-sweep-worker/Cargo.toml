@@ -1,0 +1,18 @@
+[package]
+name = "agent-sweep-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { workspace = true, features = ["env"] }
+host-service.workspace = true
+nix = { workspace = true, features = ["dir", "mount", "sched", "user"] }
+walkdir.workspace = true
+
+[dev-dependencies]
+test-support.workspace = true

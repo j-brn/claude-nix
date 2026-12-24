@@ -34,3 +34,4 @@ signal-hook = { version = "0.4", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 ssh-encoding = { version = "0.3", default-features = false }
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "time"] }
+walkdir = "2.5"
