@@ -11,6 +11,8 @@ The jail is configured through `claude.*` options. [SECURITY.md](SECURITY.md) li
 - `packages`, `checks` and `devShells` for `x86_64-linux`.
 
 The home module needs the NixOS module, which provides the egress filter.
+Your user must be in the groups `claude-net` and `claude-docker`; without them the jail has no network and no docker. A user manager that keeps running, for example through linger, has the new groups only after it restarts.
+Keep your user and its groups out of `nix.settings.trusted-users`, since the jail reaches the Nix daemon as your user.
 
 ## Commands
 
