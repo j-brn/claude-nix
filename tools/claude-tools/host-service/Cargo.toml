@@ -1,0 +1,17 @@
+[package]
+name = "host-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libc.workspace = true
+nix = { workspace = true, features = ["fs", "poll", "socket", "user"] }
+signal-hook.workspace = true
+
+[dev-dependencies]
+test-support.workspace = true

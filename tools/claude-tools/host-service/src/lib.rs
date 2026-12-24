@@ -1,0 +1,20 @@
+//! What the host services of the claude-tools share: sockets, child processes, the reply format,
+//! text checks, the private tmux session, paths a jail can swap, arguments and task names.
+
+mod arguments;
+mod ascii;
+mod frame;
+mod held_path;
+mod process;
+mod socket;
+mod tmux;
+
+pub mod task;
+
+pub use arguments::absolute;
+pub use ascii::{json_string, printable};
+pub use frame::{DECLINED, EXIT, NOT_RUN, STDERR, STDOUT};
+pub use held_path::{is_repository, open_held, open_regular};
+pub use process::{close_inherited, wait};
+pub use socket::{Server, accept, gone, listen, remove_socket, shutdown_signals, spawn};
+pub use tmux::{TMUX_ENV, private_dir, private_tmux, prompt_mode, wraps};
