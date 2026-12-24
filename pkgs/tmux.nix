@@ -15,6 +15,11 @@ let
     [[ "$keys" == "$expected" ]] || { echo "key bindings and hooks: $keys (expected: $expected)" >&2; exit 1; }
     cp -- ${conf} "$out"
   '';
+  metaTmuxConf = let conf = pkgs.concatText "claude-jail-meta-tmux.conf" [ ../tools/jail-tmux.conf ../tools/jail-meta-tmux.conf ];
+    in pkgs.runCommand "claude-jail-meta-tmux-tested.conf" { nativeBuildInputs = [ jail-tmux pkgs.util-linux ]; } ''
+      ${pkgs.bash}/bin/bash ${../tools/jail-meta-tmux.test.sh} ${conf}
+      cp -- ${conf} "$out"
+    '';
 in {
   inherit jail-tmux;
 
@@ -26,4 +31,34 @@ in {
     bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
     bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
     bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }'';
+  jail-task-tmux-conf = checkedTmuxConf "claude-jail-task-tmux.conf"
+    (pkgs.concatText "claude-jail-task-tmux.conf" [ ../tools/jail-tmux.conf ../tools/jail-task-tmux.conf ])
+    ''
+      bind-key -T copy-mode MouseUp1Pane send-keys -X cancel
+      bind-key -T copy-mode MouseDrag1Pane send-keys -X begin-selection
+      bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel
+      bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
+      bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
+      bind-key -T prefix d detach-client
+      bind-key -T prefix n switch-client -n
+      bind-key -T prefix p switch-client -p
+      bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
+      bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }'';
+  # list-keys prints every table and show-hooks every global hook, so any other binding, in root
+  # or elsewhere, or any other hook fails the check.
+  jail-meta-tmux-conf = checkedTmuxConf "claude-jail-meta-tmux.conf" metaTmuxConf
+    ''
+      bind-key -T copy-mode MouseUp1Pane send-keys -X cancel
+      bind-key -T copy-mode MouseDrag1Pane send-keys -X begin-selection
+      bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel
+      bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
+      bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
+      bind-key -T meta F10 if-shell -F "#{==:#{window_index},0}" { if-shell -F "#{!=:#{window_panes},1}" { set-option @panel hidden ; run-shell -C "#{P:#{?pane_input_off,kill-pane -t #{pane_id} ;,}}" } { if-shell -F "#{!:#{pane_input_off}}" { set-option -u @panel ; run-shell -C "split-window -h -d -l #{?#{e|<:#{window_width},120},36,#{?#{e|>:#{window_width},200},60,30%}} -t :0 -- '#{@claude-task}' panel --tmux '#{@tmux}' '#{@task}' ; select-pane -d -t ':0.{right-of}'" } } }
+      bind-key -T meta F11 if-shell -F "#{!=:#{window_index},0}" { kill-window -t :1 } \; wait-for -S claude-task-draw
+      bind-key -T meta F12 if-shell -F "#{&&:#{!=:#{@next},},#{||:#{==:#{window_index},0},#{!=:#{session_windows},1}}}" { if-shell -F "#{==:#{session_windows},1}" { run-shell -C "new-window -t :1 -- '#{@claude-task}' view --tmux '#{@tmux}' '#{@task}' '#{@next}' ; set-option -w -t :1 remain-on-exit on" } { run-shell -C "respawn-window -k -t :1 -- '#{@claude-task}' view --tmux '#{@tmux}' '#{@task}' '#{@next}'" } } { if-shell -F "#{!=:#{window_index},0}" { kill-window -t :1 } } \; wait-for -S claude-task-draw
+      bind-key -T meta MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -M }
+      bind-key -T meta WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
+      bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
+      bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
+      window-resized[0] if-shell -F "#{&&:#{==:#{window_index},0},#{!=:#{@task},}}" { if-shell -F "#{!=:#{window_panes},1}" { if-shell -F "#{e|<:#{window_width},120}" { run-shell -C "#{P:#{?pane_input_off,kill-pane -t #{pane_id} ;,}}" } { run-shell -C "#{P:#{?pane_input_off,resize-pane -t #{pane_id} -x #{?#{e|>:#{window_width},200},60,30%} ;,}}" } } { if-shell -F "#{&&:#{e|>=:#{window_width},120},#{!=:#{@panel},hidden},#{!:#{pane_input_off}}}" { run-shell -C "split-window -h -d -l #{?#{e|>:#{window_width},200},60,30%} -t :0 -- '#{@claude-task}' panel --tmux '#{@tmux}' '#{@task}' ; select-pane -d -t ':0.{right-of}'" } } }'';
 }

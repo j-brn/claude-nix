@@ -157,6 +157,13 @@ in {
     ln -s -- ${claude-tools}/bin/host-run "$out/bin/host-run"
   '';
 
+  # Its own derivation, so the meta orchestrator's PATH entry offers task-launch and task-status and not the launcher.
+  task-launch = pkgs.runCommand "task-launch" { } ''
+    mkdir -p -- "$out/bin"
+    ln -s -- ${claude-tools}/bin/task-launch "$out/bin/task-launch"
+    ln -s -- ${claude-tools}/bin/task-status "$out/bin/task-status"
+  '';
+
   # The jail's GIT_SSH_COMMAND, the client of ssh-filter's read relay.
   claude-git-ssh = pkgs.runCommand "claude-git-ssh" { } ''
     mkdir -p -- "$out/bin"

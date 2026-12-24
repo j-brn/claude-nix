@@ -186,6 +186,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude-task"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "host-prompt",
+ "host-service",
+ "nix",
+ "serde",
+ "serde_json",
+ "test-support",
+]
+
+[[package]]
 name = "compact_str"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
