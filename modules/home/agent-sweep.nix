@@ -1,0 +1,78 @@
+{ agent-sweep }:
+{ config, lib, pkgs, ... }:
+let
+  inherit (lib) mkOption types;
+  cfg = config.claude.agentSweep;
+  # Manual runs and the timer get the same policy.
+  wrapper = pkgs.writeShellApplication {
+    name = "agent-sweep";
+    text = ''
+      export AGENT_SWEEP_IDLE_HOURS=${toString cfg.idleHours}
+      export AGENT_SWEEP_CARGO_DAYS=${toString cfg.cargoSweepDays}
+      export AGENT_SWEEP_BRANCHES=${lib.escapeShellArg (lib.concatStringsSep ":" cfg.defaultBranches)}
+      exec ${lib.getExe' agent-sweep "agent-sweep"} "$@"
+    '';
+  };
+in
+{
+  options.claude.agentSweep = {
+    idleHours = mkOption {
+      type = types.ints.positive;
+      default = 24;
+      description = "Hours a linked worktree must go without a change before agent-sweep strips its build output or removes it.";
+    };
+    cargoSweepDays = mkOption {
+      type = types.ints.positive;
+      default = 7;
+      description = "Age in days passed to `cargo sweep --time` in main checkouts; older build artifacts are deleted.";
+    };
+    defaultBranches = mkOption {
+      type = types.nonEmptyListOf (types.strMatching "refs/[^[:space:]:\"'\\\\%]+");
+      default = [ "refs/remotes/origin/HEAD" "refs/heads/main" "refs/heads/master" ];
+      description = "Full ref names, in order of preference; agent-sweep removes a clean idle worktree only when its HEAD is merged into the first of them the repository has.";
+    };
+  };
+
+  config = lib.mkIf config.claude.enable {
+    home.packages = [ wrapper ];
+
+    systemd.user = {
+      services.agent-sweep = {
+        Unit.Description = "Reclaim disk space from idle agent worktrees";
+        Service = {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe wrapper} ${config.claude.projectsDir}";
+          Nice = 19;
+          IOSchedulingClass = "idle";
+          NoNewPrivileges = true;
+          LockPersonality = true;
+          RestrictAddressFamilies = "AF_UNIX";
+          # Limits what a git filter, config or symlink planted in a repo can reach when the sweep
+          # runs it; git and cargo get their own PID namespace, so /proc shows no host processes.
+          ProtectSystem = "strict";
+          ProtectHome = "tmpfs";
+          BindPaths = config.claude.projectsDir;
+          PrivateTmp = true;
+          PrivateNetwork = true;
+          # A host /dev would let a planted filter write input events through the user's groups.
+          PrivateDevices = true;
+          KeyringMode = "private";
+          ProtectControlGroups = true;
+          # No ProtectKernelTunables, ProtectProc or ProcSubset: their /proc overmounts make
+          # the kernel refuse the worker's own /proc mount.
+          TemporaryFileSystem = "/run";
+          InaccessiblePaths = "-/nix/var/nix/daemon-socket -/dev/pts";
+        };
+      };
+
+      timers.agent-sweep = {
+        Unit.Description = "Run agent-sweep hourly";
+        Timer = {
+          OnCalendar = "hourly";
+          Persistent = true;
+        };
+        Install.WantedBy = [ "timers.target" ];
+      };
+    };
+  };
+}

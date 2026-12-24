@@ -4,6 +4,8 @@
   inputs,
   net,
   claude-tools ? (import ./rust.nix { inherit pkgs inputs; }).claude-tools,
+  claude-code ? import ./claude-code.nix { inherit pkgs inputs; },
+  promptTimeout ? (import ../lib/prompt-timeout.nix).default,
 }:
 let
   inherit (pkgs) lib;
@@ -99,6 +101,12 @@ let
     '';
   };
 
+  configInstall = pkgs.writeShellApplication {
+    name = "claude-config-install";
+    runtimeInputs = [ pkgs.coreutils pkgs.jq ];
+    text = builtins.readFile ../tools/config-install.sh;
+  };
+
 in {
   # The wrapper fixes the read-only policy: the server runs outside the jail with a GitLab token.
   gitlab-mcp = pkgs.buildNpmPackage {
@@ -181,6 +189,12 @@ in {
   } ''
     ${pkgs.bash}/bin/bash ${../tools/gateway-wire.test.sh} ${../tools/gateway.sh} ${../tools/fake-upstream.py}
     touch -- "$out"
+  '';
+
+  claude-config-install = pkgs.runCommand "claude-config-install-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    ${pkgs.bash}/bin/bash ${../tools/config-install.test.sh} ${lib.getExe configInstall}
+    mkdir -p -- "$out/bin"
+    ln -s -- ${lib.getExe configInstall} "$out/bin/"
   '';
 
   agent-sweep = pkgs.runCommand "agent-sweep" {

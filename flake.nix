@@ -1,6 +1,7 @@
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs-small.url = "github:NixOS/nixpkgs/nixos-unstable-small";
 
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
@@ -40,6 +41,18 @@
               export CARGO_TARGET_DIR="$HOME/.cache/claude-nix-target"
             '';
           };
+        };
+
+      flake =
+        let
+          # Modules get this flake's inputs through the closure, because consumers bind
+          # their own `inputs` in specialArgs.
+          home = {
+            key = "claude-nix/home";
+            imports = [ (import ./modules/home { inherit inputs; }) ];
+          };
+        in {
+          homeModules.default = home;
         };
     };
 }
