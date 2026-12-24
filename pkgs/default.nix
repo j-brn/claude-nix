@@ -100,6 +100,55 @@ let
   };
 
 in {
+  # The wrapper fixes the read-only policy: the server runs outside the jail with a GitLab token.
+  gitlab-mcp = pkgs.buildNpmPackage {
+    pname = "gitlab-mcp";
+    version = "3.1.2";
+    src = pkgs.fetchFromGitHub {
+      owner = "zereight";
+      repo = "gitlab-mcp";
+      rev = "7e4e2bb025f241cdb551c5bb7d3458e00806f76a";
+      hash = "sha256-N1x6G70khmJ0Mm4e+NGtzUySry9YcTtQAijgHJVKBvw=";
+    };
+    npmDepsHash = "sha256-+pRehKG/8KjIVtqroWiEs6djs/Ym2Qw/njM1u1/oO80=";
+    npmFlags = [ "--ignore-scripts" ];
+    postInstall = ''
+      rm -- "$out/bin/zereight-mcp-gitlab"
+      wrapProgram "$out/bin/mcp-gitlab" \
+        --set STREAMABLE_HTTP true \
+        --set HOST 127.0.0.1 \
+        --set GITLAB_PERMISSION_MODE readonly \
+        --set GITLAB_TOOLSETS core,pipelines \
+        --set GITLAB_DISABLE_VERSION_CHECK true \
+        --set MAX_REQUESTS_PER_MINUTE 600 \
+        --set GITLAB_DENIED_TOOLS_REGEX '^(discover_tools|download_job_artifacts|get_pipeline_variables|get_pipeline_schedule|get_pipeline_schedule_variable)$' \
+        --unset GITLAB_TOOLS \
+        --unset GITLAB_PERSONAL_ACCESS_TOKEN \
+        --unset GITLAB_GRAPHQL_URL \
+        --unset GITLAB_ALLOWED_HOSTS \
+        --unset GITLAB_USE_OAUTH \
+        --unset GITLAB_OAUTH_TOKEN_SCRIPT \
+        --unset GITLAB_MCP_OAUTH \
+        --unset REMOTE_AUTHORIZATION \
+        --unset GITLAB_AUTH_COOKIE_PATH \
+        --unset NODE_TLS_REJECT_UNAUTHORIZED \
+        --unset NODE_OPTIONS
+    '';
+    doInstallCheck = true;
+    nativeInstallCheckInputs = [ pkgs.curl pkgs.jq ];
+    installCheckPhase = ''
+      runHook preInstallCheck
+      ${pkgs.bash}/bin/bash ${../tools/gitlab-mcp.test.sh} "$out/bin/mcp-gitlab" ${../tools/gitlab-mcp-tools.txt}
+      runHook postInstallCheck
+    '';
+    meta = {
+      description = "GitLab MCP server, wrapped with a read-only tool policy";
+      homepage = "https://github.com/zereight/gitlab-mcp";
+      license = lib.licenses.mit;
+      mainProgram = "mcp-gitlab";
+    };
+  };
+
   inherit claude-tools;
 
   # Its own derivation, so the jail's PATH entry offers host-run and not the broker.
