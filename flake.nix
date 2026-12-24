@@ -25,6 +25,7 @@
           packages = import ./pkgs {
             inherit inputs pkgs;
             inherit (rust) claude-tools;
+            net = import ./lib/net.nix { };
           };
         in {
           inherit packages;

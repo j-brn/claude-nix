@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Offline wire checks for cli-proxy-api routing to a fake Anthropic-format upstream, with no claude.ai account.
+# The config comes from gateway.sh itself, so this checks the production config.
+set -euo pipefail
+
+GATEWAY=$1 UPSTREAM=$2
+ROOT=$(mktemp -d)
+readonly GATEWAY UPSTREAM ROOT TOKEN=test-token-not-a-secret
+pids=()
+cleanup() {
+  ((${#pids[@]} == 0)) || kill -- "${pids[@]}" 2>/dev/null || true
+  wait 2>/dev/null || true
+  rm -rf -- "$ROOT"
+}
+trap cleanup EXIT
+fail() {
+  printf '%s\n' "FAIL: $*" "--- gateway log ---" >&2
+  cat -- "$ROOT/gateway.log" >&2 || true
+  printf '%s\n' "--- upstream requests ---" >&2
+  cat -- "$ROOT/requests.jsonl" >&2 || true
+  exit 1
+}
+mkdir -p -- "$ROOT/home"
+: >"$ROOT/requests.jsonl"
+
+python3 -I "$UPSTREAM" "$ROOT/upstream.port" "$ROOT/requests.jsonl" &
+pids+=($!)
+for _ in {1..100}; do
+  [[ -s $ROOT/upstream.port ]] && break
+  sleep 0.1
+done
+[[ -s $ROOT/upstream.port ]] || fail "fake upstream did not start"
+upstream_port=$(<"$ROOT/upstream.port")
+port=$(python3 -Ic 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+
+export HOME=$ROOT/home CLAUDE_GATEWAY_PORT=$port CLAUDE_GATEWAY_HETZNER_URL=http://127.0.0.1:$upstream_port
+export CLAUDE_GATEWAY_HETZNER_MODELS="zai-org/GLM-5.3 zai-org/GLM-5.3-Flash Aleph-Alpha/Bienenelfe-1 Qwen/Qwen4-35B-A3B"
+export CLAUDE_GATEWAY_HETZNER_KEY_FILE=$ROOT/hetzner-token
+printf '%s\n' "$TOKEN" >"$CLAUDE_GATEWAY_HETZNER_KEY_FILE"
+bash "$GATEWAY" key
+KEY=$(<"$HOME/.local/state/claude-gateway/api-key")
+readonly KEY
+bash "$GATEWAY" start >"$ROOT/gateway.log" 2>&1 &
+pids+=($!)
+gw() {
+  local path=$1
+  shift
+  curl -sS --max-time 20 -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+    -H 'anthropic-version: 2023-06-01' "$@" "http://127.0.0.1:$port$path"
+}
+for _ in {1..200}; do
+  [[ $(gw /v1/models -o /dev/null -w '%{http_code}' 2>/dev/null) == 200 ]] && break
+  kill -0 -- "${pids[1]}" 2>/dev/null || fail "gateway exited"
+  sleep 0.1
+done
+[[ $(gw /v1/models -o /dev/null -w '%{http_code}') == 200 ]] || fail "gateway does not answer on $port"
+
+request() {
+  jq -nc --arg model "$1" --argjson stream "$2" \
+    '{model: $model, max_tokens: 64, stream: $stream, messages: [{role: "user", content: "Hi"}]}'
+}
+last() { tail -n 1 -- "$ROOT/requests.jsonl"; }
+count() { wc -l <"$ROOT/requests.jsonl"; }
+
+out=$(gw /v1/messages -d "$(request zai-org/GLM-5.3 false)") || fail "non-streaming request failed"
+[[ $(count) == 1 ]] || fail "non-streaming request did not reach the upstream once"
+sent=$(last)
+[[ $(jq -r .method <<<"$sent") == POST ]] || fail "upstream method"
+path=$(jq -r .path <<<"$sent")
+[[ ${path%%\?*} == /v1/messages ]] || fail "upstream path $path"
+[[ $(jq -r '.headers.authorization' <<<"$sent") == "Bearer $TOKEN" ]] || fail "upstream authorization header"
+! grep -qF -- "$KEY" <<<"$sent" || fail "client key reached the upstream"
+[[ $(jq -r '.body | fromjson | .model' <<<"$sent") == zai-org/GLM-5.3 ]] || fail "upstream model"
+[[ $(jq -c '.usage | {input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens}' <<<"$out") == \
+  '{"input_tokens":11,"output_tokens":13,"cache_creation_input_tokens":7,"cache_read_input_tokens":5}' ]] ||
+  fail "non-streaming usage: $out"
+printf 'upstream request (non-streaming): %s\n' "$sent"
+
+for model in zai-org/GLM-5.3-Flash Aleph-Alpha/Bienenelfe-1 Qwen/Qwen4-35B-A3B; do
+  out=$(gw /v1/messages -d "$(request "$model" false)") || fail "$model request failed"
+  [[ $(jq -r '.body | fromjson | .model' <<<"$(last)") == "$model" ]] || fail "upstream model for $model"
+  [[ $(jq -r .content[0].text <<<"$out") == "Hello world" ]] || fail "$model answer: $out"
+done
+
+for pair in zai-org/GLM-5.3:high Aleph-Alpha/Bienenelfe-1:xhigh; do
+  model=${pair%:*}
+  sent_fields=$(jq -nc --arg effort "${pair##*:}" '{thinking: {type: "adaptive", display: "omitted"}, output_config: {effort: $effort}}')
+  gw /v1/messages -o /dev/null -d "$(request "$model" false | jq -c --argjson f "$sent_fields" '. + $f')" ||
+    fail "$model thinking request failed"
+  got=$(jq -c '.body | fromjson | {thinking, output_config}' <<<"$(last)")
+  [[ $got == "$sent_fields" ]] || fail "$model thinking fields: sent $sent_fields, upstream got $got"
+done
+
+expected=$(python3 -I "$UPSTREAM" --dump-stream zai-org/GLM-5.3 | sed -n 's/^data: //p' | jq -Ssc .)
+out=$(gw /v1/messages -N -d "$(request zai-org/GLM-5.3 true)") || fail "streaming request failed"
+[[ $(jq -r '.body | fromjson | .stream' <<<"$(last)") == true ]] || fail "upstream request was not streaming"
+got=$(sed -n 's/^data: *//p' <<<"$out" | jq -Ssc .)
+[[ $got == "$expected" ]] || fail "stream events differ: got $got, expected $expected"
+[[ $(grep '^event: ' <<<"$out" | sed 's/^event: *//' | paste -sd ' ') == "$(jq -r 'map(.type) | join(" ")' <<<"$expected")" ]] ||
+  fail "SSE event names differ: $out"
+
+before=$(count)
+out=$(gw /v1/messages/count_tokens -d "$(request zai-org/GLM-5.3 false | jq -c 'del(.max_tokens, .stream)')") ||
+  fail "count_tokens failed"
+[[ $(count) == $((before + 1)) ]] || fail "count_tokens did not reach the upstream"
+path=$(jq -r .path <<<"$(last)")
+[[ ${path%%\?*} == /v1/messages/count_tokens ]] || fail "count_tokens upstream path $path"
+[[ $(jq -r .headers.authorization <<<"$(last)") == "Bearer $TOKEN" ]] || fail "count_tokens authorization header"
+! grep -qF -- "$KEY" <<<"$(last)" || fail "client key reached the upstream on count_tokens"
+[[ $(jq -r '.body | fromjson | .model' <<<"$(last)") == zai-org/GLM-5.3 ]] || fail "count_tokens upstream model"
+[[ $(jq -c . <<<"$out") == '{"input_tokens":42}' ]] || fail "count_tokens answer: $out"
+printf 'upstream request (count_tokens): %s\n' "$(last)"
+
+before=$(count)
+code=$(gw /v1/messages/count_tokens -o "$ROOT/claude-count.out" -w '%{http_code}' -d "$(request claude-sonnet-5-5 false | jq -c 'del(.max_tokens, .stream)')") || true
+[[ $(count) == "$before" ]] || fail "claude-sonnet-5-5 count_tokens reached the upstream"
+[[ $code =~ ^[45] ]] || fail "claude-sonnet-5-5 count_tokens answered $code"
+printf 'claude-sonnet-5-5 count_tokens: HTTP %s %s\n' "$code" "$(<"$ROOT/claude-count.out")"
+
+before=$(count)
+code=$(gw /v1/messages -o "$ROOT/claude.out" -w '%{http_code}' -d "$(request claude-sonnet-5-5 false)") || true
+[[ $(count) == "$before" ]] || fail "claude-sonnet-5-5 reached the upstream"
+[[ $code =~ ^[45] ]] || fail "claude-sonnet-5-5 answered $code: $(<"$ROOT/claude.out")"
+printf 'claude-sonnet-5-5: HTTP %s %s\n' "$code" "$(<"$ROOT/claude.out")"
+echo "gateway wire checks passed"
