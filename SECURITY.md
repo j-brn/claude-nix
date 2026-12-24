@@ -1,0 +1,90 @@
+# Security limits
+
+The jail narrows what a session can write. It does not control everything a host tool later does with those writes.
+
+## Network and SSH
+
+- With the read relay on (the default), any process in the jail can read and send out every repository your SSH agent's keys can read on a listed host. There is no prompt and no owner allowlist, only a journal line under `claude-ssh-agent`.
+- The relayed ssh runs on the host, so it reaches listed hosts the jail cannot, such as hosts on a VPN or the LAN.
+- Stopping `claude-egress` deletes its nft table, which removes all egress filtering from running jails, including the block on private addresses.
+- In `auto` SSH agent mode, git signatures pass without a prompt. A 30-minute approval in `confirm` mode does the same for that key in that session.
+- An approved login as another user is a full shell. Nothing sees or limits what runs there, and connection sharing lets one approval carry several sessions.
+- The filter refuses every request on a connection that OpenSSH marks as forwarded, and git signatures that `ssh` itself asks for, so agent forwarding from the jail does not work. A socket passed on with `ssh -R` still lists keys and raises login prompts. Another client, or `ssh -A` in a `docker build --ssh` step, is not caught and can still get signatures.
+- The check that a login as another user comes from `ssh` only keeps containers out, because a session can forge the process name.
+- Any jail can trigger `claude.jail.sshAgentUnlock` by listing keys, and the unlock window names no jail. In `auto` mode, unlocking then lets that jail sign without a prompt.
+- Fetches sent over HTTPS by `claude.jail.httpsFetch` rest on the web PKI instead of the pinned host key, and you no longer see them.
+- The `httpsFetch` rules match names by case, so an exception spelled differently from the remote URL is fetched over HTTPS.
+- Containers can reach greetd's socket under `/run`, and `/run/systemd/resolve.hook/` stays visible to them.
+- The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts. The docker, GitLab and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories; `claude-gateway` does not, since its key file may lie there. The IDE MCP filter can still read the directories of Home Manager's sops-nix and agenix modules (`$XDG_RUNTIME_DIR/secrets.d`, `~/.config/sops-nix`, `$XDG_RUNTIME_DIR/agenix`, `$XDG_RUNTIME_DIR/agenix.d`).
+
+## Loopback ports
+
+- The egress filter refuses new connections to the gateway, GitLab MCP and IDE ports when the listener runs in a top-level cgroup other than `user.slice`. Any process of any logged-in user can still stand in while the real service is down.
+- Jail-written code that a host tool runs, and approved `host-run` commands, can listen on those ports with your rights.
+- A container or build can hold one of those ports so the real service cannot start.
+- Your programs and the `/ide` relay can reach any other loopback port a container or build takes, including ports named by IDE lock files.
+- The listener rule is absent for running jails while `claude-egress` is stopped, or after a failed first reload. It misses listeners in the root cgroup, and another table's `notrack` rule bypasses it.
+- Any jail can name any project that is open in the IDE under `claude.projectsDir`.
+- The IDE filter checks a path before the IDE opens it, so the target can change in between.
+
+## GitLab MCP
+
+- Every jail can read everything the token can read, without a prompt. Use a token with only `read_api`, preferably for one project or group.
+- Issue, merge request and job content is untrusted and may carry secrets. A session steered by it can read all the token covers and send it out.
+- Only an nft rule protects the port, because the bearer is public in the Nix store. The rule is missing when `claude-egress` is stopped, its ruleset failed to load or the home module is used without the NixOS module, and then any local process can read GitLab.
+- The rule admits the jail group, not one user, so on a shared host every jail user reaches the same server.
+- The GitLab service is not egress-confined.
+
+## Git
+
+- Host `git status`, `diff` or `commit` in a repository the jail wrote to can still run jail code, through nested repositories or submodules.
+- `.git/modules`, and worktrees, nested repositories and submodules created during a session, are not guarded.
+- A `core.hooksPath` or `include.path` that points into a jail-writable path is not guarded.
+- Repositories below a launch directory that is not itself a repository are not guarded.
+- A signed local commit is not necessarily reviewed: sessions review a range before a push, an integration or a hand-over, and a run that ends early leaves unreviewed commits on the branch.
+- A `.git` that a child session's output directory holds at launch is guarded, but its content is the child's.
+- `safe.bareRepository` covers only git that reads `/etc/gitconfig`. A user setting overrides it, and libgit2 and gitoxide are untested.
+- A session can plant a guarded file that makes later launches in that repository fail until you remove it.
+
+## Persistence and host tools
+
+- The jail can write a repository's `.claude/settings*.json` and `.mcp.json`, including the keys that approve MCP servers.
+- It can write `~/.claude-mem`, plugin data and other sessions' project memory, and all jails share `~/.cache/claude-jail`.
+- `~/.claude/handoffs` is shared and writable, so one session can leave a handoff that the next session in another repository follows.
+- A hard link or symlink that already exists in a read-only directory stays as it is.
+- `~/.claude.json` can change between the launcher's MCP server check and Claude Code reading it.
+- Host tools run jail-written content with your rights, for example direnv's cached files and cargo or rust-analyzer build scripts.
+- `CLAUDE_GPU=1` exposes the NVIDIA kernel driver to the jail. It keeps CUDA's compiled kernels in the cache all jails share, so one jail can change what another runs on the GPU.
+- A session start runs Graphify over the repository's content inside the jail. The graph in `graphify-out/` comes from that content, so it is untrusted data. A repository can commit its own graph, which the hook leaves alone and only the instructions tell agents not to use.
+
+## Guard hooks
+
+- The SSH reason and subagent Bash guards are guardrails only. Scripts, `bash -c`, aliases, full paths, most wrappers, a heredoc fed to `bash`, `"$(ssh …)"` and unusual quoting get past them.
+- The guards match only listed commands, so `git rebase`, `git cherry-pick`, `git revert`, `git tag -s` and `nix copy --to ssh://` pass. Guards on edits do not see writes made through Bash.
+- Read-only agents such as `scout` have `Bash`. The Bash guard stops common commits, pushes and deploys, but only their instructions keep them from writing files.
+- The reason an SSH prompt shows is written by the session and is not checked.
+
+## Host prompts
+
+- An approved `host-run` command runs with your full rights and can tamper with later prompts.
+- The host command broker drops variables such as `KUBECONFIG` that name jail-writable paths, which in a discovery task include the whole projects directory. An approved command can then hit its default target.
+- Terminals that reorder right-to-left text can show a command differently from what runs. Deny it if unsure.
+
+## Cross-repository tasks
+
+- A discovery task's meta orchestrator can read the whole projects directory, untracked files included, and has internet access.
+- Child sessions of a task make git signatures without a prompt, even when `claude.jail.sshAgentMode` says `confirm`. Only `off` holds for them.
+- A launch records only the path of the brief, so the brief can still change after you approve it.
+- A confirmed member repository gets folder trust, and all later child sessions of the task can read it.
+- The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, and the question about a push shows the remote's name, not its URL.
+- A repository's main and line sessions can all write the whole repository. Only instructions keep a line session in its own worktree.
+- Sessions of one repository share Claude Code's per-directory state and memory.
+- A `.git` or bare repository the meta orchestrator creates in the task directory can run code in an approved host command there.
+- Task status, the panel and `--list` show what jails wrote, so they can be wrong. `--clear` trusts it to decide which tasks are finished.
+
+## Model routing
+
+- With `claude.gateway.default` on, every session without `CLAUDE_GATEWAY=0` gets the gateway's key file and shares the gateway's accounts.
+- The gateway does not keep providers apart, so a Hetzner session can still name a Claude model and reach Anthropic, and the reverse.
+- Under the Hetzner preset a small model judges auto mode permissions, through an undocumented variable that an update may drop.
+- A session started without the jail launcher gets no preset variables, so no pinned models or routes.
