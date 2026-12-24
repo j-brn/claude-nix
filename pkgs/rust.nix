@@ -1,15 +1,17 @@
-# The claude-tools workspace built with crane on the fenix stable toolchain; tests run at build time.
+# The claude-tools workspace built with crane-cargo on the fenix stable toolchain.
 { pkgs, inputs }:
 let
   inherit (pkgs) lib;
 
   fenix = inputs.fenix.packages.${pkgs.stdenv.hostPlatform.system}.stable;
-  craneLib = (inputs.crane.mkLib pkgs).overrideToolchain
-    (fenix.withComponents [ "cargo" "rustc" "clippy" "rustfmt" ]);
+  moldStdenv = p: p.stdenvAdapters.useMoldLinker p.stdenv;
+  craneLib = ((inputs.crane.mkLib pkgs).overrideScope (_: _: {
+    stdenvSelector = moldStdenv;
+  })).overrideToolchain (fenix.withComponents [ "cargo" "rustc" "clippy" "rustfmt" ]);
 
-  commonArgs = {
-    pname = "claude-tools";
-    inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
+  workspace = inputs.crane-cargo.lib.mkRustWorkspace {
+    inherit craneLib;
+    checkProfile = "release";
     src = lib.fileset.toSource {
       root = ../.;
       fileset = lib.fileset.unions [
@@ -19,21 +21,25 @@ let
         ../tools/claude-tools
       ];
     };
-    strictDeps = true;
+    commonArgs = {
+      pname = "claude-tools";
+      inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
+      strictDeps = true;
+    };
+    checkArgs.nativeCheckInputs = [ pkgs.git pkgs.libgit2 pkgs.util-linux ];
   };
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 in {
+  inherit workspace;
+
+  stdenv = moldStdenv pkgs;
+
   devToolchain = fenix.withComponents [ "cargo" "rustc" "clippy" "rustfmt" "rust-src" "rust-analyzer" ];
 
-  claude-tools = craneLib.buildPackage (commonArgs // {
-    inherit cargoArtifacts;
-    nativeCheckInputs = [ pkgs.git pkgs.libgit2 pkgs.util-linux ];
-  });
+  # The test runs are inputs of the package, so it only builds when they pass.
+  claude-tools = workspace.checks.package.overrideAttrs {
+    testRuns = [ workspace.checks.nextest workspace.checks.doctest ];
+  };
 
-  claude-tools-clippy = craneLib.cargoClippy (commonArgs // {
-    inherit cargoArtifacts;
-    cargoClippyExtraArgs = "--all-targets -- -D warnings";
-  });
-
-  claude-tools-fmt = craneLib.cargoFmt commonArgs;
+  claude-tools-clippy = workspace.checks.clippy;
+  claude-tools-fmt = workspace.checks.fmt;
 }

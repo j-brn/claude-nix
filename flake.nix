@@ -15,6 +15,12 @@
 
     crane.url = "github:ipetkov/crane";
 
+    crane-cargo = {
+      url = "github:j-brn/crane-cargo";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.crane.follows = "crane";
+    };
+
     fenix = {
       url = "github:nix-community/fenix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -72,7 +78,7 @@
   };
 
   outputs = inputs:
-    inputs.flake-parts.lib.mkFlake { inherit inputs; } {
+    inputs.flake-parts.lib.mkFlake { inherit inputs; } ({ config, lib, withSystem, ... }: {
       systems = [ "x86_64-linux" ];
 
       perSystem = { pkgs, lib, system, ... }:
@@ -84,13 +90,15 @@
             net = import ./lib/net.nix { };
           };
         in {
+          _module.args = { inherit rust; };
           inherit packages;
-          # The checked derivations run their tests at build time.
+          # A package with tests builds only when they pass.
           checks = packages // {
             inherit (rust) claude-tools-clippy claude-tools-fmt;
           } // import ./checks.nix { inherit inputs pkgs lib system rust packages; };
-          devShells.default = pkgs.mkShell {
-            packages = [ rust.devToolchain pkgs.python3 pkgs.shellcheck pkgs.jq pkgs.libgit2 ];
+          devShells.default = pkgs.mkShell.override { inherit (rust) stdenv; } {
+            # The cargo wrapper comes first, so it hides the cargo of the toolchain.
+            packages = [ rust.workspace.cli rust.workspace.cargo rust.devToolchain pkgs.python3 pkgs.shellcheck pkgs.jq pkgs.libgit2 ];
             # Outside the tree, so a path: copy of the flake never carries build output.
             shellHook = ''
               export CARGO_TARGET_DIR="$HOME/.cache/claude-nix-target"
@@ -107,6 +115,10 @@
             imports = [ (import ./modules/home { inherit inputs; }) ];
           };
         in {
+          # The crane-cargo command reads the plan and the bases from this output.
+          lib.crane-cargo = lib.genAttrs config.systems (system: withSystem system ({ rust, ... }: {
+            inherit (rust.workspace) plan bases;
+          }));
           homeModules.default = home;
           homeModules.profile = {
             key = "claude-nix/profile";
@@ -114,5 +126,5 @@
           };
           nixosModules.default = ./modules/nixos;
         };
-    };
+    });
 }

@@ -9,6 +9,7 @@ The jail is configured through `claude.*` options. [SECURITY.md](SECURITY.md) li
 - `homeModules.profile`: the same, plus instructions, agents, skills, hooks and settings.
 - `nixosModules.default`: the egress filter and the rootless docker daemon.
 - `packages`, `checks` and `devShells` for `x86_64-linux`.
+- `lib.crane-cargo.x86_64-linux`: the build plan and compiled bases that the `crane-cargo` command reads.
 
 The home module needs the NixOS module, which provides the egress filter.
 Your user must be in the groups `claude-net` and `claude-docker`; without them the jail has no network and no docker. A user manager that keeps running, for example through linger, has the new groups only after it restarts.
@@ -80,3 +81,5 @@ Restart `claude-gateway` when the token changes.
 nix develop
 nix flake check
 ```
+
+In the dev shell, `cargo` is the [crane-cargo](https://github.com/j-brn/crane-cargo) wrapper. `build`, `test`, `run`, `clippy` and its other supported commands go through Nix and refuse untracked files that the build may read; `--add-untracked`, placed directly after the command, registers them with `git add -N`. Calls the wrapper does not support run the real cargo. Pass `--release` to reuse the builds of `nix flake check`.

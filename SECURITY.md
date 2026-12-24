@@ -54,6 +54,7 @@ The jail narrows what a session can write. It does not control everything a host
 - A hard link or symlink that already exists in a read-only directory stays as it is.
 - `~/.claude.json` can change between the launcher's MCP server check and Claude Code reading it.
 - Host tools run jail-written content with your rights, for example direnv's cached files and cargo or rust-analyzer build scripts.
+- `crane-cargo` and its `cargo` wrapper reuse the build plans and compiled bases recorded in `crane-cargo/` in the git directory, which the jail can write. A session can plant either one. On the host, `cargo run` can then start its program, and `cargo test` can report a pass that never ran. `cargo run --evaluate --base none` ignores both records.
 - `agent-sweep` runs git in every repository below its directory, and git runs the filters a repository configures. They cannot write below that directory. The timer's service also closes off the network and the rest of the home directory. A manual run does not: a planted filter can then read your whole home directory, write to it outside the swept directory and use the network.
 - A session can keep `agent-sweep` from working, for example with a git filter that leaves processes behind or fills shared memory. That costs disk space, not data.
 - The jail reaches the Nix daemon as your user. When `nix.settings.trusted-users` names your user or one of its groups, for example `@wheel`, a session can make the daemon run a script as root, outside the jail.
