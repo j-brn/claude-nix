@@ -68,6 +68,38 @@ let
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe humanReviewScript} "$out/bin/"
   '';
+
+  # Copied out of claude-tools, so the image does not carry the other tools.
+  designReviewServer = pkgs.runCommand "design-review-server" { } ''
+    install -D -m 755 -- ${claude-tools}/bin/design-review-server "$out/bin/design-review-server"
+  '';
+
+  # /data is in the image for the helper's docker cp; incoming is not, because overlayfs cannot rename a directory from an image layer.
+  designReviewImage = pkgs.dockerTools.streamLayeredImage {
+    name = "design-review";
+    extraCommands = "mkdir data";
+    config = {
+      Entrypoint = [ "${designReviewServer}/bin/design-review-server" ];
+      Env = [ "DR_PORT=4967" "PATH=${designReviewServer}/bin" ];
+      ExposedPorts."4967/tcp" = { };
+    };
+  };
+
+  designReviewScript = pkgs.writeShellApplication {
+    name = "design-review";
+    runtimeInputs = [ pkgs.docker-client pkgs.jq pkgs.coreutils pkgs.findutils ];
+    runtimeEnv = {
+      DESIGN_REVIEW_IMAGE_STREAM = "${designReviewImage}";
+      DESIGN_REVIEW_IMAGE = "${designReviewImage.imageName}:${designReviewImage.imageTag}";
+    };
+    text = reviewScript ../tools/design-review.sh;
+  };
+
+  designReview = pkgs.runCommand "design-review-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    ${pkgs.bash}/bin/bash ${../tools/design-review.test.sh} ${pkgs.writeText "design-review.sh" (reviewScript ../tools/design-review.sh)}
+    mkdir -p -- "$out/bin"
+    ln -s -- ${lib.getExe designReviewScript} "$out/bin/"
+  '';
 in {
   human-review-difit = humanReviewDifit;
 
@@ -79,5 +111,15 @@ in {
     mkdir -- "$out"
     substitute ${../profile/skills/human-review/SKILL.md} "$out/SKILL.md" \
       --replace-fail "@humanReview@" "${humanReview}/bin/human-review"
+  '';
+
+  design-review-image = designReviewImage;
+
+  design-review = designReview;
+
+  design-review-skill = pkgs.runCommand "design-review-skill" { } ''
+    mkdir -- "$out"
+    substitute ${../profile/skills/design-review/SKILL.md} "$out/SKILL.md" \
+      --replace-fail "@designReview@" "${designReview}/bin/design-review"
   '';
 }

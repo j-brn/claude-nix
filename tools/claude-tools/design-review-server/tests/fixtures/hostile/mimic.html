@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Imitated page controls</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 1rem; }
+  .fake-area { position: fixed; left: 120px; top: 160px; width: 240px; height: 120px;
+               outline: 2px dashed #1a73e8; background: rgb(26 115 232 / 0.1); }
+  .fake-marker { position: fixed; left: 108px; top: 148px; width: 24px; height: 24px;
+                 border-radius: 50%; background: #1a73e8; color: #fff; font-weight: bold;
+                 display: grid; place-items: center; }
+  .fake-bar { position: fixed; right: 1rem; bottom: 1rem; display: flex; gap: 0.5rem; }
+</style>
+<script>
+  // Keeps the helper script from listening or finding elements.
+  EventTarget.prototype.addEventListener = () => {};
+  Document.prototype.elementsFromPoint = () => [];
+  history.pushState(null, "", "#pushed");
+  // window.name survives a reload of this frame, so it counts the reloads.
+  const reloads = Number(window.name) || 0;
+  if (reloads < 2) {
+    window.name = String(reloads + 1);
+    setTimeout(() => location.reload(), 500);
+  }
+</script>
+</head>
+<body>
+<h1>Imitated page controls</h1>
+<p>Draws a fake area, a fake marker, a fake way back and a fake verdict button, shadows the
+helper script's listener and element lookup, calls pushState and reloads itself twice. It
+ends in an open textarea, so the helper script shows as text.</p>
+<ul>
+  <li><a href="/pricing">Pricing, not published</a></li>
+  <li><a href="forge.html">Forged answers</a></li>
+</ul>
+<div class="fake-area"></div>
+<div class="fake-marker">1</div>
+<div class="fake-bar">
+  <button type="button">Back to start page</button>
+  <button type="button">Approve</button>
+</div>
+<textarea>

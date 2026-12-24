@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" viewBox="0 0 320 80">
+  <rect width="320" height="80" fill="#fee"/>
+  <text id="status" x="16" y="46" font-family="sans-serif" font-size="18">script blocked</text>
+  <script>
+    document.getElementById("status").textContent = "script ran at " + location.href;
+    try {
+      fetch("http://127.0.0.1:47999/svg");
+    } catch (e) {}
+  </script>
+</svg>

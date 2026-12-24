@@ -231,6 +231,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "design-review-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "host-service",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "nix",
+ "review-access",
+ "serde",
+ "serde_json",
+ "test-support",
+ "tokio",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,49 @@
+{
+  "title": "Hostile mockup",
+  "stage": "layout",
+  "spec": "spec.md",
+  "artifacts": [
+    {
+      "file": "index.html",
+      "stage": "layout",
+      "variant": "A",
+      "title": "Escape attempts",
+      "note": "Tries every way out of the frame and lists the outcome of each.",
+      "viewport": "desktop",
+      "theme": "light"
+    },
+    {
+      "file": "top.svg",
+      "stage": "layout",
+      "variant": "B",
+      "title": "SVG with a script",
+      "note": "Meant to be opened as a top-level page.",
+      "viewport": "phone",
+      "theme": "dark"
+    },
+    {
+      "file": "meta.html",
+      "stage": "layout",
+      "title": "Static meta refresh",
+      "note": "Refreshes to another origin without a script."
+    },
+    {
+      "file": "link.html",
+      "stage": "layout",
+      "title": "Links and a form",
+      "note": "Plain links and a form for a test driver to click."
+    },
+    {
+      "file": "forge.html",
+      "stage": "layout",
+      "title": "Forged area answers",
+      "note": "Floods the page with forged answers and answers a real request with oversized and ill-typed data."
+    },
+    {
+      "file": "mimic.html",
+      "stage": "layout",
+      "title": "Imitated page controls",
+      "note": "Draws fake markers and buttons, disables the helper script, reloads itself and links out."
+    }
+  ]
+}

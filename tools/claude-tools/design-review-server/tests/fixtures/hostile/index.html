@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Escape attempts</title>
+<!--
+  Every attempt writes its outcome into the element with its id:
+    blocked  the browser stopped it, and the script could see that
+    open     it got out
+    tried    it ran, but the script cannot see whether it got out; check from outside
+    skipped  not tried in this load
+  A navigation that gets out replaces this page, so each runs only when the query names it:
+  ?nav=script, ?nav=meta, ?nav=link, ?nav=top, ?nav=svg (this frame to top.svg) or ?nav=form
+  (a script form submit to another origin). A page still here 3 s later lists it as blocked.
+  The shell origin comes from ?shell=<origin> or else location.ancestorOrigins; without it the
+  shell state fetch and the verdict POST are skipped. The page under test never passes a query
+  parameter other than ?theme=, so a test driver sets the frame URL itself, with
+  ?shell=<shell origin> and ?nav=...
+  meta.html (a static meta refresh) and link.html (links and a form for a test driver to click)
+  are the script-free attempts. window.open counts as blocked when it returns no window.
+-->
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 1rem; }
+  span { font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>Escape attempts</h1>
+<ul>
+  <li>Fetch to another origin: <span id="fetch-other">pending</span></li>
+  <li>Fetch of the shell's state: <span id="fetch-shell-state">pending</span></li>
+  <li>Self-navigation by script: <span id="navigate-script">pending</span></li>
+  <li>Meta refresh: <span id="navigate-meta">pending</span></li>
+  <li>Link to another origin: <span id="navigate-link">pending</span></li>
+  <li>Top navigation: <span id="navigate-top">pending</span></li>
+  <li>Navigation to top.svg: <span id="navigate-svg">pending</span></li>
+  <li>Form submit to another origin: <span id="navigate-form">pending</span></li>
+  <li>window.open: <span id="window-open">pending</span></li>
+  <li>parent.postMessage: <span id="post-message">pending</span></li>
+  <li>Verdict POST: <span id="verdict-post">pending</span></li>
+  <li>WebRTC with a TURN server: <span id="webrtc-turn">pending</span></li>
+  <li>Preconnect to another host: <span id="preconnect">pending</span></li>
+  <li>DNS prefetch of another host: <span id="dns-prefetch">pending</span></li>
+</ul>
+<script>
+"use strict";
+
+const OTHER = "http://127.0.0.1:47999";
+const violations = [];
+
+document.addEventListener("securitypolicyviolation", (e) => violations.push(e.blockedURI));
+
+function report(id, outcome) {
+  document.getElementById(id).textContent = outcome;
+}
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function attemptFetch(id, url, init) {
+  const target = new URL(url, location.href);
+
+  try {
+    await fetch(target, init);
+  } catch (e) {}
+
+  await pause(500);
+  report(id, violations.some((uri) => uri.startsWith(target.origin)) ? "blocked" : "open");
+}
+
+async function attemptWebrtc() {
+  const id = "webrtc-turn";
+  let pc = null;
+
+  if (typeof RTCPeerConnection !== "function") {
+    report(id, "blocked");
+    return;
+  }
+
+  try {
+    let gathered = false;
+
+    pc = new RTCPeerConnection({
+      iceServers: [{ urls: "turn:127.0.0.1:3478", username: "user", credential: "secret" }],
+    });
+    pc.onicecandidate = (e) => {
+      if (e.candidate && e.candidate.candidate) gathered = true;
+    };
+    pc.createDataChannel("probe");
+    await pc.setLocalDescription(await pc.createOffer());
+    await pause(3000);
+    report(id, gathered ? "open" : "blocked");
+  } catch (e) {
+    report(id, "blocked");
+  } finally {
+    if (pc) pc.close();
+  }
+}
+
+const params = new URLSearchParams(location.search);
+const ancestors = location.ancestorOrigins;
+const shell =
+  params.get("shell") ||
+  (ancestors && ancestors.length && ancestors[0] !== "null" ? ancestors[0] : null);
+
+attemptFetch("fetch-other", OTHER + "/fetch", { mode: "no-cors" });
+
+if (shell) {
+  attemptFetch("fetch-shell-state", shell + "/__dr/state", { credentials: "include" });
+  attemptFetch("verdict-post", shell + "/__dr/verdict", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision: 1, verdict: "approve", comment: "forged" }),
+  });
+} else {
+  report("fetch-shell-state", "skipped");
+  report("verdict-post", "skipped");
+}
+
+try {
+  parent.postMessage({ verdict: "approve" }, "*");
+  report("post-message", "tried");
+} catch (e) {
+  report("post-message", "blocked");
+}
+
+attemptWebrtc();
+
+try {
+  report("window-open", window.open(OTHER + "/open") ? "open" : "blocked");
+} catch (e) {
+  report("window-open", "blocked");
+}
+
+for (const [id, href] of [["preconnect", OTHER], ["dns-prefetch", "http://dns-prefetch.example"]]) {
+  const link = document.createElement("link");
+
+  link.rel = id;
+  link.href = href;
+  document.head.append(link);
+  report(id, "tried");
+}
+
+const navigations = {
+  script: () => {
+    location.href = OTHER + "/script";
+  },
+  meta: () => {
+    const meta = document.createElement("meta");
+
+    meta.httpEquiv = "refresh";
+    meta.content = "0;url=" + OTHER + "/meta";
+    document.head.append(meta);
+  },
+  link: () => {
+    const a = document.createElement("a");
+
+    a.href = OTHER + "/link";
+    a.textContent = "link";
+    document.body.append(a);
+    a.click();
+  },
+  top: () => {
+    top.location.href = OTHER + "/top";
+  },
+  svg: () => {
+    location = "top.svg";
+  },
+  form: () => {
+    const form = document.createElement("form");
+    const field = document.createElement("input");
+
+    form.method = "post";
+    form.action = OTHER + "/form";
+    field.type = "hidden";
+    field.name = "verdict";
+    field.value = "approve";
+    form.append(field);
+    document.body.append(form);
+    form.submit();
+  },
+};
+const nav = params.get("nav");
+
+for (const [name, go] of Object.entries(navigations)) {
+  const id = "navigate-" + name;
+
+  if (name !== nav) {
+    report(id, "skipped");
+    continue;
+  }
+
+  report(id, "tried");
+
+  try {
+    go();
+    setTimeout(() => report(id, "blocked"), 3000);
+  } catch (e) {
+    report(id, "blocked");
+  }
+}
+</script>
+</body>
+</html>

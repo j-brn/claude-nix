@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>design review</title>
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body class="dr" data-view="loading">
+<a class="dr-skip" id="dr-skip" href="#dr-decide" hidden>Skip to verdict</a>
+<header class="dr-top">
+  <p class="dr-brand">design review</p>
+  <div class="dr-task">
+    <h1 class="dr-title" id="dr-title"></h1>
+    <span class="dr-task-id" id="dr-task-id"></span>
+  </div>
+  <div class="dr-switches" role="group" aria-label="Mockup display">
+    <div class="dr-seg" role="radiogroup" aria-labelledby="dr-width-l">
+      <span class="dr-seg-label" id="dr-width-l">Width</span>
+      <div class="dr-seg-opts">
+        <label class="dr-seg-opt"><input class="dr-seg-input" type="radio" name="dr-width" value="desktop">Desktop</label>
+        <label class="dr-seg-opt"><input class="dr-seg-input" type="radio" name="dr-width" value="phone">Phone</label>
+      </div>
+    </div>
+    <div class="dr-seg" role="radiogroup" aria-labelledby="dr-theme-l">
+      <span class="dr-seg-label" id="dr-theme-l">Theme</span>
+      <div class="dr-seg-opts">
+        <label class="dr-seg-opt"><input class="dr-seg-input" type="radio" name="dr-theme" value="light">Light</label>
+        <label class="dr-seg-opt"><input class="dr-seg-input" type="radio" name="dr-theme" value="dark">Dark</label>
+      </div>
+    </div>
+    <div class="dr-seg" role="radiogroup" aria-labelledby="dr-scale-l">
+      <span class="dr-seg-label" id="dr-scale-l">Scale</span>
+      <div class="dr-seg-opts">
+        <label class="dr-seg-opt"><input class="dr-seg-input" type="radio" name="dr-scale" value="fit">Fit</label>
+        <label class="dr-seg-opt"><input class="dr-seg-input" type="radio" name="dr-scale" value="actual">100%</label>
+      </div>
+    </div>
+  </div>
+</header>
+<div class="dr-empty" id="dr-empty">
+  <h2 class="dr-empty-title" id="dr-empty-title"></h2>
+  <p class="dr-empty-text" id="dr-empty-text"></p>
+  <p class="dr-wait" id="dr-empty-wait">Checking every 2 seconds</p>
+</div>
+<div class="dr-body">
+  <main class="dr-main" id="dr-main" aria-busy="true">
+    <p class="dr-vh">Loading the review</p>
+    <div aria-hidden="true">
+      <div class="dr-skel dr-skel--title"></div>
+      <div class="dr-skel dr-skel--frame"></div>
+      <div class="dr-skel dr-skel--frame"></div>
+    </div>
+  </main>
+  <aside class="dr-side dr-side--index" aria-label="Revisions, spec and verdict">
+    <section class="dr-revs" aria-labelledby="dr-revs-h">
+      <h2 class="dr-h2" id="dr-revs-h">Revisions</h2>
+      <ol class="dr-rev-list" id="dr-rev-list"></ol>
+      <div class="dr-skel-group" aria-hidden="true"><div class="dr-skel dr-skel--line"></div><div class="dr-skel dr-skel--line"></div></div>
+    </section>
+    <section class="dr-index" id="dr-index" aria-labelledby="dr-index-h">
+      <h2 class="dr-h2" id="dr-index-h">Artifacts <span class="dr-h2-meta" id="dr-index-meta"></span></h2>
+      <button class="dr-btn dr-index-toggle" id="dr-index-toggle" type="button" aria-expanded="false" aria-controls="dr-index-list"><span>All artifacts</span><span class="dr-h2-meta"></span></button>
+      <nav class="dr-index-list" id="dr-index-list" aria-label="Artifacts"></nav>
+      <div class="dr-skel-group" aria-hidden="true"><div class="dr-skel dr-skel--line"></div><div class="dr-skel dr-skel--line"></div><div class="dr-skel dr-skel--line"></div><div class="dr-skel dr-skel--line"></div></div>
+    </section>
+    <section class="dr-spec" aria-labelledby="dr-spec-h">
+      <div class="dr-spec-head">
+        <h2 class="dr-h2" id="dr-spec-h">Spec <span class="dr-h2-sub" id="dr-spec-name"></span></h2>
+        <button class="dr-btn dr-spec-toggle" id="dr-spec-toggle" type="button" aria-expanded="false" aria-controls="dr-spec-text" hidden>Show spec</button>
+      </div>
+      <pre class="dr-spec-text" id="dr-spec-text" tabindex="0" role="region" aria-label="Spec text" hidden></pre>
+      <div class="dr-skel-group" aria-hidden="true"><div class="dr-skel dr-skel--line"></div></div>
+    </section>
+    <section class="dr-decide" id="dr-decide" tabindex="-1" aria-labelledby="dr-decide-h">
+      <h2 class="dr-h2" id="dr-decide-h" tabindex="-1">Verdict</h2>
+    </section>
+  </aside>
+</div>
+<p class="dr-vh" id="dr-live" role="status" aria-live="polite"></p>
+</body>
+</html>

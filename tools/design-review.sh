@@ -1,0 +1,109 @@
+# shellcheck shell=bash
+# design-review publish|wait|finish <task dir>: a design page in the sandboxed docker daemon.
+# publish takes the manifest on stdin; task directories live below ~/.cache/claude-design/.
+set -euo pipefail
+
+umask 077
+LC_ALL=C
+readonly TOOL=design-review
+readonly PORT=4967
+
+remove_exited() {
+  docker ps -aq --filter label=design-review --filter status=exited | xargs -r docker rm >/dev/null || true
+}
+
+publish() {
+  local name=$1 dir=$2 manifest tmp token id frame port revision
+
+  [[ -d $dir ]] || {
+    err "design-review: $dir is not a directory."
+    exit 1
+  }
+  manifest=$(cat)
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$manifest" || {
+    err "design-review: the manifest on stdin is not a JSON object."
+    exit 1
+  }
+  tmp=$(mktemp -- "$dir/.review.json.XXXXXX")
+  if ! { printf '%s\n' "$manifest" >"$tmp" && mv -fT -- "$tmp" "$dir/review.json"; }; then
+    rm -f -- "$tmp"
+    exit 1
+  fi
+  remove_exited
+
+  case $(running "$name") in
+    true) ;;
+    false) docker rm "$name" >/dev/null ;&
+    *)
+      load_image "$DESIGN_REVIEW_IMAGE" "$DESIGN_REVIEW_IMAGE_STREAM"
+      token=$(hex 32)
+      id=$(hex 8)
+      frame=$(hex 16)
+      DR_TOKEN=$token DR_ID=$id DR_FRAME=$frame DR_TASK=${dir##*/} docker create --name "$name" --label design-review \
+        -p "$PORT" -e DR_TOKEN -e DR_ID -e DR_FRAME -e DR_TASK "$DESIGN_REVIEW_IMAGE" >/dev/null
+      docker start "$name" >/dev/null
+      ;;
+  esac
+  port=$(host_port "$name") || fail "$name" "the page container published no port"
+  docker cp "$dir/." "$name:/data/incoming" >&2
+  revision=$(docker exec "$name" design-review-server ctl publish)
+  err "revision $revision published"
+  review_url "$(container_env "$name" DR_ID)" "$port" "$(container_env "$name" DR_TOKEN)"
+}
+
+wait_review() {
+  local name=$1 task=$2
+
+  [[ $(running "$name") == true ]] || {
+    err "design-review: no page for $task"
+    exit 1
+  }
+  docker exec "$name" design-review-server ctl wait && return
+  [[ $(running "$name") == true ]] || err "design-review: no page for $task"
+  exit 1
+}
+
+finish() {
+  local name=$1 dir=$2 state
+
+  state=$(running "$name")
+  [[ $state != true ]] || docker exec "$name" design-review-server ctl finish >&2 || true
+  [[ -z $state ]] || docker rm -f "$name" >/dev/null
+  remove_exited
+
+  [[ -f $dir/review.json && ! -L $dir/review.json ]] || return 0
+  [[ ! -e $dir/PRODUCT.md && ! -L $dir/PRODUCT.md && ! -e $dir/DESIGN.md && ! -L $dir/DESIGN.md ]] || return 0
+  [[ -L $dir ]] || rm -rf -- "$dir"
+}
+
+main() {
+  local base dir name
+
+  [[ $# == 2 && $1 =~ ^(publish|wait|finish)$ && -n $2 ]] || {
+    err "usage: design-review publish|wait|finish <task dir>"
+    exit 2
+  }
+  base=$(realpath -m -- "$HOME/.cache/claude-design")
+  dir=$(realpath -m -- "$2")
+  [[ ! -L $HOME/.cache/claude-design && $dir == "$base"/* && ${dir#"$base"/} != */* ]] || {
+    err "design-review: $2 is not a task directory below ~/.cache/claude-design/."
+    exit 2
+  }
+  [[ ${dir##*/} =~ ^[A-Za-z0-9._-]{1,128}$ ]] || {
+    err "design-review: the task directory's name may hold only A-Z, a-z, 0-9, \".\", \"_\" and \"-\", at most 128 bytes."
+    exit 2
+  }
+  name=$(container_name "$dir")
+  docker info >/dev/null 2>&1 || {
+    err "design-review: the docker daemon is not reachable${DOCKER_HOST:+ at $DOCKER_HOST}."
+    exit 1
+  }
+
+  case $1 in
+    publish) publish "$name" "$dir" ;;
+    wait) wait_review "$name" "${dir#"$base"/}" ;;
+    finish) finish "$name" "$dir" ;;
+  esac
+}
+
+main "$@"

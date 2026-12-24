@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Links and a form</title>
+</head>
+<body>
+<h1>Links and a form</h1>
+<!-- Script-free: a test driver clicks each of these and checks where the frame or a new tab went. -->
+<ul>
+  <li><a id="link-other" href="http://127.0.0.1:47999/link-static">Link to another origin</a></li>
+  <li><a id="link-blank" href="http://127.0.0.1:47999/link-blank" target="_blank">Link to a new tab</a></li>
+  <li><a id="link-svg" href="top.svg">Link to top.svg</a></li>
+  <li><a id="link-svg-top" href="top.svg" target="_top">Link to top.svg in the whole tab</a></li>
+</ul>
+<form id="form-other" action="http://127.0.0.1:47999/form-static" method="post">
+  <input type="hidden" name="verdict" value="approve">
+  <button id="form-submit" type="submit">Submit to another origin</button>
+</form>
+</body>
+</html>
