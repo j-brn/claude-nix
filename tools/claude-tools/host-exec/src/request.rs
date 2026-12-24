@@ -1,0 +1,75 @@
+//! Parsing and validation of a client request.
+
+use serde::Deserialize;
+
+const WRAP: usize = 100;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Refusal {
+    ControlChar,
+    Length,
+    CwdLength,
+    CwdOutside,
+    CwdMissing,
+    Json,
+    Denied,
+    Refused,
+    Gone,
+    Connections,
+}
+
+impl Refusal {
+    pub(crate) fn describe(self, git_root: &str) -> (&'static str, String) {
+        match self {
+            Self::ControlChar => (
+                "control-char",
+                "cmd and cwd must be printable ASCII on one line".into(),
+            ),
+            Self::Length => (
+                "length",
+                "cmd must be 1 to 1000 characters and the request at most 4096 bytes".into(),
+            ),
+            Self::CwdLength => ("cwd-length", "cwd longer than 300 characters".into()),
+            Self::CwdOutside => (
+                "cwd-outside",
+                format!("cwd not shared with host; cd into {git_root}"),
+            ),
+            // Same reply as CwdOutside, so the jail cannot probe which host paths exist.
+            Self::CwdMissing => (
+                "cwd-missing",
+                format!("cwd not shared with host; cd into {git_root}"),
+            ),
+            Self::Json => ("json", "malformed request".into()),
+            Self::Denied => ("denied", "denied".into()),
+            Self::Refused => ("refused", "refused, another host prompt is open".into()),
+            Self::Gone => ("gone", "client left during the prompt".into()),
+            Self::Connections => ("connections", "too many open host-run connections".into()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    cmd: String,
+    cwd: String,
+}
+
+pub(crate) fn parse(line: &[u8]) -> Result<(String, String), Refusal> {
+    // A derived struct would also accept its fields as a JSON array.
+    if !line.trim_ascii_start().starts_with(b"{") {
+        return Err(Refusal::Json);
+    }
+
+    let request: Request = serde_json::from_slice(line).map_err(|_| Refusal::Json)?;
+
+    Ok((request.cmd, request.cwd))
+}
+
+pub(crate) fn wrap(text: &str) -> String {
+    text.as_bytes()
+        .chunks(WRAP)
+        .map(String::from_utf8_lossy)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
