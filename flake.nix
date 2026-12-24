@@ -8,6 +8,11 @@
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
 
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     crane.url = "github:ipetkov/crane";
 
     fenix = {
@@ -15,8 +20,53 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    mattpocock-skills = {
+      url = "github:mattpocock/skills";
+      flake = false;
+    };
+
+    humanizer = {
+      url = "github:blader/humanizer";
+      flake = false;
+    };
+
+    ponytail = {
+      url = "github:DietrichGebert/ponytail";
+      flake = false;
+    };
+
+    caveman = {
+      url = "github:JuliusBrussee/caveman";
+      flake = false;
+    };
+
+    i-have-adhd = {
+      url = "github:ayghri/i-have-adhd";
+      flake = false;
+    };
+
+    impeccable = {
+      url = "github:pbakaus/impeccable";
+      flake = false;
+    };
+
+    vercel-agent-skills = {
+      url = "github:vercel-labs/agent-skills";
+      flake = false;
+    };
+
+    web-interface-guidelines = {
+      url = "github:vercel-labs/web-interface-guidelines";
+      flake = false;
+    };
+
     difit = {
       url = "github:yoshiko-pg/difit/v5.0.12";
+      flake = false;
+    };
+
+    claude-plugins-official = {
+      url = "github:anthropics/claude-plugins-official";
       flake = false;
     };
   };
@@ -58,6 +108,10 @@
           };
         in {
           homeModules.default = home;
+          homeModules.profile = {
+            key = "claude-nix/profile";
+            imports = [ home (import ./profile { inherit inputs; }) ];
+          };
           nixosModules.default = ./modules/nixos;
         };
     };

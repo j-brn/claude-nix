@@ -1,0 +1,1 @@
+setupCors(){this.app.use((e,r,n)=>{let h=(e.headers.host||"").toLowerCase().replace(/:\d+$/,"");h==="127.0.0.1"||h==="localhost"?n():r.status(403).json({error:"Forbidden",message:"Host not allowed"})}),this.app.use(g7())}

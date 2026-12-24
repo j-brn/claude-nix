@@ -4,12 +4,33 @@
   inputs,
   net,
   claude-tools ? (import ./rust.nix { inherit pkgs inputs; }).claude-tools,
+  # The CLI claude-mem's observer runs; the profile passes claude.package, whose default this is.
   claude-code ? import ./claude-code.nix { inherit pkgs inputs; },
+  # The orchestrator prompt names it; the module passes claude.jail.promptTimeout, whose default this is.
   promptTimeout ? (import ../lib/prompt-timeout.nix).default,
 }:
 let
   inherit (pkgs) lib;
   hetzner = import ../lib/hetzner.nix;
+
+  scriptWith = runtimeEnv: tools: name: source: pkgs.writeShellApplication {
+    inherit name runtimeEnv;
+    runtimeInputs = [ pkgs.jq pkgs.coreutils pkgs.findutils pkgs.gnused pkgs.gnugrep pkgs.util-linux ] ++ tools;
+    text = builtins.readFile ../profile/hooks/prelude.sh + builtins.readFile source;
+  };
+
+  # graphify re-execs `python argv[0]` to pin the hash seed, and on Nix argv[0] is the bash wrapper, so preset the seed.
+  # Its `python -c` workers would import modules planted in the repository they start in, hence the safe path and no PYTHONPATH.
+  graphify = pkgs.graphify.overridePythonAttrs (old: {
+    makeWrapperArgs = (old.makeWrapperArgs or [ ]) ++ [ "--set-default" "PYTHONHASHSEED" "0" "--set" "PYTHONSAFEPATH" "1" "--unset" "PYTHONPATH" ];
+  });
+
+  orchestrator = pkgs.replaceVars ../profile/orchestrator.md {
+    promptTimeout = toString promptTimeout;
+    callTimeout = (import ../lib/prompt-timeout.nix).callTimeout promptTimeout;
+  };
+
+  claudeMem = import ../profile/claude-mem.nix { inherit pkgs; inherit (net) gatewayPort; claude = claude-code; };
 
   # The catalog embedded in CLIProxyAPI lags behind router-for-me/models and
   # -local-model only knows that one; bump this rev and hash to pick up new models.
@@ -108,6 +129,22 @@ let
   };
 
 in {
+  inherit cliproxyapi graphify;
+
+  impeccable = import ../profile/impeccable.nix { inherit inputs pkgs; };
+  claude-mem-marketplace = claudeMem.marketplace;
+  claude-mem-tree-sitter-libs = claudeMem.grammarLibs;
+
+  # nixpkgs has no axe-core; ux-reviewer loads this file into each page, so the audit needs no network.
+  axe-core = pkgs.runCommand "axe.min.js" {
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/axe-core/-/axe-core-4.14.0.tgz";
+      hash = "sha512-9WTZxEjsZ7b13TH8JPmbV2z8CHbl80/2hm3XPEG4JgNdQLK81IBRXmSxHfMAOkSqQeRxT/0dwNDz2GOm3zzpcQ==";
+    };
+  } ''
+    tar -xzOf "$src" package/axe.min.js >"$out"
+  '';
+
   # The wrapper fixes the read-only policy: the server runs outside the jail with a GitLab token.
   gitlab-mcp = pkgs.buildNpmPackage {
     pname = "gitlab-mcp";
@@ -156,6 +193,53 @@ in {
       mainProgram = "mcp-gitlab";
     };
   };
+
+  # Referenced through this checked derivation so the settings only build when the offline
+  # tests pass; util-linux's `script` gives the loop test a terminal in the sandbox.
+  claude-code-hooks = pkgs.symlinkJoin {
+    name = "claude-code-hooks";
+    allowSubstitutes = true;
+    paths = lib.mapAttrsToList (name: { env ? { }, tools ? [ ], source }: scriptWith env tools name source) {
+      claude-agents-state.source = ../profile/hooks/agents-state.sh;
+      claude-bash-guard.source = ../profile/hooks/bash-guard.sh;
+      claude-coding-standards = {
+        env.CLAUDE_CODING_STANDARDS_DIR = "${../profile/skills/coding-standards}";
+        source = ../profile/hooks/coding-standards.sh;
+      };
+      claude-context-guard.source = ../profile/hooks/context-guard.sh;
+      claude-delegate-guard.source = ../profile/hooks/delegate-guard.sh;
+      claude-graphify-update = {
+        tools = [ graphify pkgs.git ];
+        source = ../profile/hooks/graphify-update.sh;
+      };
+      claude-handoff-loop = {
+        env = {
+          CLAUDE_ORCHESTRATOR_PROMPT = "${orchestrator}";
+          CLAUDE_META_PROMPT = "${pkgs.concatText "claude-meta-prompt.md" [ orchestrator ../profile/meta.md ]}";
+          CLAUDE_CHILD_PROMPT = "${pkgs.concatText "claude-child-prompt.md" [ orchestrator ../profile/child.md ]}";
+        };
+        source = ../profile/hooks/loop.sh;
+      };
+      claude-handoff-restart.source = ../profile/hooks/handoff-restart.sh;
+      claude-handoff-resume.source = ../profile/hooks/handoff-resume.sh;
+      claude-ssh-reason-guard.source = ../profile/hooks/ssh-reason-guard.sh;
+      claude-statusline.source = ../profile/hooks/statusline.sh;
+      claude-subagent-statusline.source = ../profile/hooks/subagent-statusline.sh;
+      claude-write-scratch-guard.source = ../profile/hooks/write-scratch-guard.sh;
+    };
+    nativeBuildInputs = [ pkgs.git pkgs.jq pkgs.util-linux ];
+    postBuild = ''
+      for test in ${../profile/hooks-test}/*.test.sh; do
+        ${pkgs.bash}/bin/bash "$test" "$out/bin"
+      done
+    '';
+  };
+
+  # The profile loads the mod from here, so it only builds when its offline test passes.
+  claude-router = pkgs.runCommand "claude-router" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+    node ${../profile/mods/claude-router.test.mjs} ${../profile/mods/claude-router}/hooks/register.js
+    cp -r -- ${../profile/mods/claude-router} "$out"
+  '';
 
   inherit claude-tools;
 

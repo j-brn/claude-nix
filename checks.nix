@@ -1,5 +1,170 @@
+# Checks of the modules, the profile and the jail's git access.
 { inputs, pkgs, lib, system, rust, packages }:
+let
+  host = homeNet: hetznerKeyFile: jail: (inputs.nixpkgs.lib.nixosSystem {
+    modules = [
+      inputs.self.nixosModules.default
+      inputs.home-manager.nixosModules.home-manager
+      {
+        nixpkgs.hostPlatform = system;
+        nixpkgs.config.allowUnfree = true;
+        boot.loader.grub.enable = false;
+        fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+        system.stateVersion = "26.05";
+        services.resolved.enable = true;
+        claude.enable = true;
+        users.users.alice.isNormalUser = true;
+        home-manager.useGlobalPkgs = true;
+        home-manager.users.alice = {
+          imports = [ inputs.self.homeModules.profile ];
+          home.stateVersion = "26.05";
+          home.enableNixpkgsReleaseCheck = false;
+          claude.enable = true;
+          claude.net = homeNet;
+          claude.gitlab = { enable = true; apiUrl = "https://gitlab.example.com"; tokenFile = "/run/agenix/gitlab-token"; };
+          # On in `fixture` and off in `plain`, so the check sees both values.
+          claude.gateway.default = hetznerKeyFile != null;
+          claude.hetzner.keyFile = hetznerKeyFile;
+          claude.jail = jail;
+        };
+      }
+    ];
+  }).config;
+  httpsFetch = { "github.com" = [ "NixOS" "nix-community" ]; "git.example.org" = { except = [ "acme" "widgets/private" ]; }; };
+  fixture = host { } "/run/secrets/hetzner/inference-token" { inherit httpsFetch; promptTimeout = 540; };
+  gitSuffixFailures = lib.filter (a: !a.assertion) (host { } null { httpsFetch."git.example.org" = { except = [ "acme/x.git" ]; }; }).assertions;
+  plain = host { } null { };
+  # The relay serves only git.example.org of these: github.com appears with a port, a marker, another case or a bad key,
+  # and git_lab.example.org is no host name the relay accepts.
+  relayed = (host { } null {
+    httpsFetch = httpsFetch // { "git_lab.example.org" = [ "acme" ]; };
+    knownHosts = [
+      "[github.com]:2222,git.example.org,git_lab.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      "@cert-authority github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      "GitHub.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      "github.com ssh-ed25519 not-base64"
+    ];
+  }).home-manager.users.alice.claude.internal.jailConfig.httpsFetch;
+  mismatchFailures = lib.filter (a: !a.assertion) (host { gatewayPort = 18318; } "/run/agenix/hetzner-token" { }).assertions;
+  managedSettings = builtins.fromJSON fixture.environment.etc."claude-code/managed-settings.json".text;
+  alice = fixture.home-manager.users.alice;
+  inherit (alice.claude.jail) presets;
+  routing = import ./profile/routing.nix;
+  hetznerModels = (import ./lib/hetzner.nix).models;
+  hetznerRoutes = [ routing.hetzner.main routing.hetzner.subagentDefault ] ++ lib.attrValues routing.hetzner.agents;
+  # Spelled out rather than imported from lib/secrets.nix, so that a mask dropped there fails the check.
+  secretMasks = map (dir: "-/run/${dir}") [ "agenix" "agenix.d" "keys" "secrets" "secrets.d" "secrets-for-users" "secrets-for-users.d" ];
+  modelVars = env: lib.attrValues (lib.filterAttrs (name: _: lib.hasSuffix "_MODEL" name) env);
+  frontmatter = text: lib.splitString "\n" (lib.elemAt (lib.splitString "---\n" text) 1);
+in
 {
+  # Models are chosen by the routing table; prose refers to agents by name.
+  # The coding standards name placeholders as examples, so they are not searched for unfilled ones.
+  profile-prose = let
+    claude = alice.programs.claude-code;
+    ownSkills = lib.attrNames (removeAttrs (builtins.readDir ./profile/skills) [ "coding-standards" ]);
+    agents = pkgs.writeText "claude-agents.md" (lib.concatStrings (lib.attrValues claude.agents));
+  in pkgs.runCommand "claude-profile-prose" { } ''
+    prompt() { sed -n "s/^CLAUDE_$1_PROMPT=//p" ${alice.claude.jail.sessionLoop}; }
+    orchestrator=$(prompt ORCHESTRATOR)
+    texts=("$orchestrator" "$(prompt META)" "$(prompt CHILD)" ${claude.context} ${agents} ${lib.concatMapStringsSep " " (name: "${claude.skills.${name}}") ownSkills})
+    ls -d -- "''${texts[@]}"
+    if grep -RnE '@[A-Za-z][A-Za-z0-9]*@' "''${texts[@]}"; then
+      echo "a prompt or skill has an unfilled placeholder" >&2
+      exit 1
+    fi
+    grep -q '540 s, default No' "$orchestrator"
+    grep -q 'at least 570 s' "$orchestrator"
+    grep -q 'after the 540 s prompt' ${claude.skills.overnight}/SKILL.md
+    if grep -rniE --include='*.md' '\b(fable|opus|sonnet|haiku)\b|claude-[a-z]+-[0-9]|GLM|Kolibri|Bienenelfe|Qwen' ${./profile}; then
+      echo "a prose file under profile/ names a model" >&2
+      exit 1
+    fi
+    touch -- "$out"
+  '';
+  # The build sandbox has no network, so real git is asked only how it rewrites URLs.
+  # The variables are the ones the launcher sets without the relay: every rule, numbered from 0.
+  jail-git-https =
+    let rules = alice.claude.internal.jailConfig.httpsFetch.always ++ alice.claude.internal.jailConfig.httpsFetch.withoutRelay; in
+    assert lib.assertMsg (plain.home-manager.users.alice.claude.internal.jailConfig.httpsFetch == { always = [ ]; withoutRelay = [ ]; })
+      "an empty claude.jail.httpsFetch gives the launcher rules";
+    assert lib.assertMsg (lib.any (a: lib.hasInfix "must not end in `.git`" a.message) gitSuffixFailures)
+      "an except entry ending in .git did not trip the assertion";
+    assert lib.assertMsg (alice.claude.internal.jailConfig.httpsFetch.withoutRelay == [ ] && rules != [ ])
+      "a claude.jail.httpsFetch host outside claude.jail.knownHosts loses its rules while the relay is active";
+    assert lib.assertMsg (relayed.withoutRelay != [ ] && lib.all (rule: lib.hasInfix "git.example.org" rule.key) relayed.withoutRelay
+      && !lib.any (rule: lib.hasInfix "git.example.org" rule.key) relayed.always
+      && lib.any (rule: lib.hasInfix "github.com" rule.key) relayed.always
+      && lib.any (rule: lib.hasInfix "git_lab.example.org" rule.key) relayed.always)
+      "claude.jail.httpsFetch rules are not split by the host names the relay serves";
+    pkgs.runCommand "claude-jail-git-https" ({
+      nativeBuildInputs = [ pkgs.git ];
+      GIT_CONFIG_COUNT = toString (lib.length rules);
+      GIT_TERMINAL_PROMPT = "0";
+    } // lib.listToAttrs (lib.concatLists (lib.imap0 (i: { key, value }: [
+      (lib.nameValuePair "GIT_CONFIG_KEY_${toString i}" key)
+      (lib.nameValuePair "GIT_CONFIG_VALUE_${toString i}" value)
+    ]) rules))) ''
+      export HOME=$TMPDIR
+      git init -q repo
+      cd repo
+
+      expect() {
+        local got
+        got=$("''${@:2}")
+        echo "''${*:2} -> $got"
+        [[ $got == "$1" ]] || { echo "expected $1" >&2; exit 1; }
+      }
+
+      expect https://github.com/NixOS/nix.git git ls-remote --get-url git@github.com:NixOS/nix.git
+      expect https://github.com/NixOS/nix.git git ls-remote --get-url ssh://git@github.com/NixOS/nix.git
+      expect https://github.com/nix-community/home-manager.git git ls-remote --get-url git@github.com:nix-community/home-manager.git
+
+      git remote add scp git@github.com:NixOS/nix.git
+      expect https://github.com/NixOS/nix.git git remote get-url scp
+      expect git@github.com:NixOS/nix.git git remote get-url --push scp
+      git remote add ssh ssh://git@github.com/NixOS/nix.git
+      expect https://github.com/NixOS/nix.git git remote get-url ssh
+      expect ssh://git@github.com/NixOS/nix.git git remote get-url --push ssh
+
+      for url in git@github.com:NixOS-foo/x.git git@github.com:torvalds/linux.git ssh://git@github.com/NixOS-foo/x.git \
+        ssh://git@github.com:22/NixOS/nix.git github.com:NixOS/nix.git; do
+        expect "$url" git ls-remote --get-url "$url"
+        git remote add other "$url"
+        expect "$url" git remote get-url other
+        expect "$url" git remote get-url --push other
+        git remote remove other
+      done
+
+      # An explicit pushurl skips pushInsteadOf but still goes through insteadOf.
+      git remote add pinned git@github.com:NixOS/nix.git
+      git remote set-url --push pinned git@github.com:NixOS/nix.git
+      expect https://github.com/NixOS/nix.git git remote get-url --push pinned
+
+      # An except host rewrites everything but its entries; git takes the longest prefix.
+      expect https://git.example.org/pub/x.git git ls-remote --get-url git@git.example.org:pub/x.git
+      expect https://git.example.org/pub/x.git git ls-remote --get-url ssh://git@git.example.org/pub/x.git
+      expect https://git.example.org/acme-labs/x.git git ls-remote --get-url git@git.example.org:acme-labs/x.git
+      expect https://git.example.org/Acme/x.git git ls-remote --get-url git@git.example.org:Acme/x.git
+      expect https://git.example.org/widgets/other.git git ls-remote --get-url git@git.example.org:widgets/other.git
+      for url in git@git.example.org:acme/x.git ssh://git@git.example.org/acme/x.git git@git.example.org:widgets/private.git \
+        git@git.example.org:widgets/private git@git.example.org:widgets/private-extra.git ssh://git@git.example.org:22/pub/x.git; do
+        expect "$url" git ls-remote --get-url "$url"
+      done
+      git remote add pub git@git.example.org:pub/x.git
+      expect https://git.example.org/pub/x.git git remote get-url pub
+      expect git@git.example.org:pub/x.git git remote get-url --push pub
+      git remote add pubssh ssh://git@git.example.org/pub/x.git
+      expect ssh://git@git.example.org/pub/x.git git remote get-url --push pubssh
+      git remote add kept git@git.example.org:acme/x.git
+      git remote set-url --push kept git@git.example.org:acme/x.git
+      expect git@git.example.org:acme/x.git git remote get-url --push kept
+      git remote add moved git@git.example.org:pub/x.git
+      git remote set-url --push moved git@git.example.org:pub/x.git
+      expect https://git.example.org/pub/x.git git remote get-url --push moved
+
+      touch -- "$out"
+    '';
   # The relay's ssh is a stub serving a local repository, since the build sandbox has no network.
   jail-git-relay =
     let
@@ -65,4 +230,47 @@
       kill "$filter" "$agent"
       touch -- "$out"
     '';
+  # Only the drvPath, so the modules are checked together without building a system.
+  modules =
+    assert lib.assertMsg (lib.any (a: lib.hasInfix "claude.net differs" a.message) mismatchFailures)
+      "a claude.net mismatch between NixOS and home-manager did not trip the \"differs\" assertion";
+    assert lib.assertMsg (fixture.home-manager.users.alice.systemd.user.services.claude-gateway.Service.BindReadOnlyPaths == "-/run/secrets/hetzner/inference-token")
+      "claude.hetzner.keyFile did not give the gateway unit its optional bind";
+    assert lib.assertMsg (alice.claude.internal.jailConfig.gatewayDefault && !plain.home-manager.users.alice.claude.internal.jailConfig.gatewayDefault)
+      "claude.gateway.default does not reach the launcher's configuration";
+    assert lib.assertMsg (lib.all (mask: lib.elem mask fixture.systemd.services.claude-docker.serviceConfig.InaccessiblePaths) secretMasks)
+      "the docker unit does not mask every secret directory";
+    assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " alice.systemd.user.services.claude-gitlab-mcp.Service.InaccessiblePaths)) secretMasks)
+      "the GitLab MCP unit does not mask every secret directory";
+    assert lib.assertMsg (alice.claude.net.ideMcp != { } && lib.all (ide: lib.all (mask: lib.elem mask alice.systemd.user.services."claude-mcp-${ide}".Service.InaccessiblePaths) secretMasks) (lib.attrNames alice.claude.net.ideMcp))
+      "an IDE MCP filter unit does not mask every secret directory";
+    assert lib.assertMsg (managedSettings == {
+      modelPricing.overrides = {
+        "zai-org/GLM-5.3" = { input = 0.63; cacheRead = 0.158; cacheWrite = 0.63; output = 2.52; };
+        "zai-org/GLM-5.3-Flash" = { input = 0.10; cacheRead = 0.025; cacheWrite = 0.10; output = 0.40; };
+        "Aleph-Alpha/Bienenelfe-1" = { input = 0.07; cacheRead = 0.018; cacheWrite = 0.07; output = 0.28; };
+        "Qwen/Qwen4-35B-A3B" = { input = 0.055; cacheRead = 0.010; cacheWrite = 0.055; output = 0.33; };
+      };
+    })
+      "managed-settings.json does not hold exactly the Hetzner modelPricing overrides";
+    assert lib.assertMsg (!(plain.environment.etc ? "claude-code/managed-settings.json"))
+      "managed-settings.json exists although no user sets claude.hetzner.keyFile";
+    assert lib.assertMsg (lib.all (preset: lib.attrNames preset.agents == lib.attrNames alice.programs.claude-code.agents) (lib.attrValues routing))
+      "a preset in profile/routing.nix lacks a route for an agent of the profile, or routes an agent the profile does not have";
+    assert lib.assertMsg (lib.all (model: hetznerModels ? ${model}) (map (route: route.model) hetznerRoutes
+      ++ [ routing.hetzner.background routing.hetzner.observer routing.hetzner.observerSmart routing.hetzner.classifier ]
+      ++ modelVars presets.hetzner.env))
+      "a hetzner route or model variable names a model lib/hetzner.nix does not list";
+    assert lib.assertMsg (lib.all (route: lib.elem route.effort hetznerModels.${route.model}.efforts) hetznerRoutes)
+      "a hetzner route sets an effort its model does not support";
+    assert lib.assertMsg (!lib.any (text: lib.any (line: builtins.match "(model|effort):.*" line != null) (frontmatter text)) (lib.attrValues alice.programs.claude-code.agents))
+      "an agent file names a model or an effort";
+    assert lib.assertMsg (modelVars alice.claude.settings.env == [ ] && modelVars alice.claude.jail.env == [ ])
+      "a model variable is set outside the preset env";
+    assert lib.assertMsg ((presets.hetzner.env.CLAUDE_CODE_AUTO_MODE_SERVER or null) == "0")
+      "the hetzner preset env does not set CLAUDE_CODE_AUTO_MODE_SERVER=0";
+    assert lib.assertMsg ((alice.claude.settings.env.DO_NOT_TRACK or null) == "1")
+      "settings.env no longer sets DO_NOT_TRACK";
+    pkgs.writeText "claude-modules-toplevel-drv"
+      (builtins.unsafeDiscardOutputDependency fixture.system.build.toplevel.drvPath);
 }

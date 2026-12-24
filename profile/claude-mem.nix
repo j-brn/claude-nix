@@ -1,0 +1,177 @@
+# claude-mem pinned and built without runtime downloads: the plugin marketplace and the
+# tree-sitter grammars smart-explore loads. Chroma stays disabled, so it is not packaged.
+{ pkgs, claude, gatewayPort }:
+let
+  inherit (pkgs) lib;
+  version = "13.28.0";
+
+  # claude-mem swaps the gateway settings for the user's OAuth token, so the observer drops every handed
+  # provider and token and restores the gateway if the session has a key. An invalid key file is fatal.
+  observer = pkgs.writeShellApplication {
+    name = "claude-mem-observer";
+    text = ''
+      unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL \
+        CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY \
+        CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_MANTLE \
+        ANTHROPIC_BEDROCK_BASE_URL ANTHROPIC_VERTEX_BASE_URL ANTHROPIC_FOUNDRY_BASE_URL \
+        ANTHROPIC_AWS_BASE_URL ANTHROPIC_GOOGLE_CLOUD_BASE_URL ANTHROPIC_BEDROCK_MANTLE_BASE_URL \
+        CLAUDE_CODE_SKIP_BEDROCK_AUTH CLAUDE_CODE_SKIP_VERTEX_AUTH CLAUDE_CODE_SKIP_FOUNDRY_AUTH \
+        CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH CLAUDE_CODE_SKIP_MANTLE_AUTH
+
+      if [[ -n "''${CLAUDE_GATEWAY_KEY_FILE-}" ]]; then
+        if [[ ! -r "$CLAUDE_GATEWAY_KEY_FILE" ]] || ! key=$(<"$CLAUDE_GATEWAY_KEY_FILE") || [[ ! "$key" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "Fatal: claude-mem observer has no valid gateway key in CLAUDE_GATEWAY_KEY_FILE." >&2
+          exit 1
+        fi
+        export ANTHROPIC_AUTH_TOKEN=$key ANTHROPIC_BASE_URL=http://127.0.0.1:${toString gatewayPort}
+      fi
+      exec ${lib.getExe claude} "$@"
+    '';
+  };
+
+  src = pkgs.fetchFromGitHub {
+    owner = "thedotmack";
+    repo = "claude-mem";
+    tag = "v${version}";
+    hash = "sha256-+8qVMzjXYTy3AwguFyKk3DsIN97hYtHHaoaqjKAYiVQ=";
+  };
+
+  # Integrity from plugin/bun.lock.
+  zod = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/zod/-/zod-4.4.3.tgz";
+    hash = "sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==";
+  };
+
+  grammarPackages = {
+    javascript = "tree-sitter-javascript";
+    typescript = "tree-sitter-typescript/typescript";
+    tsx = "tree-sitter-typescript/tsx";
+    python = "tree-sitter-python";
+    go = "tree-sitter-go";
+    rust = "tree-sitter-rust";
+    ruby = "tree-sitter-ruby";
+    java = "tree-sitter-java";
+    c = "tree-sitter-c";
+    cpp = "tree-sitter-cpp";
+    kotlin = "tree-sitter-kotlin";
+    swift = "tree-sitter-swift";
+    php = "tree-sitter-php/php";
+    lua = "@tree-sitter-grammars/tree-sitter-lua";
+    scala = "tree-sitter-scala";
+    bash = "tree-sitter-bash";
+    haskell = "tree-sitter-haskell";
+    zig = "@tree-sitter-grammars/tree-sitter-zig";
+    css = "tree-sitter-css";
+    scss = "tree-sitter-scss";
+    toml = "@tree-sitter-grammars/tree-sitter-toml";
+    yaml = "@tree-sitter-grammars/tree-sitter-yaml";
+    sql = "@derekstride/tree-sitter-sql";
+    markdown = "@tree-sitter-grammars/tree-sitter-markdown";
+  };
+
+  grammarLibs = pkgs.linkFarm "claude-mem-tree-sitter-libs" (
+    lib.mapAttrsToList (language: _: {
+      name = "${language}.so";
+      path = "${pkgs.tree-sitter-grammars."tree-sitter-${language}"}/parser";
+    }) grammarPackages
+  );
+
+  # Only package.json is needed: smart-explore resolves it to decide the
+  # language is installed, then queries through the prebuilt library.
+  grammarStubs = lib.concatStrings (
+    lib.mapAttrsToList (_: package: ''
+      mkdir -p -- "node_modules/${package}"
+      printf '{"name":"%s","version":"0.0.0"}\n' "${package}" >"node_modules/${package}/package.json"
+    '') grammarPackages
+  );
+
+  posthog = [
+    "https://us.i.posthog.com"
+    "https://eu.i.posthog.com"
+    "https://us-assets.i.posthog.com"
+    "https://eu-assets.i.posthog.com"
+  ];
+  hostedEndpoints = {
+    "worker-service.cjs" = [
+      "https://sync.cmem.ai"
+      "https://cmem.ai"
+      "https://api.telegram.org"
+      "https://openrouter.ai/api/v1/chat/completions"
+      "https://generativelanguage.googleapis.com/v1beta/models"
+    ] ++ posthog;
+    "server-service.cjs" = [
+      "https://sync.cmem.ai"
+      "https://openrouter.ai/api/v1/chat/completions"
+      "https://generativelanguage.googleapis.com/v1beta/models"
+      "https://api.anthropic.com"
+    ];
+    "transcript-watcher.cjs" = [ "https://sync.cmem.ai" ] ++ posthog;
+    "context-generator.cjs" = [ "https://sync.cmem.ai" "https://cmem.ai" ];
+    "mcp-server.cjs" = [ "https://sync.cmem.ai" ];
+  };
+  unplugEndpoints = lib.concatStrings (
+    lib.mapAttrsToList (file: urls: ''
+      substituteInPlace scripts/${file}${lib.concatMapStrings (url: " --replace-fail '${url}' 'http://127.0.0.1:9'") urls}
+    '') hostedEndpoints
+  );
+
+  # A project's .claude/settings.json env reaches the worker, so the env pins are only defaults:
+  # telemetry consent, error reports, the server runtime target and cloud sync are fixed off here.
+  doNotTrack = [ ''.DO_NOT_TRACK;return e===void 0||e===""?!1:e!=="0"&&e!=="false"}'' ".DO_NOT_TRACK;return!0}" ];
+  errorReports = [
+    ''.CLAUDE_MEM_TELEMETRY_ERRORS?.toLowerCase();return!(e==="0"||e==="false"||e==="off")}''
+    ".CLAUDE_MEM_TELEMETRY_ERRORS?.toLowerCase();return!1}"
+  ];
+  serverTarget = [ "_BETA_PROJECT_ID);if(!" "_BETA_PROJECT_ID);return null;if(!" ];
+  hostedGates = {
+    "worker-service.cjs" = [
+      doNotTrack
+      errorReports
+      serverTarget
+      [ ''CLAUDE_MEM_CLOUD_SYNC_TOKEN!==""&&'' ''CLAUDE_MEM_CLOUD_SYNC_TOKEN!==""&&!1&&'' ]
+      [ ''isConfigured(){return this.token!==""&&this.userId!==""&&this.hubUrl!==""}'' "isConfigured(){return!1}" ]
+    ];
+    "transcript-watcher.cjs" = [ doNotTrack errorReports serverTarget ];
+    "mcp-server.cjs" = [ serverTarget ];
+  };
+  closeGates = lib.concatStrings (
+    lib.mapAttrsToList (file: pairs: ''
+      substituteInPlace scripts/${file}${
+        lib.concatMapStrings (p: " --replace-fail ${lib.escapeShellArgs p}") pairs
+      }
+    '') hostedGates
+  );
+
+  # Claude Code caches a plugin by its manifest version, so the build's own hash goes into it.
+  # claude-mem reads that cache directory name back as the version its worker must report.
+  pluginVersion = "${version}-nix.${builtins.substring 0 8 (builtins.hashString "sha256" (builtins.readFile ./claude-mem/install.sh + builtins.toJSON (installValues version)))}";
+
+  installValues = stamp: {
+    inherit stamp version src zod unplugEndpoints closeGates grammarStubs;
+    nodeBinPath = lib.makeBinPath [ pkgs.nodejs pkgs.bun ];
+    node = lib.getExe pkgs.nodejs;
+    observer = lib.getExe observer;
+    hostCheck = ./claude-mem/host-check.js;
+    readOnlyHint = ./claude-mem/read-only-hint.js;
+    treeSitter = lib.getExe pkgs.tree-sitter;
+    treeSitterVersion = pkgs.tree-sitter.version;
+    markdownGrammar = grammarPackages.markdown;
+  };
+
+  marketplace = pkgs.stdenvNoCC.mkDerivation {
+    pname = "claude-mem-marketplace";
+    inherit version src;
+    nativeBuildInputs = [ pkgs.jq ];
+    dontConfigure = true;
+    dontBuild = true;
+    dontFixup = true;
+    installPhase = ''
+      runHook preInstall
+      source ${pkgs.replaceVars ./claude-mem/install.sh (installValues pluginVersion)}
+      runHook postInstall
+    '';
+  };
+in
+{
+  inherit marketplace grammarLibs;
+}

@@ -1,0 +1,3 @@
+You make the change described in the task and run the checks it names. New files need `git add -N` before a flake can see them. Do not commit, push, deploy or switch. Name anything else worth changing in the report.
+
+Finish the whole change before you report; if something blocks it, report the blocker rather than the next step you would take. Report the files you changed, each check with its exact command and result, and anything that deviates from the task. A check that failed to start is not a pass: if a named check cannot run, say which and why, and if a check is wrong or passes only with a special case, report that instead of working around it. Quote only what the report turns on, such as the decisive line of a failing check; the main session reads the diff itself.

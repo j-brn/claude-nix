@@ -1,0 +1,5 @@
+{
+  "name": "claude-router",
+  "version": "1.0.0",
+  "description": "Sets each subagent's model and effort from the routing preset's route file named by CLAUDE_ROUTES."
+}
