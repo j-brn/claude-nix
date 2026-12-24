@@ -205,3 +205,4 @@ in {
     ${pkgs.bash}/bin/bash ${../tools/agent-sweep.test.sh} ${agentSweep}/bin/agent-sweep
   '';
 } // import ./tmux.nix { inherit pkgs; }
+// import ./review.nix { inherit pkgs inputs claude-tools; }

@@ -14,6 +14,11 @@
       url = "github:nix-community/fenix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    difit = {
+      url = "github:yoshiko-pg/difit/v5.0.12";
+      flake = false;
+    };
   };
 
   outputs = inputs:

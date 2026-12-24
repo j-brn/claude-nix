@@ -15,6 +15,23 @@
         "type": "github"
       }
     },
+    "difit": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1787931182,
+        "narHash": "sha256-1EoC5t+8KjNmwKg5lFLig26tzCnp2byhkeGjctVdRls=",
+        "owner": "yoshiko-pg",
+        "repo": "difit",
+        "rev": "82a765c037ec28fe7fe90ab2f1e4b5748032b4fa",
+        "type": "github"
+      },
+      "original": {
+        "owner": "yoshiko-pg",
+        "ref": "v5.0.12",
+        "repo": "difit",
+        "type": "github"
+      }
+    },
     "fenix": {
       "inputs": {
         "nixpkgs": [
@@ -91,6 +108,7 @@
     "root": {
       "inputs": {
         "crane": "crane",
+        "difit": "difit",
         "fenix": "fenix",
         "flake-parts": "flake-parts",
         "nixpkgs": "nixpkgs",
