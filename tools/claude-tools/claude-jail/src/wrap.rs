@@ -170,13 +170,6 @@ mod tests {
 
     #[test]
     fn a_name_reaches_its_option_unharmed() {
-        let dir = ServerDir(env::temp_dir().join(format!("claude-jail-name-{}", process::id())));
-        let tmux = |args: &[&OsStr]| {
-            let output = dir.tmux().args(args).output().unwrap();
-
-            assert!(output.status.success(), "{output:?}");
-            String::from_utf8(output.stdout).unwrap()
-        };
         let names = [
             "a \"b\" 'c' $HOME ~",
             "a;b;",
@@ -187,11 +180,15 @@ mod tests {
             "a\nb",
         ];
 
-        let _ = fs::remove_dir_all(&dir.0);
-        fs::create_dir(&dir.0).unwrap();
+        for (i, name) in names.into_iter().enumerate() {
+            // A server that was told to end can still take the next call on its socket.
+            let dir = format!("claude-jail-name-{}-{i}", process::id());
+            let dir = ServerDir(env::temp_dir().join(dir));
 
-        let shown = names.map(|name| {
-            let shown = tmux(&[
+            let _ = fs::remove_dir_all(&dir.0);
+            fs::create_dir(&dir.0).unwrap();
+
+            let args: [&OsStr; 13] = [
                 "new-session".as_ref(),
                 "-d".as_ref(),
                 "--".as_ref(),
@@ -205,13 +202,15 @@ mod tests {
                 "show-options".as_ref(),
                 "-v".as_ref(),
                 host_service::CLAUDE_NAME.as_ref(),
-            ]);
+            ];
+            let output = dir.tmux().args(args).output().unwrap();
 
-            tmux(&["kill-server".as_ref()]);
-            shown
-        });
-
-        assert_eq!(shown, names.map(|name| format!("{name}\n")));
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{name}\n")
+            );
+        }
     }
 
     #[test]
