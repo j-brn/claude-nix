@@ -1,4 +1,4 @@
-//! The raw mode and size of the prompt's terminal.
+//! The raw mode and size of a terminal.
 
 use std::os::fd::{AsRawFd, BorrowedFd};
 
@@ -20,7 +20,8 @@ pub(super) fn raw_mode(saved: &Termios) -> Termios {
     mode
 }
 
-pub(super) fn window_size(tty: BorrowedFd) -> (u16, u16) {
+/// The columns and rows of `tty`, both 0 when it is no terminal.
+pub fn window_size(tty: BorrowedFd) -> (u16, u16) {
     let mut size = libc::winsize {
         ws_row: 0,
         ws_col: 0,

@@ -4,6 +4,8 @@
 //! with a fake `claude` launcher and systemd-cat and a fresh `HOME`.
 
 mod attach;
+mod attach_list;
+mod attach_terminal;
 mod checks;
 mod child;
 mod clear;

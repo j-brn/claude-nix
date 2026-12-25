@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Checks how long the sessions of a tmux configuration live: past their last client, and exactly as long as Claude's pane.
+# F8 must detach the client from Claude's session and from a prompt, also in copy mode.
 set -euo pipefail
 
 CONF=$(realpath -- "$1")
@@ -69,6 +70,28 @@ sleep 1
 sessions two || fail "the exit of one session's Claude ended the other"
 exits two
 wait_for gone || fail "the server outlived its last session"
+
+start
+for left in claude copy-mode prompt; do
+  case $left in
+    copy-mode) t copy-mode -t =claude: ;;
+    prompt)
+      t new-session -d -s prompt -- sleep 1000
+      t switch-client -c "$(t list-clients -F '#{client_name}')" -t =prompt:
+      wait_for on prompt || fail "the client did not move to the prompt"
+      ;;
+  esac
+  printf '\e[19~' >&3
+  ends "F8 in $left"
+  [[ $left != copy-mode || $(t display-message -p -t =claude: '#{pane_in_mode}') == 1 ]] || fail "F8 left copy mode"
+  if [[ $left == prompt ]]; then sessions 'claude prompt'; else sessions claude; fi || fail "sessions after F8 in $left: $(t list-sessions)"
+  launch attach-session -t =claude:
+  wait_for on claude || fail "no client attached after F8 in $left"
+done
+t kill-session -t =prompt
+exits claude
+ends "Claude's exit"
+wait_for gone || fail "the server outlived Claude"
 
 # A hangup of the client alone, and a terminal that goes away with its client on it.
 for lost in client terminal; do

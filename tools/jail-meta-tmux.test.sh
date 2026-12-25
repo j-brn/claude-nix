@@ -323,3 +323,24 @@ wait_for clients c 0 || fail "the view outlived the last client"
 timeout 10 tmux -u -S "$SOCK" wait-for claude-task-draw || fail "the closed view did not signal claude-task-draw"
 [[ $(t list-windows -a -F '#{session_name}:#{window_index}' | paste -sd ' ') == 'app:0 meta:0 root:0' ]] \
   || fail "windows after the last client left: $(t list-windows -a)"
+
+# F8 leaves the meta session, from Claude's pane, from copy mode and from the view.
+t set-option -t =meta: key-table meta
+for left in claude copy-mode view; do
+  TERM=xterm-256color script -qfec "stty cols 120 rows 40; exec tmux -u -S $SOCK attach-session -t =meta:" /dev/null \
+    <"$ROOT/in" >"$ROOT/f8.log" 2>&1 &
+  wait_for clients t 1 || fail "no client attached to the meta session: $(cat -- "$ROOT/f8.log")"
+  case $left in
+    copy-mode) t copy-mode -t =meta:0 ;;
+    view)
+      t new-window -t =meta:1 -- env -u TMUX tmux -S "$ROOT/child" attach-session -t =child:
+      wait_for clients c 1 || fail "the view did not attach to the child"
+      c copy-mode -t =child:
+      ;;
+  esac
+  printf '\e[19~' >&3
+  wait_for clients t 0 || fail "F8 in $left did not leave the meta session"
+  wait_for clients c 0 || fail "the view outlived F8"
+  t has-session -t =meta || fail "F8 in $left ended the meta session"
+  c has-session -t =child || fail "F8 in $left ended the child"
+done

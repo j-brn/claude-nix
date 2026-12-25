@@ -316,7 +316,7 @@ in {
       };
     };
 
-    task.enable = lib.mkEnableOption "the claude-meta and claude-attach commands for tasks that span several repositories";
+    task.enable = lib.mkEnableOption "the claude-meta command for tasks that span several repositories";
 
     settings = mkOption {
       inherit (json) type;
@@ -349,7 +349,7 @@ in {
       message = "claude.jail.extraBindPaths must not hold the projects directory or any of ${lib.concatMapStringsSep ", " (path: "~/${path}") reservedPaths}, a directory above one of them or a path inside one: a jail must not be able to write them.";
     } ];
 
-    home.packages = lib.mkIf cfg.task.enable [ claudeMeta claudeAttach ];
+    home.packages = [ claudeAttach ] ++ lib.optional cfg.task.enable claudeMeta;
 
     programs.claude-code = {
       enable = true;

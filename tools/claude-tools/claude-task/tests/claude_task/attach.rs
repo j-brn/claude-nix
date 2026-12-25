@@ -6,35 +6,21 @@ use crate::fixture::{GENERATED, Home, TASK, json, text, tmux_calls};
 #[test]
 fn attach_runs_tmux_on_the_task_socket() {
     let fx = Home::new();
-    let sock = fx
-        .run
-        .join("claude-task/demo/tmux.sock")
-        .display()
-        .to_string();
-    let head = ["-N", "-S", &sock];
+    let sock = fx.sessions(TASK, &[], &[]);
+    let output = fx
+        .command("attach")
+        .arg(fx.file("config.json"))
+        .args([TASK, "lib_rs"])
+        .env("TMUX", "/run/claude-tmux/1.sock,1,0")
+        .output()
+        .unwrap();
 
-    fs::create_dir_all(fx.run.join("claude-task/demo")).unwrap();
-    fs::write(&sock, "").unwrap();
-
-    for slug in [Some("lib_rs"), None] {
-        let output = fx
-            .command("attach")
-            .arg(fx.file("config.json"))
-            .arg(TASK)
-            .args(slug)
-            .output()
-            .unwrap();
-
-        assert!(output.status.success(), "{}", text(&output.stderr));
-    }
+    assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(
         tmux_calls(&fx.short),
-        [
-            [&head[..], &["attach", "-t", "=lib_rs"]].concat(),
-            [&head[..], &["list-sessions"]].concat(),
-        ]
-        .map(|call| call.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+        [["-N", "-S", &sock, "attach", "-t", "=lib_rs"].map(String::from)]
     );
+    assert_eq!(fx.read("attach-tmux"), "unset\n");
 }
 
 #[test]
@@ -43,7 +29,7 @@ fn attach_reports_a_task_without_a_child_session() {
     let output = fx
         .command("attach")
         .arg(fx.file("config.json"))
-        .arg(TASK)
+        .args([TASK, "app"])
         .output()
         .unwrap();
 

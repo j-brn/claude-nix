@@ -1,8 +1,11 @@
 //! Calls to a tmux server: their limits, their output and the socket of a task's server.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use host_service::task;
 
 use crate::files::run_dir;
 
@@ -27,4 +30,12 @@ pub(crate) fn task_socket(runtime: &Path, id: &str) -> PathBuf {
 /// The socket of the tmux server in a task's run directory.
 pub(crate) fn run_socket(run: &Path) -> PathBuf {
     run.join("tmux.sock")
+}
+
+/// Whether the session `name` on the task server at `sock` is a child session.
+pub(crate) fn is_child(sock: &Path, name: &str) -> bool {
+    // A prompt session on that server has a name tmux numbered and no launch record.
+    task::is_session(name.as_bytes())
+        && fs::symlink_metadata(sock.with_file_name(format!("{name}.json")))
+            .is_ok_and(|record| record.is_file())
 }

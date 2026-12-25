@@ -1,0 +1,254 @@
+//! `attach` on a terminal with real tmux servers.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use serde_json::{Value, json};
+use test_support::{WAIT, bash, wait_until};
+
+use crate::fixture::{CLAUDE_TASK, Home, TASK, text, wait_child};
+
+const F8: &[u8] = b"\x1b[19~";
+const QUESTION: &str = "Number, or q to quit: ";
+
+struct Server(PathBuf);
+
+impl Server {
+    fn start(socket: PathBuf, args: &[&str]) -> Self {
+        let server = Self(socket);
+
+        fs::create_dir_all(server.0.parent().unwrap()).unwrap();
+        server.tmux(
+            &[
+                &["-f", "/dev/null", "new-session", "-d"],
+                args,
+                &[
+                    ";",
+                    "bind-key",
+                    "-T",
+                    "root",
+                    "F8",
+                    "detach-client",
+                    ";",
+                    "set-option",
+                    "-s",
+                    "escape-time",
+                    "0",
+                ],
+            ]
+            .concat(),
+        );
+
+        server
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        let output = Command::new("tmux")
+            .args(["-u", "-S"])
+            .arg(&self.0)
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout).into()
+    }
+
+    /// Waits until the clients of this server are on `sessions`.
+    fn has_clients(&self, sessions: &str) -> bool {
+        wait_until(
+            || self.tmux(&["list-clients", "-F", "#{session_id}"]).trim() == sessions,
+            WAIT,
+        )
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.0)
+            .arg("kill-server")
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+struct Terminal {
+    script: Child,
+    log: PathBuf,
+}
+
+impl Terminal {
+    fn attach(fx: &Home) -> Self {
+        let log = fx.file("terminal");
+        let script = fx
+            .command("attach")
+            .get_envs()
+            .fold(
+                &mut Command::new("script"),
+                |command, (name, value)| match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                },
+            )
+            .arg("-qfec")
+            .arg(format!(
+                "stty cols 60 rows 30; exec '{CLAUDE_TASK}' attach '{}'",
+                fx.file("config.json").display()
+            ))
+            .arg("/dev/null")
+            .env("TERM", "xterm-256color")
+            .env("SHELL", bash())
+            .env("TMUX", "/nowhere,1,0")
+            .stdin(Stdio::piped())
+            .stdout(File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+
+        Self { script, log }
+    }
+
+    fn press(&mut self, keys: &[u8]) {
+        self.script.stdin.as_mut().unwrap().write_all(keys).unwrap();
+    }
+
+    /// What was shown since the question before, once it is asked for the `count`th time.
+    fn asked(&self, count: usize) -> String {
+        let shown = || String::from_utf8_lossy(&fs::read(&self.log).unwrap()).into_owned();
+
+        assert!(
+            wait_until(|| shown().matches(QUESTION).count() >= count, WAIT),
+            "{}",
+            shown()
+        );
+        shown()
+            .replace("\r\n", "\n")
+            .split(QUESTION)
+            .nth(count - 1)
+            .unwrap()
+            .into()
+    }
+}
+
+fn title(title: &str) -> [String; 5] {
+    [
+        "--".into(),
+        bash().display().to_string(),
+        "-c".into(),
+        "printf '\\033]2;%s\\007' \"$0\"; exec sleep 1000".into(),
+        title.into(),
+    ]
+}
+
+fn own_server(fx: &Home, pid: u32, repo: &Path, shown: &str, marked: bool) -> Server {
+    let command = title(shown);
+    let mut args = vec!["-c", repo.to_str().unwrap()];
+
+    args.extend(command.iter().map(String::as_str));
+
+    if marked {
+        args.extend([";", "set-option", "-F", "@claude-pane", "#{pane_id}"]);
+    }
+
+    Server::start(fx.run.join(format!("claude-tmux/{pid}.sock")), &args)
+}
+
+#[test]
+fn a_session_left_with_f8_returns_to_the_refreshed_list() {
+    let fx = Home::new();
+    let mut config: Value = serde_json::from_str(&fx.read("config.json")).unwrap();
+
+    config["tmux"] = json!("tmux");
+    fs::write(fx.file("config.json"), config.to_string()).unwrap();
+
+    // The second server is one from before the pane was marked.
+    let app = own_server(
+        &fx,
+        41,
+        &fx.base.join("projects/app"),
+        "\u{2733} P $0 %0 1 x",
+        true,
+    );
+    let lib = own_server(&fx, 42, &fx.base.join("projects/lib.rs"), "Lint", false);
+    let child = Server::start(
+        PathBuf::from(fx.sessions(TASK, &[], &["app+api"])),
+        &[
+            &["-s", "app+api"],
+            &title("Build").each_ref().map(String::as_str)[..],
+        ]
+        .concat(),
+    );
+
+    child.tmux(&["new-session", "-d", "--", "sleep", "1000"]);
+    app.tmux(&["split-window", "-d", "--", "sleep", "1000"]);
+    app.tmux(&["new-session", "-d", "--", "sleep", "1000"]);
+
+    let titled = |server: &Server, title: &str| {
+        wait_until(
+            || {
+                server
+                    .tmux(&["list-panes", "-a", "-F", "#{pane_title}"])
+                    .contains(title)
+            },
+            WAIT,
+        )
+    };
+
+    assert!(titled(&app, "%0 1 x") && titled(&lib, "Lint") && titled(&child, "Build"));
+
+    let mut terminal = Terminal::attach(&fx);
+    // The state depends on how long this test took so far.
+    let names = |list: &str| -> Vec<String> {
+        list.lines()
+            .map(|line| match line.split_once("  ") {
+                Some((name, rest)) if !name.is_empty() => {
+                    format!("{name} {}", rest.split("  ").last().unwrap())
+                }
+                _ => line.into(),
+            })
+            .collect()
+    };
+    let rows = [
+        "1 app detached",
+        "  ??? P $0 %0 1 x",
+        "2 lib.rs detached",
+        "  Lint",
+        "task demo",
+        "  3 app+api  working  detached",
+        "    Build",
+    ];
+    let first = names(&terminal.asked(1));
+
+    assert_eq!(first[..5], rows[..5], "{first:?}");
+    assert!(first[5].starts_with("  3 app+api  ") && first[5].ends_with("  detached"));
+    assert_eq!(first[6..], rows[6..], "{first:?}");
+
+    for (count, choice, server) in [(2, "1\n", &app), (3, "2\n", &lib), (4, "3\n", &child)] {
+        terminal.press(choice.as_bytes());
+        assert!(server.has_clients("$0"));
+        terminal.press(F8);
+        assert!(server.has_clients(""));
+
+        let shown = terminal.asked(count);
+
+        assert!(shown.contains("\n1 app  "), "{shown}");
+        assert!(shown.contains("\n  3 app+api  "), "{shown}");
+    }
+
+    lib.tmux(&["kill-server"]);
+    terminal.press(b"2\n");
+
+    let shown = names(&terminal.asked(5));
+
+    assert!(
+        shown.contains(&"lib.rs: the session has ended or does not answer.".to_owned()),
+        "{shown:?}"
+    );
+    assert!(shown.iter().any(|row| row.starts_with("  2 app+api  ")));
+    terminal.press(b"q\n");
+    assert!(wait_child(&mut terminal.script).success());
+}

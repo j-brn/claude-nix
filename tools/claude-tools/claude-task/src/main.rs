@@ -19,12 +19,14 @@ mod local_time;
 mod meta;
 mod nudge;
 mod panel;
+mod picker;
 mod question;
 mod record;
 mod request;
 mod resolve;
 mod screen;
 mod serve;
+mod sessions;
 mod start;
 mod status;
 mod task_id;
@@ -53,7 +55,7 @@ enum Action {
     Start(Start),
     /// Runs the child session a launch record describes; the launcher's tmux sessions call it.
     Child { record: PathBuf },
-    /// Attaches to a child session's tmux session, or lists them without a slug.
+    /// Lists the running sessions and attaches to one of them.
     Attach(Attach),
     /// Attaches to a session on the task's tmux server; the meta session's F12 window runs it.
     View(View),

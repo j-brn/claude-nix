@@ -30,6 +30,7 @@ in {
     bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel
     bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
     bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
+    bind-key -T root F8 detach-client
     bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
     bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
     pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"'';
@@ -44,6 +45,7 @@ in {
       bind-key -T prefix d detach-client
       bind-key -T prefix n switch-client -n
       bind-key -T prefix p switch-client -p
+      bind-key -T root F8 detach-client
       bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
       bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
       pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"'';
@@ -56,11 +58,13 @@ in {
       bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel
       bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
       bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
+      bind-key -T meta F8 detach-client
       bind-key -T meta F10 if-shell -F "#{==:#{window_index},0}" { if-shell -F "#{!=:#{window_panes},1}" { set-option @panel hidden ; run-shell -C "#{P:#{?pane_input_off,kill-pane -t #{pane_id} ;,}}" } { if-shell -F "#{!:#{pane_input_off}}" { set-option -u @panel ; run-shell -C "split-window -h -d -l #{?#{e|<:#{window_width},120},36,#{?#{e|>:#{window_width},200},60,30%}} -t :0 -- '#{@claude-task}' panel --tmux '#{@tmux}' '#{@task}' ; select-pane -d -t ':0.{right-of}'" } } }
       bind-key -T meta F11 if-shell -F "#{!=:#{window_index},0}" { kill-window -t :1 } \; wait-for -S claude-task-draw
       bind-key -T meta F12 if-shell -F "#{&&:#{!=:#{@next},},#{||:#{==:#{window_index},0},#{!=:#{session_windows},1}}}" { if-shell -F "#{==:#{session_windows},1}" { run-shell -C "new-window -t :1 -- '#{@claude-task}' view --tmux '#{@tmux}' '#{@task}' '#{@next}' ; set-option -w -t :1 remain-on-exit on" } { run-shell -C "respawn-window -k -t :1 -- '#{@claude-task}' view --tmux '#{@tmux}' '#{@task}' '#{@next}'" } } { if-shell -F "#{!=:#{window_index},0}" { kill-window -t :1 } } \; wait-for -S claude-task-draw
       bind-key -T meta MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -M }
       bind-key -T meta WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
+      bind-key -T root F8 detach-client
       bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
       bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
       client-detached[0] if-shell -F "#{==:#{L:x},}" { run-shell -C "#{S:#{?#{!=:#{session_windows},1},kill-window -t #{session_id}:1 ;,}}" ; wait-for -S claude-task-draw }

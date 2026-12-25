@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::files::{env_dir, held};
 use crate::local_time::local;
 use crate::status::progress;
-use crate::tmux::{MAX_TMUX_OUTPUT, TMUX_TIMEOUT, task_socket};
+use crate::tmux::{MAX_TMUX_OUTPUT, TMUX_TIMEOUT, is_child, task_socket};
 
 const MAX_LISTED: usize = 64;
 
@@ -49,14 +49,9 @@ pub(crate) fn list(config: &Path) -> Result<(), String> {
             .filter(|(status, _)| status.success())
             .map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
             .unwrap_or_default();
-        // A prompt session on the task server has a name tmux numbered and no launch record.
         let children: Vec<&str> = sessions
             .lines()
-            .filter(|name| {
-                task::is_session(name.as_bytes())
-                    && fs::symlink_metadata(sock.with_file_name(format!("{name}.json")))
-                        .is_ok_and(|record| record.is_file())
-            })
+            .filter(|name| is_child(&sock, name))
             .collect();
 
         let name = task_name(&root, &id);
@@ -161,7 +156,7 @@ pub(crate) fn root_dirs(root: &Path) -> Result<Vec<String>, String> {
     .collect())
 }
 
-fn task_name(root: &Path, id: &str) -> Option<String> {
+pub(crate) fn task_name(root: &Path, id: &str) -> Option<String> {
     task::is_generated(id.as_bytes())
         .then(|| task::name_of(root, id).ok().flatten())
         .flatten()

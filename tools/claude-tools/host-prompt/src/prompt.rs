@@ -46,9 +46,11 @@ impl Prompt {
     /// file names: `TMUX` and `TMUX_PANE` of a pane on another tmux server, one per line, in a
     /// private regular file of this user. From the moment such a question has no client on its
     /// own pane, it holds an exclusive flock on `<session slug>.prompt.lock` beside that file
-    /// until its answer.
+    /// until its answer. Any other question without a client does the same with the
+    /// [`pane_wait_lock`] of its pane.
     ///
     /// [`prompt_subcommand`]: crate::prompt_subcommand
+    /// [`pane_wait_lock`]: crate::pane_wait_lock
     #[must_use]
     pub fn with_tmux(mut self, tmux: Option<PathBuf>) -> Self {
         self.terminal = tmux.and_then(Terminal::from_env);

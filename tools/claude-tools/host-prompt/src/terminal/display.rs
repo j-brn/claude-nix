@@ -17,6 +17,7 @@ use nix::unistd::geteuid;
 
 use super::wire::{CONTEXT_LIMIT, digits};
 use crate::limits::OUTPUT_LIMIT;
+use crate::locks::{pane_lock, pane_wait_lock, prompt_dir, session_wait_lock};
 
 pub(super) const TMUX_TIMEOUT: Duration = Duration::from_secs(5);
 const CAPTURE_LIMIT: usize = 1024 * 1024;
@@ -69,7 +70,7 @@ impl Terminal {
             socket: None,
             server: server.to_string(),
             pane,
-            dir: runtime.join("claude-prompt"),
+            dir: prompt_dir(&runtime),
             display,
             origin,
             last_shown: Mutex::default(),
@@ -196,21 +197,19 @@ impl Terminal {
     }
 
     fn lock_as(&self, arg: FlockArg) -> Lock {
-        let name = format!("{}.{}.lock", self.server, self.pane.trim_start_matches('%'));
-
-        Lock::take(&self.dir.join(name), arg)
+        Lock::take(&pane_lock(&self.dir, &self.server, &self.pane), arg)
     }
 
-    // The launcher probes it with a shared lock to show that this session waits on a prompt.
+    // The launcher and claude-attach probe it with a shared lock to show that this session waits
+    // on a prompt.
     pub(super) fn wait_lock(&self) -> Lock {
-        match (&self.origin, &self.display) {
-            (Some(origin), Some(display)) => {
-                let path = display.with_file_name(format!("{origin}.prompt.lock"));
+        let run = self.display.as_deref().and_then(Path::parent);
+        let path = match (&self.origin, run) {
+            (Some(origin), Some(run)) => session_wait_lock(run, origin),
+            _ => pane_wait_lock(&self.dir, &self.server, &self.pane),
+        };
 
-                Lock::take(&path, FlockArg::LockExclusiveNonblock)
-            }
-            _ => Lock::Unavailable,
-        }
+        Lock::take(&path, FlockArg::LockExclusiveNonblock)
     }
 }
 

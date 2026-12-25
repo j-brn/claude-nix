@@ -66,7 +66,7 @@ impl Launcher {
 
     // The child's prompt helper holds this lock exclusively while its prompt waits or shows.
     pub(crate) fn prompting(&self, session: &str) -> bool {
-        held(&self.run.join(format!("{session}.prompt.lock")))
+        held(&host_prompt::session_wait_lock(&self.run, session))
     }
 
     pub(crate) fn running(&self, session: &str) -> bool {

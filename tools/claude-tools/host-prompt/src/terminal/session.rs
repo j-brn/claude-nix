@@ -265,7 +265,7 @@ impl Drop for Shown<'_> {
 }
 
 impl Terminal {
-    // The lock order between concurrent prompts: a child's wait lock comes first and is kept until
+    // The lock order between concurrent prompts: the wait lock comes first and is kept until
     // the answer, and the lock of a pane is taken only for a client seen on it and given back before
     // the question moves on. A client on a child's own pane may be the meta session's view, which
     // another prompt can cover, so the meta pane's lock is taken with the child's own: both or
@@ -298,7 +298,7 @@ impl Terminal {
                 match self.wait_lock() {
                     Lock::Held(lock) => wait_lock = Some(lock),
                     Lock::Busy => queued = true,
-                    // Only a marker for the launcher, so a missing one does not stop the prompt.
+                    // Only a marker for others, so a missing one does not stop the prompt.
                     Lock::Unavailable => {}
                 }
             }
@@ -545,6 +545,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::path::PathBuf;
+    use std::sync::Mutex;
 
     use nix::errno::Errno;
     use nix::fcntl::{Flock, FlockArg};
@@ -1028,11 +1029,13 @@ mod tests {
     #[test]
     fn a_prompt_without_a_client_waits_for_one() {
         let (prompt, tmux, z, socket) = without_client("attach", 10);
+        let wait_lock = socket.with_file_name("77.3.wait.lock");
         let (answer, question) = asked(
             &prompt,
             || {
                 assert!(queued(&tmux));
                 assert!(lock(&socket).is_ok());
+                assert!(wait_until(|| locked(&wait_lock), 10));
                 thread::sleep(Duration::from_millis(1500));
                 assert_eq!(tmux.showings(), 0);
                 tmux.set("list-clients", NEW, 0);
@@ -1045,6 +1048,53 @@ mod tests {
         assert_eq!(answer, Answer::Allowed);
         assert!((4..=9).contains(&left), "{left}");
         assert_eq!(switched_to(&tmux), ["/dev/pts/7"]);
+        assert!(!locked(&wait_lock));
+        assert!(z.args().is_empty());
+    }
+
+    fn locked(path: &Path) -> bool {
+        File::open(path).is_ok_and(|file| Flock::lock(file, FlockArg::LockSharedNonblock).is_err())
+    }
+
+    // As the host command broker and the SSH filter of one session.
+    #[test]
+    fn two_prompts_without_a_client_are_shown_in_turn_once_one_attaches() {
+        let (first, tmux, z, socket) = without_client("two-askers", 30);
+        let wait_lock = socket.with_file_name("77.3.wait.lock");
+        let mut second = Prompt::new(z.path(), 30);
+        let terminal = first.terminal.as_ref().unwrap();
+
+        second.terminal = Some(Terminal {
+            tmux: terminal.tmux.clone(),
+            socket: None,
+            server: terminal.server.clone(),
+            pane: terminal.pane.clone(),
+            dir: terminal.dir.clone(),
+            display: None,
+            origin: None,
+            last_shown: Mutex::default(),
+        });
+
+        let answers = thread::scope(|s| {
+            let asked =
+                [&first, &second].map(|prompt| s.spawn(|| prompt.ask(&[], "run?", &|| true)));
+
+            assert!(wait_until(|| first.is_open() && second.is_open(), 10));
+            thread::sleep(Duration::from_millis(1500));
+            assert!(locked(&wait_lock));
+            tmux.set("list-clients", NEW, 0);
+
+            for showing in 1..=2 {
+                assert!(shown(&tmux, showing));
+                tmux.answer("allow");
+            }
+
+            asked.map(|prompt| prompt.join().unwrap())
+        });
+
+        assert_eq!(answers, [Answer::Allowed, Answer::Allowed]);
+        assert_eq!(tmux.showings(), 2);
+        assert!(!locked(&wait_lock));
         assert!(z.args().is_empty());
     }
 
