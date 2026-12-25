@@ -8,7 +8,7 @@ use std::{fs, thread};
 use test_support::{bash, wait_until};
 
 use crate::fixture::{
-    Broker, DENIED, HOST_EXEC, HOST_RUN, UNIT, finished, line, reply, request, run,
+    Broker, DENIED, HOST_EXEC, HOST_RUN, REASON, UNIT, finished, line, reply, request, run, text,
 };
 
 const REFUSED: &str = "host-run: refused, another host prompt is open\n";
@@ -126,16 +126,16 @@ fn bad_request_refused_without_prompt() {
         (request("true", &b.path("nl")), "control-char"),
         (request("true", &long), "cwd-length"),
         (
-            line(serde_json::json!({ "cmd": "true", "cwd": root, "x": 1 })),
+            line(serde_json::json!({ "cmd": "true", "cwd": root, "reason": REASON, "x": 1 })),
             "json",
         ),
         (
-            line(serde_json::json!({ "cmd": ["true"], "cwd": root })),
+            line(serde_json::json!({ "cmd": ["true"], "cwd": root, "reason": REASON })),
             "json",
         ),
-        (line(serde_json::json!(["true", root])), "json"),
+        (line(serde_json::json!(["true", root, REASON])), "json"),
         (
-            format!("{{\"cmd\": \"true\", \"cmd\": \"false\", \"cwd\": \"{root}\"}}\n")
+            format!("{{\"cmd\": \"true\", \"cmd\": \"false\", \"cwd\": \"{root}\", \"reason\": \"{REASON}\"}}\n")
                 .into_bytes(),
             "json",
         ),
@@ -171,6 +171,77 @@ fn bad_request_refused_without_prompt() {
     assert_eq!(
         b.exchange(&request("true", &long)).2,
         "host-run: cwd longer than 300 characters\n"
+    );
+}
+
+#[test]
+fn bad_reason_refused_without_prompt() {
+    let b = Broker::start();
+    let long = "x".repeat(121);
+    let mut requests = vec![line(serde_json::json!({ "cmd": "true", "cwd": b.root() }))];
+
+    for reason in [
+        "",
+        "too short",
+        &long,
+        "list the\nunits",
+        "list the\tunits",
+        "list the \u{202e}units",
+        " list the units",
+        "list the units ",
+        "list the  units",
+    ] {
+        requests.push(line(
+            serde_json::json!({ "cmd": "true", "cwd": b.root(), "reason": reason }),
+        ));
+    }
+
+    for raw in &requests {
+        let (code, out, err) = b.exchange(raw);
+
+        assert!(
+            code == Some(125)
+                && out.is_empty()
+                && err.starts_with("host-run: the reason must be 10 to 120 "),
+            "{} {err}",
+            text(raw)
+        );
+    }
+    assert!(b.zenity.prompts().is_empty());
+
+    let refused = format!("{UNIT} invalid reason=bad-reason cmd=\"true\"");
+
+    assert!(
+        wait_until(|| b.log.lines() == vec![refused.clone(); requests.len()], 5),
+        "{:?}",
+        b.log.lines()
+    );
+}
+
+#[test]
+fn shortest_reason_accepted() {
+    let b = Broker::start();
+    let raw = line(serde_json::json!({ "cmd": "true", "cwd": b.root(), "reason": "list units" }));
+
+    assert_eq!(b.exchange(&raw), reply(0, "", ""));
+}
+
+#[test]
+fn client_requires_a_reason_before_connecting() {
+    let b = Broker::start();
+    let out = Command::new(HOST_RUN)
+        .arg("true")
+        .env("CLAUDE_HOST_EXEC_SOCK", b.path("missing.sock"))
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        finished(out),
+        run(
+            125,
+            "",
+            "host-run: state a reason: host-run --reason '<what it does and what for>' '<command>'\n"
+        )
     );
 }
 

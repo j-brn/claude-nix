@@ -12,6 +12,7 @@ pub(crate) const UNIT: &str = "claude-jail-test";
 pub(crate) const PROMPT_TIMEOUT: &str = "45";
 pub(crate) const HOST_EXEC: &str = env!("CARGO_BIN_EXE_host-exec");
 pub(crate) const HOST_RUN: &str = env!("CARGO_BIN_EXE_host-run");
+pub(crate) const REASON: &str = "Check the host for the test";
 pub(crate) const DENIED: &str = "host-run: denied\n";
 type Reply = (Option<i32>, String, String);
 type Run = (i32, String, String);
@@ -136,7 +137,7 @@ impl Broker {
         let mut command = Command::new(HOST_RUN);
 
         command
-            .arg(cmd)
+            .args(["--reason", REASON, cmd])
             .current_dir(&self.root)
             .env("CLAUDE_HOST_EXEC_SOCK", &self.sock);
 
@@ -149,7 +150,7 @@ impl Broker {
 }
 
 pub(crate) fn request(cmd: &str, cwd: &str) -> Vec<u8> {
-    line(serde_json::json!({ "cmd": cmd, "cwd": cwd }))
+    line(serde_json::json!({ "cmd": cmd, "cwd": cwd, "reason": REASON }))
 }
 
 pub(crate) fn line(value: serde_json::Value) -> Vec<u8> {

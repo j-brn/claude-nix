@@ -19,7 +19,7 @@ use host_service::{EXIT, NOT_RUN, STDERR, Server, close_inherited, gone, json_st
 use nix::fcntl::OFlag;
 use nix::unistd::{User, fchdir, getuid, setsid};
 
-use crate::request::{Refusal, parse, wrap};
+use crate::request::{Refusal, Request, parse, valid_reason, wrap};
 use crate::writable::{Writable, realpath};
 
 const MAX_REQUEST: usize = 4096;
@@ -133,7 +133,7 @@ impl Broker {
             return self.invalid(&conn, Refusal::Length, &String::from_utf8_lossy(&line));
         }
 
-        let (cmd, cwd) = match parse(&line) {
+        let Request { cmd, cwd, reason } = match parse(&line) {
             Ok(request) => request,
             Err(refusal) => {
                 return self.invalid(&conn, refusal, &String::from_utf8_lossy(&line));
@@ -148,6 +148,10 @@ impl Broker {
             return self.invalid(&conn, Refusal::Length, &cmd);
         }
 
+        if !valid_reason(&reason) {
+            return self.invalid(&conn, Refusal::Reason, &cmd);
+        }
+
         if !cwd.starts_with('/') {
             return self.invalid(&conn, Refusal::CwdOutside, &cmd);
         }
@@ -160,15 +164,15 @@ impl Broker {
             return self.invalid(&conn, Refusal::CwdMissing, &cmd);
         };
 
-        if let Some(child) = self.start(&conn, &cmd, &dir) {
+        if let Some(child) = self.start(&conn, &cmd, &reason, &dir) {
             self.stream(conn, child, cmd);
         }
     }
 
-    fn start(&self, conn: &UnixStream, cmd: &str, dir: &File) -> Option<Child> {
+    fn start(&self, conn: &UnixStream, cmd: &str, reason: &str, dir: &File) -> Option<Child> {
         let real = self.check_cwd(conn, cmd, dir)?;
 
-        if !self.confirm(conn, cmd, &real) {
+        if !self.confirm(conn, cmd, reason, &real) {
             return None;
         }
 
@@ -208,9 +212,10 @@ impl Broker {
         Some(real.to_owned())
     }
 
-    fn confirm(&self, conn: &UnixStream, cmd: &str, real: &str) -> bool {
-        // cmd and cwd hold no newlines, so every line break is the broker's wrap;
-        // --no-markup shows the text as is, backslashes included.
+    fn confirm(&self, conn: &UnixStream, cmd: &str, reason: &str, real: &str) -> bool {
+        // cmd, cwd and reason hold no newlines, so every line break is the broker's wrap;
+        // --no-markup shows the text as is, backslashes included. The reason comes last, so
+        // it cannot pass for the cwd or the command.
         let (who, writers) = match &self.meta {
             Some(id) => (
                 format!("{}, the meta orchestrator of task {id},", self.unit),
@@ -220,11 +225,13 @@ impl Broker {
         };
         let text = format!(
             "Claude jail {who} asks to run on the host as {} (sudo = root, no password); \
-             {writers} can write to: {}.\n\ncwd: {}\n\n{}",
+             {writers} can write to: {}.\n\ncwd: {}\n\n{}\n\n\
+             Unchecked reason from the session:\n{}",
             self.user,
             self.writable.describe(),
             wrap(real),
-            wrap(cmd)
+            wrap(cmd),
+            wrap(reason)
         );
         let decision = match self.prompt.ask(
             &["--title=Claude host command", "--width=760"],
@@ -245,7 +252,12 @@ impl Broker {
 
         self.note(
             kind,
-            &format!("{meta}cwd={} cmd={}", json_string(real), json_string(cmd)),
+            &format!(
+                "{meta}cwd={} cmd={} reason={}",
+                json_string(real),
+                json_string(cmd),
+                json_string(reason)
+            ),
         );
 
         if let Err(refusal) = decision {

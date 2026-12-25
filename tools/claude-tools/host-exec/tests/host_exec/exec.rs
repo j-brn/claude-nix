@@ -9,7 +9,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use test_support::wait_until;
 
-use crate::fixture::{Broker, UNIT, next_frame, request, run, text};
+use crate::fixture::{Broker, REASON, UNIT, next_frame, request, run, text};
 
 fn wait_child(child: &mut Child, seconds: u64) -> ExitStatus {
     let mut status = None;
@@ -60,7 +60,7 @@ fn client_gone_during_prompt_does_not_run() {
     assert_eq!(
         b.log.lines(),
         [format!(
-            "{UNIT} gone cwd=\"{}\" cmd=\"touch gone\"",
+            "{UNIT} gone cwd=\"{}\" cmd=\"touch gone\" reason=\"{REASON}\"",
             b.root()
         )]
     );

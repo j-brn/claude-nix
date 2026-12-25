@@ -7,7 +7,12 @@ use host_service::json_string;
 use nix::unistd::{User, getuid};
 use test_support::bash;
 
-use crate::fixture::{Broker, DENIED, HOST_EXEC, PROMPT_TIMEOUT, UNIT, reply, request, run};
+use crate::fixture::{
+    Broker, DENIED, HOST_EXEC, HOST_RUN, PROMPT_TIMEOUT, REASON, UNIT, finished, reply, request,
+    run,
+};
+
+const LABEL: &str = "\n\nUnchecked reason from the session:\n";
 
 #[test]
 fn allowed_streams_output_and_exit_code() {
@@ -75,7 +80,7 @@ fn prompt_shows_resolved_cwd_and_runs_there() {
     assert!(
         prompts[0]
             .replace('\n', "")
-            .ends_with(&format!("cwd: {real}pwd -P")),
+            .ends_with(&format!("cwd: {real}pwd -P{LABEL}{REASON}").replace('\n', "")),
         "{}",
         prompts[0]
     );
@@ -86,7 +91,7 @@ fn prompt_shows_resolved_cwd_and_runs_there() {
     );
     assert_eq!(
         b.log.lines()[0],
-        format!("{UNIT} allowed cwd=\"{real}\" cmd=\"pwd -P\"")
+        format!("{UNIT} allowed cwd=\"{real}\" cmd=\"pwd -P\" reason=\"{REASON}\"")
     );
 }
 
@@ -112,9 +117,38 @@ fn prompt_wraps_long_lines() {
 
     assert_eq!(b.host_run(&cmd).0, 127);
     let prompts = b.zenity.prompts();
-    let (_, block) = prompts[0].rsplit_once("\n\n").unwrap();
+    let (rest, _) = prompts[0].rsplit_once(LABEL).unwrap();
+    let (_, block) = rest.rsplit_once("\n\n").unwrap();
 
     assert!(block.split('\n').all(|line| line.len() <= 100), "{block}");
+    assert_eq!(block.replace('\n', ""), cmd);
+}
+
+#[test]
+fn longest_values_fit_the_request_and_the_reason_is_shown_last() {
+    let b = Broker::start();
+    // JSON doubles every backslash, the most an allowed character can grow.
+    let cmd = format!(": {}", "\\".repeat(998));
+    let reason = "\\".repeat(120);
+    let parent = b.path(&"\\".repeat(100));
+    let cwd = format!("{parent}/{}", "\\".repeat(299 - parent.len()));
+
+    fs::create_dir_all(&cwd).unwrap();
+
+    let out = Command::new(HOST_RUN)
+        .args(["--reason", &reason, &cmd])
+        .current_dir(&cwd)
+        .env("CLAUDE_HOST_EXEC_SOCK", &b.sock)
+        .output()
+        .unwrap();
+
+    assert_eq!(finished(out), run(0, "", ""));
+
+    let prompts = b.zenity.prompts();
+    let (rest, shown) = prompts[0].rsplit_once(LABEL).unwrap();
+    let (_, block) = rest.rsplit_once("\n\n").unwrap();
+
+    assert_eq!(shown.replace('\n', ""), reason);
     assert_eq!(block.replace('\n', ""), cmd);
 }
 
@@ -132,7 +166,7 @@ fn prompt_lists_writable_roots_with_home_abbreviated() {
         *prompt,
         format!(
             "Claude jail {UNIT} asks to run on the host as {user} (sudo = root, no password); \
-             the jail can write to: ~/root, ~/extra.\n\ncwd: {}\n\ntrue",
+             the jail can write to: ~/root, ~/extra.\n\ncwd: {}\n\ntrue{LABEL}{REASON}",
             b.root()
         )
     );
@@ -165,7 +199,10 @@ fn meta_prompt_names_the_orchestrator_and_the_task() {
         "{prompt}"
     );
     for kind in ["allowed", "denied"] {
-        let line = format!("{UNIT} {kind} meta=t cwd=\"{}\" cmd=\"true\"", b.root());
+        let line = format!(
+            "{UNIT} {kind} meta=t cwd=\"{}\" cmd=\"true\" reason=\"{REASON}\"",
+            b.root()
+        );
 
         assert!(b.log.logged(&line), "{:?}", b.log.lines());
     }
@@ -196,7 +233,7 @@ fn prompt_escapes_writable_roots_that_could_forge_lines() {
             "{prompt}"
         );
     }
-    assert_eq!(rest, format!("cwd: {}\n\ntrue", b.root()));
+    assert_eq!(rest, format!("cwd: {}\n\ntrue{LABEL}{REASON}", b.root()));
 }
 
 #[test]
@@ -250,7 +287,10 @@ fn terminal_prompt_allows_and_shows_the_command() {
 
     assert_eq!(result, run(0, "uuuuu\n", ""));
     assert!(b.zenity.prompts().is_empty());
-    assert!(question[4].ends_with(cmd), "{question:?}");
+    assert!(
+        question[4].ends_with(&format!("{cmd}{LABEL}{REASON}")),
+        "{question:?}"
+    );
 }
 
 #[test]

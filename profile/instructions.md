@@ -170,10 +170,11 @@ Answer in English unless the user writes in another language; then answer in tha
   those are not enough or I ask. This loosens nothing and removes no prompt: a commit that must be
   signed is still signed, the reason in `CLAUDE_SSH_REASON` is still required where the rule above
   requires it, and the `host-run` rules below stay as they are.
-- `host-run '<cmd>'` is the one sanctioned way to run something on the host, and the last resort,
-  not a shortcut. Before it, use what the jail provides: the sandboxed docker daemon, Nix
-  (`nix develop`, `nix shell`, `nix run`), the forwarded ports, the MCP proxies and the SSH agent
-  routes above. When a command fails inside the jail, first adapt it so it runs there; when the
+- `host-run --reason '<what it does and what for>' '<cmd>'` is the one sanctioned way to run
+  something on the host, and the last resort, not a shortcut. Before it, use what the jail
+  provides: the sandboxed docker daemon, Nix (`nix develop`, `nix shell`, `nix run`), the forwarded
+  ports, the MCP proxies and the SSH agent routes above. When a command fails inside the jail, first
+  adapt it so it runs there; when the
   step is not needed for the task, skip it and say so; if it still needs access you lack, ask me
   before `host-run`. Call `host-run` only when the step is needed, it failed for a sandbox
   reason, and there is no way to do it inside the jail, or when I ask. Say what failed and why

@@ -1,5 +1,6 @@
 //! Parsing and validation of a client request.
 
+use host_service::printable;
 use serde::Deserialize;
 
 const WRAP: usize = 100;
@@ -8,6 +9,7 @@ const WRAP: usize = 100;
 pub(crate) enum Refusal {
     ControlChar,
     Length,
+    Reason,
     CwdLength,
     CwdOutside,
     CwdMissing,
@@ -28,6 +30,12 @@ impl Refusal {
             Self::Length => (
                 "length",
                 "cmd must be 1 to 1000 characters and the request at most 4096 bytes".into(),
+            ),
+            Self::Reason => (
+                "bad-reason",
+                "the reason must be 10 to 120 printable ASCII characters on one line, \
+                 with no space at either end and no two in a row"
+                    .into(),
             ),
             Self::CwdLength => ("cwd-length", "cwd longer than 300 characters".into()),
             Self::CwdOutside => (
@@ -50,20 +58,28 @@ impl Refusal {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
-    cmd: String,
-    cwd: String,
+pub(crate) struct Request {
+    pub(crate) cmd: String,
+    pub(crate) cwd: String,
+    // Without one the request gets the refusal that states the rule, not "malformed request".
+    #[serde(default)]
+    pub(crate) reason: String,
 }
 
-pub(crate) fn parse(line: &[u8]) -> Result<(String, String), Refusal> {
+pub(crate) fn parse(line: &[u8]) -> Result<Request, Refusal> {
     // A derived struct would also accept its fields as a JSON array.
     if !line.trim_ascii_start().starts_with(b"{") {
         return Err(Refusal::Json);
     }
 
-    let request: Request = serde_json::from_slice(line).map_err(|_| Refusal::Json)?;
+    serde_json::from_slice(line).map_err(|_| Refusal::Json)
+}
 
-    Ok((request.cmd, request.cwd))
+pub(crate) fn valid_reason(reason: &str) -> bool {
+    printable(reason.as_bytes())
+        && (10..=120).contains(&reason.len())
+        && reason.trim() == reason
+        && !reason.contains("  ")
 }
 
 pub(crate) fn wrap(text: &str) -> String {
