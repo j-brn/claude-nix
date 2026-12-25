@@ -98,7 +98,7 @@
           } // import ./checks.nix { inherit inputs pkgs lib system rust packages; };
           devShells.default = pkgs.mkShell.override { inherit (rust) stdenv; } {
             # The cargo wrapper comes first, so it hides the cargo of the toolchain.
-            packages = [ rust.workspace.cli rust.workspace.cargo rust.devToolchain pkgs.python3 pkgs.shellcheck pkgs.jq pkgs.libgit2 ];
+            packages = [ rust.workspace.cli rust.workspace.cargo rust.devToolchain pkgs.python3 pkgs.shellcheck pkgs.jq pkgs.libgit2 pkgs.tmux pkgs.util-linux ];
             # Outside the tree, so a path: copy of the flake never carries build output.
             shellHook = ''
               export CARGO_TARGET_DIR="$HOME/.cache/claude-nix-target"

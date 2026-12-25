@@ -261,12 +261,12 @@ in {
       promptMode = mkOption {
         type = types.enum [ "terminal" "dialog" ];
         default = "terminal";
-        description = "Where host prompts show; `CLAUDE_PROMPT` overrides it for one launch. `terminal` shows them in the session's terminal and falls back to a zenity dialog without one, `dialog` always uses a zenity dialog.";
+        description = "Where host prompts show; `CLAUDE_PROMPT` overrides it for one launch. `terminal` shows them in a terminal attached to the session, waits for one when there is none and falls back to a zenity dialog only when tmux fails, `dialog` always uses a zenity dialog.";
       };
       promptTimeout = mkOption {
         type = types.ints.between 1 timeouts.max;
         inherit (timeouts) default;
-        description = "Seconds the SSH agent filter and the host command broker wait for an answer to a host prompt before they deny the request, including the time the prompt waits for other prompts on the same terminal. The limit of ${toString timeouts.max} keeps the wait within the 600 s after which Claude Code's Bash tool stops a call.";
+        description = "Seconds the SSH agent filter and the host command broker wait for an answer to a host prompt before they deny the request, including the time the prompt waits for a terminal or for other prompts on the same one. The limit of ${toString timeouts.max} keeps the wait within the 600 s after which Claude Code's Bash tool stops a call.";
       };
       env = mkOption {
         type = types.attrsOf quotable;

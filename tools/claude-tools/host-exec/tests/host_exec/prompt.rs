@@ -311,6 +311,27 @@ fn terminal_prompt_deny_refuses() {
 }
 
 #[test]
+fn a_command_nobody_is_attached_for_does_not_run_and_is_no_denial() {
+    let b = Broker::start_in_terminal(true);
+
+    b.tmux.set("list-clients", "", 0);
+
+    assert_eq!(
+        b.host_run("touch marker"),
+        run(125, "", "host-run: no terminal attached\n")
+    );
+    assert!(!b.root.join("marker").exists());
+    assert!(b.zenity.prompts().is_empty());
+    assert_eq!(
+        b.log.lines(),
+        [format!(
+            "{UNIT} no-terminal cwd=\"{}\" cmd=\"touch marker\" reason=\"{REASON}\"",
+            b.root()
+        )]
+    );
+}
+
+#[test]
 fn terminal_environment_without_tmux_option_uses_zenity() {
     let b = Broker::start_in_terminal(false);
 

@@ -12,4 +12,5 @@ mod wire;
 
 pub(crate) use display::Terminal;
 pub use program::prompt_subcommand;
+pub(crate) use session::Asked;
 pub(crate) use wire::option;

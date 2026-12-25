@@ -1,10 +1,10 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::{fs, thread};
 
 use nix::fcntl::{Flock, FlockArg};
-use test_support::flock_waiter;
+use test_support::wait_until;
 
 use crate::fixture::{
     FINGERPRINT, Filter, IDENTITIES_ANSWER, PROMPT_TIMEOUT, PUBLICKEY, SIGN_RESPONSE, UNIT, asks,
@@ -198,7 +198,7 @@ fn terminal_prompt_of_a_child_without_a_client_shows_on_the_displayed_pane() {
         fs::write(&display, "/tmux/meta,2,0\n%4\n").unwrap();
         fs::set_permissions(&display, fs::Permissions::from_mode(0o600)).unwrap();
         tmux.set("list-clients", "", 0);
-        tmux.set("socket.list-clients", "1 $0 /dev/pts/5\n", 0);
+        tmux.set("socket.list-clients", "1 1 5 $0 /dev/pts/5\n", 0);
         tmux.set("socket.display-message", "2\n", 0);
         in_terminal(command, tmux, runtime);
         command
@@ -244,7 +244,7 @@ fn terminal_drops_a_queued_signature_whose_client_left() {
 
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
 
-    let held = Flock::lock(
+    let _held = Flock::lock(
         fs::File::create(dir.join("1.3.lock")).unwrap(),
         FlockArg::LockExclusiveNonblock,
     )
@@ -253,11 +253,10 @@ fn terminal_drops_a_queued_signature_whose_client_left() {
 
     conn.write_all(&string(&git_signature())).unwrap();
     // The request has to reach the queue before the client leaves.
-    assert!(flock_waiter(&dir.join("1.3.lock"), 10));
+    assert!(wait_until(|| !f.tmux.calls().is_empty(), 10));
     // A concurrent spawn may still hold a copy of the fd between fork and exec.
     conn.shutdown(std::net::Shutdown::Both).unwrap();
     drop(conn);
-    drop(held);
 
     assert!(
         f.log
@@ -268,6 +267,27 @@ fn terminal_drops_a_queued_signature_whose_client_left() {
             .calls()
             .iter()
             .any(|call| call.contains(&"new-session".to_string()))
+    );
+    assert!(f.zenity.prompts().is_empty());
+    assert!(f.take_seen().is_empty());
+}
+
+#[test]
+fn a_signature_nobody_is_attached_for_fails_and_the_journal_says_why() {
+    let f = Filter::start_in_terminal("confirm");
+
+    f.tmux.set("list-clients", "", 0);
+
+    // Half-closed, as the other requests are, it would read as a client that left.
+    let mut conn = UnixStream::connect(&f.sock).unwrap();
+    let mut reply = [0; 5];
+
+    conn.write_all(&string(&git_signature())).unwrap();
+    conn.read_exact(&mut reply).unwrap();
+    assert_eq!(reply, [0, 0, 0, 1, 5]);
+    assert!(
+        f.log
+            .last_log(&format!("{UNIT} sshsig git {FINGERPRINT} no-terminal"))
     );
     assert!(f.zenity.prompts().is_empty());
     assert!(f.take_seen().is_empty());

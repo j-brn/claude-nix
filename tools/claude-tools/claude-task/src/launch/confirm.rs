@@ -15,6 +15,7 @@ use crate::resolve::Repo;
 use crate::trust::{folder_trust, record_trust};
 
 const OPTIONS: [&str; 2] = ["--title=Claude meta orchestrator", "--width=760"];
+const NO_TERMINAL: &str = "no terminal attached";
 
 impl Launcher {
     pub(super) fn confirm(
@@ -82,13 +83,7 @@ impl Launcher {
 
         self.prompt
             .pick(&OPTIONS, &text, &rows, &|| !gone(conn))
-            .map_err(|answer| {
-                if matches!(answer, Answer::Refused) {
-                    "busy"
-                } else {
-                    "denied"
-                }
-            })
+            .map_err(|answer| refusal(conn, answer))
     }
 
     /// Asks whether to start the `checked` launches, shown with their briefs.
@@ -109,10 +104,8 @@ impl Launcher {
         );
 
         match self.prompt.ask(&OPTIONS, &text, &|| !gone(conn)) {
-            Answer::Allowed if gone(conn) => Err("client left during the prompt"),
-            Answer::Allowed => Ok(()),
-            Answer::Denied | Answer::Extra => Err("denied"),
-            Answer::Refused => Err("busy"),
+            Answer::Allowed if !gone(conn) => Ok(()),
+            answer => Err(refusal(conn, answer)),
         }
     }
 
@@ -203,6 +196,16 @@ impl Launcher {
             .collect();
 
         append(&self.task_path(".state/used"), &lines)
+    }
+}
+
+/// Why `answer` starts nothing; an approval does not when its client has left.
+fn refusal(conn: &UnixStream, answer: Answer) -> &'static str {
+    match answer {
+        Answer::Allowed | Answer::Refused if gone(conn) => "client left during the prompt",
+        Answer::Refused => "busy",
+        Answer::NoTerminal => NO_TERMINAL,
+        Answer::Allowed | Answer::Denied | Answer::Extra => "denied",
     }
 }
 

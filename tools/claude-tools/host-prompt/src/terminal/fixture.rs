@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process;
+use std::sync::Mutex;
 
 use test_support::{Tmux, Zenity, short_socket_dir};
 
@@ -56,6 +57,7 @@ pub(super) fn setup(name: &str, timeout: u32) -> (Prompt, Tmux, Zenity, PathBuf)
         dir,
         display: None,
         origin: None,
+        last_shown: Mutex::default(),
     });
 
     (prompt, tmux, z, socket)

@@ -34,6 +34,7 @@ pub(crate) enum Decision {
     Window,
     Denied,
     Refused,
+    NoTerminal,
     Launched,
     SpawnFailed,
     KeySeen,
@@ -49,6 +50,7 @@ impl Decision {
             Self::Window => "window",
             Self::Denied => "denied",
             Self::Refused => "refused",
+            Self::NoTerminal => "no-terminal",
             Self::Launched => "launched",
             Self::SpawnFailed => "spawn-failed",
             Self::KeySeen => "key-seen",
@@ -205,6 +207,7 @@ impl Filter {
             }
             (Answer::Extra, None) | (Answer::Denied, _) => Decision::Denied,
             (Answer::Refused, _) => Decision::Refused,
+            (Answer::NoTerminal, _) => Decision::NoTerminal,
         }
     }
 

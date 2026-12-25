@@ -16,8 +16,21 @@ mv '@base@'/call.tmp '@base@'/call.$i
 prefix=
 if [[ $1 == -S ]]; then prefix=socket.; shift 2; fi
 [[ $1 == -N ]] && shift
+at='@base@'/${prefix}at.
+if [[ $1 == switch-client && $(< '@base@'/switch-client.status) == 0 ]]; then printf %s "$5" > "$at${3//\//_}"; fi
 case $1 in
-  list-clients | capture-pane | new-session | switch-client | display-message)
+  list-clients)
+    if [[ ! -e '@base@'/$prefix$1.out ]]; then prefix=; fi
+    while IFS= read -r line; do
+      read -r _ _ _ home name <<< "$line"
+      now=$home
+      if [[ -n $name && -e $at${name//\//_} ]]; then now=$(< "$at${name//\//_}"); fi
+      # The pane is in session $0.
+      if [[ $2 != -t || ! $now =~ ^\$[1-9] ]]; then printf '%s\n' "${line/ "$home" / "$now" }"; fi
+    done < '@base@'/"$prefix$1".out
+    exit "$(< '@base@'/"$prefix$1".status)"
+    ;;
+  capture-pane | new-session | switch-client | display-message)
     if [[ ! -e '@base@'/$prefix$1.out ]]; then prefix=; fi
     cat '@base@'/"$prefix$1".out
     exit "$(< '@base@'/"$prefix$1".status)"
@@ -29,7 +42,9 @@ exit 1
 
 /// A fake tmux script in a test directory that records every run and answers
 /// `list-clients`, `capture-pane`, `new-session`, `switch-client` and `display-message` from
-/// files beside it; `kill-session` exits 0, and a leading `-N` is skipped. A run with a leading
+/// files beside it; `kill-session` exits 0, and a leading `-N` is skipped. `list-clients -t`
+/// leaves out a client that is not on session `$0`, as after a `switch-client`, and without `-t`
+/// it names the session each client is on. A run with a leading
 /// `-S <socket>` answers as `socket.<command>` when that was set. It never starts the prompt
 /// program; a test plays that side with [`Tmux::connect`] or [`Tmux::answer`].
 pub struct Tmux {
@@ -51,7 +66,7 @@ impl Tmux {
         install_executable(&tmux.path(), &script);
 
         for (command, output) in [
-            ("list-clients", "1 $0 /dev/pts/9\n"),
+            ("list-clients", "1 1 9 $0 /dev/pts/9\n"),
             ("capture-pane", "$ claude\nasks to run\n\n"),
             ("new-session", "$1\n"),
             ("switch-client", ""),
@@ -86,6 +101,14 @@ impl Tmux {
             .collect()
     }
 
+    /// How many prompt sessions were made.
+    pub fn showings(&self) -> usize {
+        self.calls()
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "new-session"))
+            .count()
+    }
+
     /// Connects, as the prompt program would, to the socket the latest `new-session` run
     /// named, waiting up to [`WAIT`] seconds for it to accept connections.
     pub fn connect(&self) -> UnixStream {
@@ -112,6 +135,15 @@ impl Tmux {
     /// Plays the prompt program: connects, reads the question, replies `reply` and a
     /// newline, and returns the question's fields.
     pub fn answer(&self, reply: &str) -> Vec<String> {
+        let (mut stream, question) = self.question();
+
+        stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+
+        question
+    }
+
+    /// Connects and reads the question, and returns the stream and the question's fields.
+    pub fn question(&self) -> (UnixStream, Vec<String>) {
         let mut stream = self.connect();
         let mut len = [0; 4];
 
@@ -120,12 +152,12 @@ impl Tmux {
         let mut question = vec![0; u32::from_be_bytes(len) as usize];
 
         stream.read_exact(&mut question).unwrap();
-        stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
-
-        String::from_utf8(question)
+        let fields = String::from_utf8(question)
             .unwrap()
             .split('\0')
             .map(String::from)
-            .collect()
+            .collect();
+
+        (stream, fields)
     }
 }

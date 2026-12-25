@@ -45,6 +45,7 @@ if [[ $4 == list-sessions && -e "$3.gone" ]]; then exit 1; fi
 if [[ $4 == list-sessions && -e "$3.sessions" ]]; then exec cat "$3.sessions"; fi
 if [[ $3 == attach || $4 == attach ]]; then printf '%s\n' "${TMUX-unset}" > '@base@/attach-tmux'; exit 0; fi
 printf '%s\n' "${CLAUDE_JAIL_TMUX-unset}" >> '@base@/tmux-marker'
+if [[ $1 == list-clients ]]; then [[ -e '@base@/no-client' ]]; exit; fi
 while [[ $# -gt 0 && $1 != -s ]]; do shift; done
 slug=$2
 if [[ -e "@base@/units.$slug" ]]; then

@@ -13,5 +13,5 @@ pub use executable::{bash, install_executable};
 pub use http::{Client, Reply, connect, read_head};
 pub use served::{Log, Served, Stderr, start_listening};
 pub use tmux::Tmux;
-pub use wait::{WAIT, flock_waiter, listening, wait_until};
+pub use wait::{WAIT, listening, wait_until};
 pub use zenity::Zenity;

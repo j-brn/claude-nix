@@ -95,8 +95,10 @@ fn a_launcher_in_a_private_tmux_asks_there_and_starts_children_without_the_marke
             "list-clients",
             "-t",
             "%7",
+            "-f",
+            "#{!:#{client_control_mode}}",
             "-F",
-            "#{client_activity} #{session_id} #{client_name}",
+            "#{client_activity} #{client_created} #{client_pid} #{session_id} #{client_name}",
         ]
         .map(String::from)
         .to_vec();
@@ -141,6 +143,36 @@ fn a_launcher_in_a_private_tmux_asks_there_and_starts_children_without_the_marke
             assert!(call_log(&l.file("session-calls")).is_empty());
         }
     }
+}
+
+#[test]
+fn a_launch_nobody_is_attached_for_is_refused_without_a_dialog() {
+    let fx = Fixture::new();
+    let app = fx.repo("projects/app");
+    let mut command = fx.command(process::id(), TASK, std::slice::from_ref(&app));
+
+    command
+        .env("XDG_RUNTIME_DIR", &fx.short)
+        .env("TMUX", "/run/tmux.sock,4242,0")
+        .env("TMUX_PANE", "%7")
+        .env("CLAUDE_JAIL_TMUX", "1");
+    fs::write(fx.short.join("no-client"), "").unwrap();
+
+    let l = Launcher::run(fx, command, TASK);
+
+    assert_eq!(
+        l.task_launch(&launch(&[(&app, "brief-1.md")])),
+        (
+            1,
+            reply(&[], &[(&app, "no terminal attached")]),
+            String::new()
+        )
+    );
+    assert!(l.fx.zenity.prompts().is_empty());
+    assert_eq!(l.used(), None);
+    assert!(l.log.logged(&format!(
+        "demo denied reason=\"no terminal attached\" repos=\"{app}\""
+    )));
 }
 
 #[test]

@@ -26,7 +26,7 @@ let
       inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
       strictDeps = true;
     };
-    checkArgs.nativeCheckInputs = [ pkgs.git pkgs.libgit2 pkgs.util-linux ];
+    checkArgs.nativeCheckInputs = [ pkgs.git pkgs.libgit2 pkgs.tmux pkgs.util-linux ];
   };
 in {
   inherit workspace;

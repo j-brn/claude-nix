@@ -17,7 +17,7 @@ use ratatui_core::buffer::Buffer;
 use super::input::{Act, Input, SETTLE_MS, View};
 use super::render::paint;
 use super::tty::{raw_mode, window_size};
-use super::wire::{Question, parse, read_frame, remaining};
+use super::wire::{EXPIRED, Question, parse, read_frame, remaining};
 
 pub(super) const PROMPT_ARG: &str = "prompt";
 const TICK_MS: u16 = 200;
@@ -114,7 +114,7 @@ fn converse(
 
     loop {
         let Some(left) = remaining(deadline) else {
-            return Some("deny".to_string());
+            return Some(EXPIRED.to_string());
         };
         let now = Instant::now();
         let current = window_size(tty);
@@ -273,10 +273,10 @@ mod tests {
     fn converse_drops_enter_right_after_the_session_screen() {
         let (reply, took, out) = converse_on_a_pty(&[(1500, b"\t"), (300, b"\t"), (200, b"\r")]);
         let screen = out
-            .rfind("Session screen when the request was made")
+            .rfind("Session screen when this prompt was shown")
             .unwrap();
 
-        assert_eq!(reply.as_deref(), Some("deny"));
+        assert_eq!(reply.as_deref(), Some(EXPIRED));
         assert!(took >= Duration::from_secs(3));
         assert!(out.rfind("> Allow").unwrap() > screen);
     }

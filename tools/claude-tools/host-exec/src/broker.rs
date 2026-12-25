@@ -238,10 +238,11 @@ impl Broker {
             &text,
             &|| !gone(conn),
         ) {
-            Answer::Allowed if gone(conn) => Err(Refusal::Gone),
+            Answer::Allowed | Answer::Refused if gone(conn) => Err(Refusal::Gone),
             Answer::Allowed => Ok(()),
             Answer::Denied | Answer::Extra => Err(Refusal::Denied),
             Answer::Refused => Err(Refusal::Refused),
+            Answer::NoTerminal => Err(Refusal::NoTerminal),
         };
         let kind =
             decision.map_or_else(|refusal| refusal.describe(&self.git_root).0, |()| "allowed");

@@ -16,6 +16,7 @@ pub(crate) enum Refusal {
     Json,
     Denied,
     Refused,
+    NoTerminal,
     Gone,
     Connections,
 }
@@ -50,6 +51,7 @@ impl Refusal {
             Self::Json => ("json", "malformed request".into()),
             Self::Denied => ("denied", "denied".into()),
             Self::Refused => ("refused", "refused, another host prompt is open".into()),
+            Self::NoTerminal => ("no-terminal", "no terminal attached".into()),
             Self::Gone => ("gone", "client left during the prompt".into()),
             Self::Connections => ("connections", "too many open host-run connections".into()),
         }

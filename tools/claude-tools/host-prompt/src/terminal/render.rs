@@ -17,7 +17,7 @@ const GUTTER: &str = "| ";
 const WAIT: &str = "Wait 1 s without typing";
 const TOO_SMALL: &str = "The window is too small to answer. Enlarge it, or press Esc to deny.";
 const HEADER: &str =
-    "Session screen when the request was made. Written by the session, not by this prompt.";
+    "Session screen when this prompt was shown. Written by the session, not by this prompt.";
 const SCREEN_HINT: &str = "Up/Down and PgUp/PgDn scroll, Tab returns to the prompt, Esc denies.";
 const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 const BLUE: Style = Style::new().fg(Color::Indexed(4));

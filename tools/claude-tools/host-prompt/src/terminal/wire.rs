@@ -1,45 +1,80 @@
 //! The question and answer frames between a host helper and its prompt program.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::str;
 use std::time::{Duration, Instant};
+use std::{mem, str};
 
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const QUESTION_LIMIT: usize = 64 * 1024;
 pub(super) const CONTEXT_LIMIT: usize = 64 * 1024;
 
-pub(super) fn exchange(
-    stream: &mut UnixStream,
-    question: &[u8],
+/// The reply of a prompt program whose question ran out of time.
+pub(super) const EXPIRED: &str = "expired";
+
+pub(super) enum Heard {
+    Reply(String),
+    Nothing,
+    Closed,
+}
+
+/// The helper's end of the stream to the prompt program, with what it has read of the reply.
+pub(super) struct Exchange {
+    pub(super) stream: UnixStream,
+    line: Vec<u8>,
     limit: usize,
-    deadline: Instant,
-) -> Option<String> {
-    stream.set_write_timeout(Some(remaining(deadline)?)).ok()?;
-    stream.write_all(question).ok()?;
+}
 
-    let mut line = Vec::new();
-    let mut chunk = [0; 64];
-
-    loop {
-        stream.set_read_timeout(Some(remaining(deadline)?)).ok()?;
-
-        let n = stream.read(&mut chunk).ok()?;
-
-        if n == 0 {
-            return None;
+impl Exchange {
+    pub(super) fn new(stream: UnixStream, limit: usize) -> Self {
+        Self {
+            stream,
+            line: Vec::new(),
+            limit,
         }
+    }
 
-        line.extend_from_slice(&chunk[..n]);
+    pub(super) fn send(&mut self, question: &[u8], deadline: Instant) -> Option<()> {
+        self.stream
+            .set_write_timeout(Some(remaining(deadline)?))
+            .ok()?;
+        self.stream.write_all(question).ok()
+    }
 
-        if let Some(end) = line.iter().position(|&b| b == b'\n') {
-            line.truncate(end);
+    /// Reads until the reply is whole, the program closes its end or `until` passes. A reply that
+    /// is too long or no UTF-8 reads as an empty one.
+    pub(super) fn hear(&mut self, until: Instant) -> Heard {
+        let mut chunk = [0; 64];
 
-            return String::from_utf8(line).ok();
-        }
+        loop {
+            let Some(left) = remaining(until) else {
+                return Heard::Nothing;
+            };
 
-        if line.len() > limit {
-            return None;
+            if self.stream.set_read_timeout(Some(left)).is_err() {
+                return Heard::Closed;
+            }
+
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Heard::Closed,
+                Ok(n) => self.line.extend_from_slice(&chunk[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    continue;
+                }
+                Err(_) => return Heard::Closed,
+            }
+
+            if let Some(end) = self.line.iter().position(|&b| b == b'\n') {
+                self.line.truncate(end);
+
+                return Heard::Reply(
+                    String::from_utf8(mem::take(&mut self.line)).unwrap_or_default(),
+                );
+            }
+
+            if self.line.len() > self.limit {
+                return Heard::Reply(String::new());
+            }
         }
     }
 }

@@ -10,11 +10,11 @@ use host_service::wait;
 
 use crate::answer::Answer;
 use crate::limits::{OUTPUT_LIMIT, seconds_left};
-use crate::terminal::{Terminal, option};
+use crate::terminal::{Asked, Terminal, option};
 
 /// A yes/no or checklist question on the host, one at a time: in a tmux session of its
-/// own on the jail session's terminal when [`Prompt::with_tmux`] applies, as a zenity
-/// dialog otherwise.
+/// own on a terminal attached to the jail session when [`Prompt::with_tmux`] applies, as a
+/// zenity dialog otherwise.
 pub struct Prompt {
     zenity: PathBuf,
     timeout: u32,
@@ -38,13 +38,15 @@ impl Prompt {
     /// when one is given, that runs this executable's `prompt` subcommand (see
     /// [`prompt_subcommand`]) and to which the jail session's client is switched for the
     /// question. Takes effect only when the environment has `CLAUDE_JAIL_TMUX=1`, `TMUX`,
-    /// `TMUX_PANE` and an absolute `XDG_RUNTIME_DIR`; a question tmux cannot show still goes
-    /// to zenity. With a session slug in `CLAUDE_PROMPT_ORIGIN`, every title starts with it;
-    /// with an absolute path in `CLAUDE_PROMPT_DISPLAY` too, a question for a pane without a
-    /// client shows on the pane that file names instead: `TMUX` and `TMUX_PANE` of a pane on
-    /// another tmux server, one per line, in a private regular file of this user. Such a
-    /// question holds an exclusive flock on `<session slug>.prompt.lock` beside that file from
-    /// before it queues for the pane until its answer.
+    /// `TMUX_PANE` and an absolute `XDG_RUNTIME_DIR`. A question without a client waits for one,
+    /// and an open question closes and shows again, for the time it has left, when its client
+    /// leaves or another one attaches. A question tmux fails to show still goes to zenity. With
+    /// a session slug in `CLAUDE_PROMPT_ORIGIN`, every title starts with it; with an absolute
+    /// path in `CLAUDE_PROMPT_DISPLAY` too, a question also shows on a client of the pane that
+    /// file names: `TMUX` and `TMUX_PANE` of a pane on another tmux server, one per line, in a
+    /// private regular file of this user. From the moment such a question has no client on its
+    /// own pane, it holds an exclusive flock on `<session slug>.prompt.lock` beside that file
+    /// until its answer.
     ///
     /// [`prompt_subcommand`]: crate::prompt_subcommand
     #[must_use]
@@ -53,15 +55,14 @@ impl Prompt {
         self
     }
 
-    /// Whether a question is on screen.
+    /// Whether a question is on screen or waits to be shown.
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst)
     }
 
     /// Shows `text` with the extra zenity `options`, of which a tmux prompt uses only
-    /// `--title=` and `--extra-button=`; No is the default answer. A question that waited for
-    /// another on the same tmux pane is refused unshown when `alive` then says its requester
-    /// has left.
+    /// `--title=` and `--extra-button=`; No is the default answer. A question in tmux is
+    /// refused once `alive` says that its requester has left.
     pub fn ask(&self, options: &[&str], text: &str, alive: &dyn Fn() -> bool) -> Answer {
         // One question per prompt, so a flood of requests cannot stack up in the pane's queue.
         if self.open.swap(true, Ordering::SeqCst) {
@@ -72,7 +73,17 @@ impl Prompt {
         let titled = self.titled(options);
         let options: Vec<&str> = titled.iter().map(String::as_str).collect();
         let shown = self.terminal.as_ref().and_then(|terminal| {
-            terminal.show(self.timeout, "ask", &options, text, &[], deadline, alive)
+            terminal.show(
+                self.timeout,
+                &Asked {
+                    kind: "ask",
+                    options: &options,
+                    text,
+                    cells: &[],
+                    deadline,
+                    alive,
+                },
+            )
         });
         let answer = match shown {
             Some(Ok(reply)) => match reply.as_str() {
@@ -91,10 +102,10 @@ impl Prompt {
 
     /// Shows `text` above a checklist with the extra zenity `options` (a tmux prompt uses
     /// only `--title=`) and one checked row per `[path, new, brief]`. `Ok` holds, per row,
-    /// whether it stayed checked; `Err` is [`Answer::Denied`] or [`Answer::Refused`] and
-    /// covers every row. Paths must be distinct and free of `|` and newlines, and no cell
-    /// may begin with `-`. A checklist that waited for another question on the same tmux
-    /// pane is refused unshown when `alive` then says its requester has left.
+    /// whether it stayed checked; `Err` is [`Answer::Denied`], [`Answer::Refused`] or
+    /// [`Answer::NoTerminal`] and covers every row. Paths must be distinct and free of `|` and
+    /// newlines, and no cell may begin with `-`. A checklist in tmux is refused once `alive`
+    /// says that its requester has left.
     ///
     /// # Errors
     ///
@@ -126,9 +137,17 @@ impl Prompt {
         let titled = self.titled(options);
         let options: Vec<&str> = titled.iter().map(String::as_str).collect();
         let shown = self.terminal.as_ref().and_then(|terminal| {
-            let cells = rows.as_flattened();
-
-            terminal.show(self.timeout, "pick", &options, text, cells, deadline, alive)
+            terminal.show(
+                self.timeout,
+                &Asked {
+                    kind: "pick",
+                    options: &options,
+                    text,
+                    cells: rows.as_flattened(),
+                    deadline,
+                    alive,
+                },
+            )
         });
         let picked = match shown {
             Some(Ok(reply)) => reply

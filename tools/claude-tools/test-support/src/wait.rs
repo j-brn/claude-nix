@@ -1,6 +1,5 @@
 //! Waiting for a condition, and conditions read from `/proc`.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -37,25 +36,4 @@ pub fn listening(sock: &Path) -> bool {
         flags.is_some_and(|flags| flags & 0x10000 != 0)
             && fields.last().is_some_and(|path| Path::new(path) == sock)
     })
-}
-
-/// Whether some process blocked waiting for a flock on the file at `path` within `seconds`,
-/// as `/proc/locks` shows it.
-pub fn flock_waiter(path: &Path, seconds: u64) -> bool {
-    let inode = format!(":{}", fs::metadata(path).unwrap().ino());
-
-    wait_until(
-        || {
-            fs::read_to_string("/proc/locks")
-                .unwrap_or_default()
-                .lines()
-                .any(|line| {
-                    let fields: Vec<&str> = line.split_whitespace().collect();
-
-                    fields.get(1..3) == Some(&["->", "FLOCK"][..])
-                        && fields.get(6).is_some_and(|device| device.ends_with(&inode))
-                })
-        },
-        seconds,
-    )
 }
