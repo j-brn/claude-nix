@@ -82,6 +82,8 @@ impl Launcher {
                 "mouse",
                 "on",
             ])
+            // The host shell starts here. new-session -c would expand formats in the path.
+            .current_dir(&launch.repo.path)
             .env_remove("CLAUDE_JAIL_TMUX")
             .stdin(Stdio::null())
             .status();

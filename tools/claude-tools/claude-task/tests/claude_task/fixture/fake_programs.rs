@@ -17,17 +17,19 @@ fi
 log=tmux-calls
 if [[ $1 == set-option ]]; then log=strip-calls
 elif [[ $1 == list-panes || $3 == list-clients ]]; then log=view-calls
-elif [[ $3 == has-session || $3 == capture-pane ]]; then log=session-calls; fi
+elif [[ $3 == has-session || $3 == capture-pane || $7 == *@claude-pane* ]]; then log=session-calls; fi
 printf '%s\0' "$@" >> "@base@/$log"
 printf '\n' >> "@base@/$log"
 if [[ $4 == @task ]]; then touch '@base@/task-set'; fi
 if [[ $log == strip-calls ]]; then exit 0; fi
 if [[ $1 == -S && -e "@base@/fail.$3" ]]; then exit 1; fi
+# Claude's pane in a session has the session's name as its id.
+if [[ $7 == *@claude-pane* ]]; then s=${6#=}; echo "%${s%:}"; exit 0; fi
 # A child's pane shows the file `screen.<session>`; a paste turns `pasted.<session>` into it.
-if [[ $3 == capture-pane ]]; then s=${6#=}; cat "@base@/screen.${s%:}" 2> /dev/null; exit 0; fi
-if [[ $3 == display-message ]]; then s=${6#=}; [[ -e "@base@/copy-mode.${s%:}" ]] && echo 1 || echo 0; exit 0; fi
+if [[ $3 == capture-pane ]]; then cat "@base@/screen.${6#%}" 2> /dev/null; exit 0; fi
+if [[ $3 == display-message ]]; then [[ -e "@base@/copy-mode.${6#%}" ]] && echo 1 || echo 0; exit 0; fi
 if [[ $3 == paste-buffer ]]; then
-  s=${9#=}; s=${s%:}
+  s=${9#%}
   [[ ! -e "@base@/pasted.$s" ]] || mv "@base@/pasted.$s" "@base@/screen.$s"
   exit 0
 fi
@@ -48,6 +50,7 @@ printf '%s\n' "${CLAUDE_JAIL_TMUX-unset}" >> '@base@/tmux-marker'
 if [[ $1 == list-clients ]]; then [[ -e '@base@/no-client' ]]; exit; fi
 while [[ $# -gt 0 && $1 != -s ]]; do shift; done
 slug=$2
+pwd > "@base@/cwd.$slug"
 if [[ -e "@base@/units.$slug" ]]; then
   if [[ -s '@base@/units' ]]; then printf '\n' >> '@base@/units'; fi
   printf '%s\n' "$(< "@base@/units.$slug")" >> '@base@/units'

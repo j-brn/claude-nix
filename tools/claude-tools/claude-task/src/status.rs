@@ -25,7 +25,7 @@ impl Launcher {
                 let running = self.running(&session);
                 let prompt = self.prompting(&session);
                 let screen = (running && !prompt)
-                    .then(|| self.capture(&session))
+                    .then(|| self.capture(&self.claude_pane(&session)?))
                     .flatten();
                 let changed = self.screen_changed(&session, screen.as_deref());
                 let (packages, age) =
@@ -74,9 +74,23 @@ impl Launcher {
             .is_some()
     }
 
+    /// The id of the pane Claude runs in, or of the active one in a session that does not name it.
+    pub(crate) fn claude_pane(&self, session: &str) -> Option<String> {
+        self.task_tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &format!("={session}:"),
+            "#{?@claude-pane,#{@claude-pane},#{pane_id}}",
+        ])
+        .map(|pane| pane.trim().to_owned())
+        // tmux succeeds without the session too, and an empty target would be any pane.
+        .filter(|pane| !pane.is_empty())
+    }
+
     // The screen never leaves the launcher: the clock only hashes it and a nudge only matches it.
-    pub(crate) fn capture(&self, session: &str) -> Option<String> {
-        self.task_tmux(&["capture-pane", "-p", "-t", &format!("={session}:")])
+    pub(crate) fn capture(&self, pane: &str) -> Option<String> {
+        self.task_tmux(&["capture-pane", "-p", "-t", pane])
             // A capture cut at the cap could end in a part of a line that reads as a whole one.
             .filter(|screen| screen.len() < MAX_TMUX_OUTPUT)
     }

@@ -45,13 +45,13 @@ impl Launcher {
     }
 
     fn try_nudge(&self, session: &str) -> Result<(), &'static str> {
-        let before = self.idle_screen(session)?;
+        let (pane, before) = self.idle_screen(session)?;
 
-        self.paste_nudge(session, &before)
+        self.paste_nudge(session, &pane, &before)
     }
 
-    /// The screen of a child that may be nudged, or the first check that failed.
-    fn idle_screen(&self, session: &str) -> Result<String, &'static str> {
+    /// Claude's pane and the screen of a child that may be nudged, or the first check that failed.
+    fn idle_screen(&self, session: &str) -> Result<(String, String), &'static str> {
         if !self.sessions().iter().any(|known| known == session) {
             return Err("not a session of this task");
         }
@@ -85,21 +85,17 @@ impl Launcher {
             return Err("stop requested");
         }
 
+        let pane = self.claude_pane(session).ok_or("not running")?;
+
         // The copy-mode key table is unbound, so Enter would be dropped there.
         if self
-            .task_tmux(&[
-                "display-message",
-                "-p",
-                "-t",
-                &format!("={session}:"),
-                "#{pane_in_mode}",
-            ])
+            .task_tmux(&["display-message", "-p", "-t", &pane, "#{pane_in_mode}"])
             .is_none_or(|mode| mode.trim() != "0")
         {
             return Err("pane in copy mode");
         }
 
-        let before = self.capture(session);
+        let before = self.capture(&pane);
         let still = self
             .screen_changed(session, before.as_deref())
             .is_some_and(|changed| changed.elapsed() >= DIALOG_AFTER);
@@ -116,12 +112,10 @@ impl Launcher {
             return Err("nudged recently");
         }
 
-        Ok(before)
+        Ok((pane, before))
     }
 
-    fn paste_nudge(&self, session: &str, before: &str) -> Result<(), &'static str> {
-        let target = format!("={session}:");
-
+    fn paste_nudge(&self, session: &str, pane: &str, before: &str) -> Result<(), &'static str> {
         if self
             .task_tmux(&["set-buffer", "-b", NUDGE_BUFFER, NUDGE])
             .is_none()
@@ -135,15 +129,7 @@ impl Launcher {
             .insert(session.into(), Instant::now());
 
         if self
-            .task_tmux(&[
-                "paste-buffer",
-                "-p",
-                "-d",
-                "-b",
-                NUDGE_BUFFER,
-                "-t",
-                &target,
-            ])
+            .task_tmux(&["paste-buffer", "-p", "-d", "-b", NUDGE_BUFFER, "-t", pane])
             .is_none()
         {
             let _ = self.task_tmux(&["delete-buffer", "-b", NUDGE_BUFFER]);
@@ -155,7 +141,7 @@ impl Launcher {
         // The application needs a render cycle before the pasted text shows.
         loop {
             let landed = self
-                .capture(session)
+                .capture(pane)
                 .is_some_and(|after| nudge_landed(before, &after));
 
             // A capture can outlast the window, and a late match gets no Enter.
@@ -168,7 +154,7 @@ impl Launcher {
             thread::sleep(NUDGE_POLL);
         }
 
-        self.task_tmux(&["send-keys", "-t", &target, "Enter"])
+        self.task_tmux(&["send-keys", "-t", pane, "Enter"])
             .map(drop)
             .ok_or("no idle prompt")
     }

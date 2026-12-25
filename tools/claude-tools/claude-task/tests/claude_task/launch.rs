@@ -89,6 +89,10 @@ fn valid_launch_starts_two_children() {
         l.tmux_calls(),
         [new_session(&run, "app"), new_session(&run, "lib_rs")]
     );
+    assert_eq!(
+        ["cwd.app", "cwd.lib_rs"].map(|name| fs::read_to_string(l.file(name)).unwrap()),
+        [&app, &lib].map(|repo| format!("{repo}\n"))
+    );
     assert_eq!(mode(&run), 0o700);
     assert_eq!(mode(run.join("app.json")), 0o600);
 

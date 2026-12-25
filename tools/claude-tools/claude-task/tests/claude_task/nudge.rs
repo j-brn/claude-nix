@@ -1,13 +1,14 @@
 use std::fs::{DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 use std::{fs, thread};
 
 use serde_json::json;
-use test_support::{WAIT, wait_until};
+use test_support::{WAIT, bash, install_executable, wait_until};
 
-use crate::fixture::{Launcher, TASK, call_log, hold_prompt, reply};
+use crate::fixture::{Fixture, Launcher, TASK, call_log, hold_prompt, reply, text};
 
 const IDLE: &str = "Done.\n╭──────────────╮\n│ >            │\n╰──────────────╯\n";
 
@@ -75,7 +76,7 @@ fn mode_check(session: &str) -> Vec<String> {
         "display-message",
         "-p",
         "-t",
-        &format!("={session}:"),
+        &format!("%{session}"),
         "#{pane_in_mode}",
     ]
     .map(String::from)
@@ -200,8 +201,8 @@ fn a_nudge_needs_a_working_package_old_files_no_open_decision_and_no_stop() {
 
     fs::remove_file(l.file("copy-mode.app")).unwrap();
     fs::write(l.file("fail.display-message"), "").unwrap();
-    assert_eq!(l.nudge("app"), nudge_refused("app", "pane in copy mode"));
-    assert_eq!(l.task_calls(0), [mode_check("app"), mode_check("app")]);
+    assert_eq!(l.nudge("app"), nudge_refused("app", "not running"));
+    assert_eq!(l.task_calls(0), [mode_check("app")]);
 }
 
 #[test]
@@ -220,7 +221,7 @@ fn a_nudge_while_the_screen_changed_recently_pastes_nothing() {
 
 /// The tmux calls of one nudge of `session`, with Enter only for a paste that showed.
 fn delivered(session: &str, enter: bool) -> Vec<Vec<String>> {
-    let target = format!("={session}:");
+    let target = format!("%{session}");
     let mut expected = vec![
         mode_check(session),
         ["set-buffer", "-b", "claude-nudge", "continue"]
@@ -343,4 +344,112 @@ fn a_still_child_at_its_prompt_is_nudged_once_and_only_when_the_text_landed() {
         "{TASK} refused session=\"lib_rs\" reason=\"no idle prompt\""
     )));
     assert!(l.log.lines().iter().all(|line| !line.contains("continue")));
+}
+
+/// A real tmux server that ends with the test.
+struct Server(PathBuf);
+
+impl Server {
+    fn tmux(&self, args: &[&str]) {
+        let output = Command::new("tmux")
+            .args(["-f", "/dev/null", "-S"])
+            .arg(&self.0)
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .arg("-S")
+            .arg(&self.0)
+            .arg("kill-server")
+            .output();
+    }
+}
+
+#[test]
+fn a_nudge_reaches_claude_while_the_pane_beside_it_is_active() {
+    let fx = Fixture::new();
+    let run = fx.run.join(TASK);
+
+    install_executable(
+        &fx.base.join("tmux"),
+        &format!("#!{}\nexec tmux \"$@\"\n", bash().display()),
+    );
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&run)
+        .unwrap();
+
+    let server = Server(run.join("tmux.sock"));
+    let l = Launcher::serve(fx, &["projects/app", "projects/lib.rs"]);
+    let bash = bash().display().to_string();
+    let typed = |name: &str| l.file(&format!("typed.{name}"));
+    // The terminal echoes a paste behind the marker, as Claude's input box shows it.
+    let prompt = |name: &str| format!("printf '> '; exec cat >'{}'", typed(name).display());
+
+    for session in ["app", "lib_rs"] {
+        l.stall(session);
+        server.tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            session,
+            "--",
+            &bash,
+            "-c",
+            &prompt(session),
+        ]);
+    }
+
+    // The other session is one from before the pane was marked.
+    server.tmux(&[
+        "set-option",
+        "-F",
+        "-t",
+        "=app:",
+        "@claude-pane",
+        "#{pane_id}",
+    ]);
+    server.tmux(&[
+        "split-window",
+        "-t",
+        "=app:",
+        "--",
+        &bash,
+        "-c",
+        &prompt("shell"),
+    ]);
+
+    for name in ["app", "lib_rs", "shell"] {
+        assert!(wait_until(|| typed(name).exists(), WAIT), "{name}");
+    }
+
+    for session in ["app", "lib_rs"] {
+        assert_eq!(
+            l.nudge(session),
+            nudge_refused(session, "screen changed recently")
+        );
+    }
+    thread::sleep(Duration::from_secs(21));
+
+    for session in ["app", "lib_rs"] {
+        assert_eq!(l.nudge(session), nudged(session));
+        assert!(
+            wait_until(
+                || fs::read_to_string(typed(session)).unwrap() == "continue\n",
+                WAIT
+            ),
+            "{session}"
+        );
+    }
+
+    assert_eq!(fs::read_to_string(typed("shell")).unwrap(), "");
 }

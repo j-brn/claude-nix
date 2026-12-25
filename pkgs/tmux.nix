@@ -4,7 +4,13 @@ let
   inherit (pkgs) lib;
 
   # Without sixel the server parses less of what the jail prints.
-  jail-tmux = pkgs.tmux.override { withSixel = false; };
+  # A program's palette query is not passed on to the terminal: tmux types a late reply that arrives in
+  # parts into the active pane, which can be the host shell.
+  jail-tmux = (pkgs.tmux.override { withSixel = false; }).overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace input.c --replace-fail 'input_add_request(ictx, INPUT_REQUEST_PALETTE, idx);' ""
+    '';
+  });
 
   # A server started with -f carries on past a line it rejects; source-file exits 1 on it.
   # show-hooks lists every hook name, so the names without commands are dropped.
@@ -31,9 +37,11 @@ in {
     bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
     bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
     bind-key -T root F8 detach-client
+    bind-key -T root F9 if-shell -F "#{@claude-pane}" { if-shell -F "#{P:#{@host-shell}}" { run-shell -C "select-pane -Z -t '#{?@host-shell,#{@claude-pane},#{P:#{?@host-shell,#{pane_id},}}}'" } { run-shell -C "select-pane -t '#{@claude-pane}'" ;; split-window -l "40%" /bin/sh -c "umask 022; unset PWD TMUX TMUX_PANE CLAUDE_JAIL_TMUX CLAUDE_JAIL_ARGS CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN; exec \"\$SHELL\"" ; set-option -p @host-shell 1 ; set-option -w pane-border-status top } ;; if-shell -F "#{!=:#{window_zoomed_flag},#{e|<:#{window_width},100}}" { resize-pane -Z } }
+    bind-key -T root MouseDown1Pane if-shell -F "#{!:#{pane_input_off}}" { select-pane ; send-keys -M }
     bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
     bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
-    pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"'';
+    pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,#{?#{P:#{@host-shell}},,set-option -wu -t #{session_id}: pane-border-status ;}}}"'';
   jail-task-tmux-conf = checkedTmuxConf "claude-jail-task-tmux.conf"
     (pkgs.concatText "claude-jail-task-tmux.conf" [ ../tools/jail-tmux.conf ../tools/jail-task-tmux.conf ])
     ''
@@ -46,9 +54,11 @@ in {
       bind-key -T prefix n switch-client -n
       bind-key -T prefix p switch-client -p
       bind-key -T root F8 detach-client
+      bind-key -T root F9 if-shell -F "#{@claude-pane}" { if-shell -F "#{P:#{@host-shell}}" { run-shell -C "select-pane -Z -t '#{?@host-shell,#{@claude-pane},#{P:#{?@host-shell,#{pane_id},}}}'" } { run-shell -C "select-pane -t '#{@claude-pane}'" ;; split-window -l "40%" /bin/sh -c "umask 022; unset PWD TMUX TMUX_PANE CLAUDE_JAIL_TMUX CLAUDE_JAIL_ARGS CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN; exec \"\$SHELL\"" ; set-option -p @host-shell 1 ; set-option -w pane-border-status top } ;; if-shell -F "#{!=:#{window_zoomed_flag},#{e|<:#{window_width},100}}" { resize-pane -Z } }
+      bind-key -T root MouseDown1Pane if-shell -F "#{!:#{pane_input_off}}" { select-pane ; send-keys -M }
       bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
       bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
-      pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"'';
+      pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,#{?#{P:#{@host-shell}},,set-option -wu -t #{session_id}: pane-border-status ;}}}"'';
   # list-keys prints every table and show-hooks every global hook, so any other binding, in root
   # or elsewhere, or any other hook fails the check.
   jail-meta-tmux-conf = checkedTmuxConf "claude-jail-meta-tmux.conf" metaTmuxConf
@@ -65,9 +75,11 @@ in {
       bind-key -T meta MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -M }
       bind-key -T meta WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
       bind-key -T root F8 detach-client
+      bind-key -T root F9 if-shell -F "#{@claude-pane}" { if-shell -F "#{P:#{@host-shell}}" { run-shell -C "select-pane -Z -t '#{?@host-shell,#{@claude-pane},#{P:#{?@host-shell,#{pane_id},}}}'" } { run-shell -C "select-pane -t '#{@claude-pane}'" ;; split-window -l "40%" /bin/sh -c "umask 022; unset PWD TMUX TMUX_PANE CLAUDE_JAIL_TMUX CLAUDE_JAIL_ARGS CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN; exec \"\$SHELL\"" ; set-option -p @host-shell 1 ; set-option -w pane-border-status top } ;; if-shell -F "#{!=:#{window_zoomed_flag},#{e|<:#{window_width},100}}" { resize-pane -Z } }
+      bind-key -T root MouseDown1Pane if-shell -F "#{!:#{pane_input_off}}" { select-pane ; send-keys -M }
       bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
       bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
       client-detached[0] if-shell -F "#{==:#{L:x},}" { run-shell -C "#{S:#{?#{!=:#{session_windows},1},kill-window -t #{session_id}:1 ;,}}" ; wait-for -S claude-task-draw }
-      pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"
+      pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,#{?#{P:#{@host-shell}},,set-option -wu -t #{session_id}: pane-border-status ;}}}"
       window-resized[0] if-shell -F "#{&&:#{==:#{window_index},0},#{!=:#{@task},}}" { if-shell -F "#{!=:#{window_panes},1}" { if-shell -F "#{e|<:#{window_width},120}" { run-shell -C "#{P:#{?pane_input_off,kill-pane -t #{pane_id} ;,}}" } { run-shell -C "#{P:#{?pane_input_off,resize-pane -t #{pane_id} -x #{?#{e|>:#{window_width},200},60,30%} ;,}}" } } { if-shell -F "#{&&:#{e|>=:#{window_width},120},#{!=:#{@panel},hidden},#{!:#{pane_input_off}}}" { run-shell -C "split-window -h -d -l #{?#{e|>:#{window_width},200},60,30%} -t :0 -- '#{@claude-task}' panel --tmux '#{@tmux}' '#{@task}' ; select-pane -d -t ':0.{right-of}'" } } }'';
 }

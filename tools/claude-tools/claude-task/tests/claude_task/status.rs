@@ -139,7 +139,14 @@ fn status_lists_running_and_exited_children() {
     // Only the running child's screen is looked at, for the dialog marker.
     let queried = [
         call(&["has-session", "-t", "=app"]),
-        call(&["capture-pane", "-p", "-t", "=app:"]),
+        call(&[
+            "display-message",
+            "-p",
+            "-t",
+            "=app:",
+            "#{?@claude-pane,#{@claude-pane},#{pane_id}}",
+        ]),
+        call(&["capture-pane", "-p", "-t", "%app"]),
         call(&["has-session", "-t", "=lib_rs"]),
         call(&["has-session", "-t", "=spare"]),
     ];

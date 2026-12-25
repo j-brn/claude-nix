@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks how long the sessions of a tmux configuration live: past their last client, and exactly as long as Claude's pane.
 # F8 must detach the client from Claude's session and from a prompt, also in copy mode.
+# F9 must open one shell in the launch directory, outside of what Claude's pane prints or asks for.
 set -euo pipefail
 
 CONF=$(realpath -- "$1")
@@ -109,3 +110,154 @@ for lost in client terminal; do
   ends "Claude's exit"
   wait_for gone || fail "the server outlived Claude"
 done
+
+# The launch directory's name holds what tmux and a shell would expand.
+dir="$ROOT/a 'b\"; #{pid} #[x #(touch ran) \$(touch ran)"
+mkdir -p -- "$dir"
+mkfifo -- "$ROOT/print"
+# Claude's stand-in records its input and prints what the fifo gets.
+cat >"$ROOT/claude" <<EOF
+stty raw -echo
+exec 4<&0
+cat <&4 >>"$ROOT/claude.keys" &
+exec cat <>"$ROOT/print"
+EOF
+press() { printf '%b' "$1" >&3; }
+prints() { printf '%b' "$1" >"$ROOT/print"; }
+# Per pane: whose it is, whether it is active, whether the window is zoomed, whether it is in copy mode.
+panes() { t list-panes -t =claude:0 -F '#{?@host-shell,shell,claude} #{pane_active}#{window_zoomed_flag}#{pane_in_mode}' | paste -sd ' '; }
+has_panes() { [[ $(panes) == "$1" ]]; }
+expect() { wait_for has_panes "$1" || fail "panes after $2: $(panes), expected $1"; }
+f9() { press '\e[20~'; expect "$1" "F9 $2"; }
+size() { [[ $(t display-message -p -t =claude: '#{client_width} #{client_height}') == "$1 $2" ]]; }
+resize() {
+  stty cols "$1" rows "$2" <"$(<"$ROOT/tty")"
+  wait_for size "$1" "$2" || fail "the client is not $1 by $2"
+}
+border() { t show-options -wv -t =claude: pane-border-status; }
+marks() { grep -aoF 'host shell, not jailed' "$ROOT/client.log" | wc -l; }
+marked_since() { (($(marks) > $1)); }
+got() { [[ $(cat -v -- "$ROOT/$1.keys") == "$2" ]]; }
+buffer() { [[ $(t show-buffer 2>/dev/null) == "$1"* ]]; }
+# The mouse at a column of a pane's first row: button and M for a press or drag, m for a release.
+mouse() { press "\e[<$2;$3;$(($(t list-panes -t =claude:0 -F "#{?@host-shell,shell,claude} #{pane_top}" | sed -n "s/^$1 //p") + 1))$4"; }
+click() { mouse "$1" 0 3 M; mouse "$1" 0 3 m; }
+drag() { mouse "$1" 0 1 M; mouse "$1" 32 3 M; mouse "$1" 32 6 M; mouse "$1" 0 6 m; }
+
+(
+  cd -- "$dir"
+  SHELL=$BASH TERM=xterm-256color exec script -qfec "tty >$ROOT/tty; stty cols 120 rows 40; umask 077; HOME=$ROOT exec tmux -u -S $SOCK -f $CONF \
+    new-session -s claude -e CLAUDE_JAIL_TMUX=1 -e CLAUDE_JAIL_ARGS=x -e CLAUDE_PROMPT_DISPLAY=x -e CLAUDE_PROMPT_ORIGIN=x -- \
+    $BASH $ROOT/claude ';' set-option -F @claude-pane '#{pane_id}' ';' set-option mouse on" /dev/null \
+    <"$ROOT/in" >"$ROOT/client.log" 2>&1
+) &
+launched=$!
+wait_for on claude || fail "no client attached: $(cat -- "$ROOT/client.log")"
+expect 'claude 100' 'the start'
+[[ -z $(border) && $(marks) == 0 ]] || fail "a line above Claude without a shell"
+
+# Too small to split: Claude's pane must not be marked as the shell.
+resize 120 2
+press '\e[20~'
+sleep 1
+expect 'claude 100' 'F9 without room'
+[[ -z $(border) ]] || fail "a line above Claude after F9 without room"
+resize 120 40
+
+# The second press comes before the shell runs and goes back to Claude.
+press '\e[20~\e[20~'
+expect 'claude 100 shell 000' 'two presses of F9'
+f9 'claude 000 shell 100' 'in Claude'
+[[ $(border) == top ]] || fail "no line above the shell"
+wait_for marked_since 0 || fail "the shell is not marked"
+press "{ pwd; umask; echo \$-; env; } >$ROOT/env; touch $ROOT/ready\r"
+wait_for test -e "$ROOT/ready" || fail "the shell runs no command"
+{ read -r pwd; read -r mask; read -r flags; } <"$ROOT/env"
+[[ $pwd == "$dir" ]] || fail "the shell started in $pwd"
+[[ $mask == 0022 && $flags == *i* ]] || fail "umask $mask and flags $flags in the shell"
+! grep -E '^(TMUX|TMUX_PANE|CLAUDE_JAIL_TMUX|CLAUDE_JAIL_ARGS|CLAUDE_PROMPT_DISPLAY|CLAUDE_PROMPT_ORIGIN)=' "$ROOT/env" || fail "the session's variables are in the shell"
+[[ -z $(find "$ROOT" -name ran) ]] || fail "the directory's name ran as a command"
+
+# What Claude's pane asks for is answered there or not at all, and nothing is asked of the terminal, whose late
+# answer would be typed into the active pane.
+press "printf '\\\\033[H\\\\033[2Jshell text\\\\n'; stty raw -echo; exec cat >$ROOT/shell.keys\r"
+wait_for test -e "$ROOT/shell.keys" || fail "the shell runs no program"
+: >"$ROOT/client.log"
+prints '\e[H\e[2Jclaude text\r\n\e[?1004h\e]4;1;?\e\\\e]52;c;?\e\\\e]10;?\e\\\e]11;?\e\\\e[>c\e[c'
+wait_for grep -qF $'\e[?1;2c' "$ROOT/claude.keys" || fail "no answer to a query: $(cat -v -- "$ROOT/claude.keys")"
+f9 'claude 100 shell 000' 'in the shell'
+f9 'claude 000 shell 100' 'in Claude'
+press x
+wait_for got shell x || fail "the shell got $(cat -v -- "$ROOT/shell.keys"), expected x"
+! grep -aqE $'\e\\](4;|1[01];|52;)' "$ROOT/client.log" || fail "a query went on to the terminal"
+
+# A click selects the pane and reaches a program that wants the mouse; wheel and drag work in both panes.
+prints '\e[?1000h\e[?1006h'
+wait_for eval '[[ $(t display-message -p -t =claude:0.0 "#{mouse_any_flag}") == 1 ]]' || fail "Claude's pane takes no mouse"
+: >"$ROOT/claude.keys"
+click claude
+expect 'claude 100 shell 000' 'a click on Claude'
+wait_for got claude '^[[<0;3;1M^[[<0;3;1m' || fail "a click reached Claude as $(cat -v -- "$ROOT/claude.keys")"
+prints '\e[?1000l'
+wait_for eval '[[ $(t display-message -p -t =claude:0.0 "#{mouse_any_flag}") == 0 ]]' || fail "Claude's pane still takes the mouse"
+mouse shell 64 3 M
+expect 'claude 100 shell 001' 'the wheel over the shell'
+mouse shell 65 3 M
+expect 'claude 100 shell 000' 'the wheel back over the shell'
+drag shell
+wait_for buffer shell || fail "a drag in the shell copied: $(t show-buffer)"
+expect 'claude 000 shell 100' 'a drag in the shell'
+mouse claude 64 3 M
+expect 'claude 001 shell 100' 'the wheel over Claude'
+mouse claude 65 3 M
+expect 'claude 000 shell 100' 'the wheel back over Claude'
+drag claude
+wait_for buffer claud || fail "a drag in Claude copied: $(t show-buffer)"
+expect 'claude 100 shell 000' 'a drag in Claude'
+
+t copy-mode -t =claude:0.0
+f9 'claude 001 shell 100' 'in copy mode'
+f9 'claude 101 shell 000' 'back to copy mode'
+t send-keys -X -t =claude:0.0 cancel
+click shell
+expect 'claude 000 shell 100' 'a click on the shell'
+t select-pane -d -t =claude:0.0
+click claude
+sleep 1
+expect 'claude 000 shell 100' 'a click on a pane with input off'
+f9 'claude 100 shell 000' 'to a pane with input off'
+t select-pane -e -t =claude:0.0
+f9 'claude 000 shell 100' 'from a pane with input off'
+
+# A prompt has no shell and gives the same pane back.
+t new-session -d -s prompt -- sleep 1000
+t switch-client -c "$(t list-clients -F '#{client_name}')" -t =prompt:
+wait_for on prompt || fail "the client did not move to the prompt"
+press '\e[20~'
+sleep 1
+[[ $(t list-panes -s -t =prompt: | wc -l) == 1 && $(panes) == 'claude 000 shell 100' ]] || fail "F9 acted in a prompt"
+t switch-client -c "$(t list-clients -F '#{client_name}')" -t =claude:
+t kill-session -t =prompt
+press y
+wait_for got shell xy || fail "after the prompt the shell got $(cat -v -- "$ROOT/shell.keys"), expected xy"
+
+# A window under 100 columns shows one pane at a time, also one that was resized.
+resize 80 40
+f9 'claude 110 shell 010' 'in a window that shrank'
+seen=$(marks)
+f9 'claude 010 shell 110' 'in a narrow window'
+wait_for marked_since "$seen" || fail "the shell is not marked in a narrow window"
+resize 120 40
+f9 'claude 100 shell 000' 'in a window that grew'
+
+kill -- "$(t display-message -p -t =claude:0.1 '#{pane_pid}')"
+expect 'claude 100' "the shell's exit"
+wait_for eval '[[ -z $(border) ]]' || fail "the line stayed after the shell's exit"
+resize 80 40
+f9 'claude 010 shell 110' 'that opens a shell in a narrow window'
+press 'exit\r'
+expect 'claude 100' "the shell's exit in a narrow window"
+f9 'claude 010 shell 110' 'after an exit'
+exits claude
+ends "Claude's exit with a shell open"
+wait_for gone || fail "the shell kept the session after Claude's exit"
