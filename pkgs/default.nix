@@ -124,7 +124,7 @@ let
 
   configInstall = pkgs.writeShellApplication {
     name = "claude-config-install";
-    runtimeInputs = [ pkgs.coreutils pkgs.jq ];
+    runtimeInputs = [ pkgs.coreutils pkgs.diffutils pkgs.jq ];
     text = builtins.readFile ../tools/config-install.sh;
   };
 
@@ -275,7 +275,9 @@ in {
     touch -- "$out"
   '';
 
-  claude-config-install = pkgs.runCommand "claude-config-install-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
+  claude-config-install = pkgs.runCommand "claude-config-install-checked" {
+    nativeBuildInputs = [ pkgs.jq pkgs.util-linux ];
+  } ''
     ${pkgs.bash}/bin/bash ${../tools/config-install.test.sh} ${lib.getExe configInstall}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe configInstall} "$out/bin/"
