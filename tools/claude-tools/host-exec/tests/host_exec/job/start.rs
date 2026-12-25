@@ -139,10 +139,13 @@ fn no_library_of_the_jail_is_loaded_into_what_the_broker_runs_for_a_job() {
     // The last one could be a path that only the jail of another repository can write to.
     for dirs in ["@base@/extra/lib:/none", "/none:", "/none"] {
         let b = Broker::spawn(&bash(), |base, command| {
-            command.current_dir(base.join("root")).env(
-                "LD_LIBRARY_PATH",
-                dirs.replace("@base@", base.to_str().unwrap()),
-            );
+            command
+                .current_dir(base.join("root"))
+                .env(
+                    "LD_LIBRARY_PATH",
+                    dirs.replace("@base@", base.to_str().unwrap()),
+                )
+                .env("CLAUDE_JAIL_PASS_LD_LIBRARY_PATH", "/none");
         });
 
         assert_eq!(b.start_job("train"), run(0, "started train\n", ""));
@@ -155,7 +158,8 @@ fn no_library_of_the_jail_is_loaded_into_what_the_broker_runs_for_a_job() {
 
             assert!(env.contains(&"PWD=/"), "{file}: {env:?}");
             assert!(
-                !env.iter().any(|var| var.starts_with("LD_")),
+                !env.iter()
+                    .any(|var| var.starts_with("LD_") || var.starts_with("CLAUDE_JAIL_PASS_")),
                 "{file}: {env:?}"
             );
         }

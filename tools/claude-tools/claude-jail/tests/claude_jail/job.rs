@@ -487,7 +487,7 @@ fn a_job_that_ends_early_or_gets_no_network_is_stopped_and_reported() {
     ] {
         assert!(calls.lines().any(|line| line.starts_with(call)), "{calls}");
     }
-    assert_eq!(f.launch.read("systemctl-ld.log"), "");
+    assert_eq!(f.launch.read("ld.log"), "");
 
     let f = Fixture::new();
 

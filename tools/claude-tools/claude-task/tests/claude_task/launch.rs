@@ -48,6 +48,26 @@ fn a_child_fetches_in_the_mode_its_launcher_inherited() {
     );
 }
 
+#[test]
+fn no_library_path_reaches_what_the_launcher_starts() {
+    let fx = Fixture::new();
+    let mut command = fx.command(process::id(), TASK, &[fx.repo("projects/app")]);
+
+    command.env("LD_LIBRARY_PATH", "/none");
+
+    let l = Launcher::run(fx, command, TASK);
+    let app = l.repo("app");
+
+    l.jail_appears(&app, "app");
+
+    let (code, _, stderr) = l.task_launch(&launch(&[(&app, "brief-1.md")]));
+
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!l.tmux_calls().is_empty());
+    assert!(l.file("systemctl-argv").exists());
+    assert!(!l.file("ld.log").exists());
+}
+
 /// The checklist and the confirmation that ask to start `app` and `lib`.
 fn two_child_prompts(l: &Launcher, app: &str, lib: &str, brief: &str) -> [String; 2] {
     [

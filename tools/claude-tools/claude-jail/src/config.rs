@@ -9,7 +9,7 @@ use std::process::Command;
 use std::{env, fs};
 
 use anyhow::Context;
-use host_service::{task, without_ld};
+use host_service::{LD_COPY_PREFIX, task, without_ld};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -92,7 +92,15 @@ impl Config {
     pub(crate) fn passed_env(&self) -> Vec<(String, OsString)> {
         self.pass_env
             .iter()
-            .map(|name| (name.clone(), env::var_os(name).unwrap_or_default()))
+            .map(|name| {
+                let value = if name.starts_with("LD_") {
+                    env::var_os(format!("{LD_COPY_PREFIX}{name}"))
+                } else {
+                    env::var_os(name)
+                };
+
+                (name.clone(), value.unwrap_or_default())
+            })
             .collect()
     }
 }

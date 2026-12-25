@@ -93,6 +93,48 @@ pub fn without_ld(command: &mut Command) -> &mut Command {
     command
 }
 
+/// The prefix under which [`set_aside_ld`] keeps an `LD_*` variable, which the dynamic linker ignores.
+pub const LD_COPY_PREFIX: &str = "CLAUDE_JAIL_PASS_";
+
+/// Removes every `LD_*` variable and every copy of one from the process's own environment, so that
+/// no program it starts inherits them.
+///
+/// # Safety
+///
+/// The process has no other thread, which could use the environment at the same time.
+pub unsafe fn drop_ld() {
+    let copy = format!("{LD_COPY_PREFIX}LD_");
+
+    for (name, _) in env::vars_os() {
+        if name.as_bytes().starts_with(b"LD_") || name.as_bytes().starts_with(copy.as_bytes()) {
+            // SAFETY: the caller promises that there is no other thread.
+            unsafe { env::remove_var(name) };
+        }
+    }
+}
+
+/// Renames every `LD_*` variable of the process's own environment to its name after
+/// [`LD_COPY_PREFIX`], so that no program it starts loads code from what one names and the jail
+/// launcher can still pass the value into the jail. A copy without its variable stays.
+///
+/// # Safety
+///
+/// The process has no other thread, which could use the environment at the same time.
+pub unsafe fn set_aside_ld() {
+    for (name, value) in env::vars_os() {
+        if name.as_bytes().starts_with(b"LD_") {
+            let mut copy = OsString::from(LD_COPY_PREFIX);
+
+            copy.push(&name);
+            // SAFETY: the caller promises that there is no other thread.
+            unsafe {
+                env::set_var(copy, value);
+                env::remove_var(name);
+            }
+        }
+    }
+}
+
 /// Marks every descriptor from 3 up close-on-exec; async-signal-safe, for `pre_exec` hooks.
 /// On a kernel without `close_range` it does nothing and the descriptors stay inherited.
 pub fn close_inherited() {
@@ -108,7 +150,56 @@ pub fn close_inherited() {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use super::*;
+
+    #[test]
+    fn every_binary_that_starts_host_programs_clears_ld_variables() {
+        let keeps = [
+            (
+                "agent-sweep-worker/src/bin/agent-sweep-jobs.rs",
+                "starts no program",
+            ),
+            ("agent-sweep-worker/src/main.rs", "runs for no session"),
+            ("claude-task/src/bin/task-launch.rs", "runs in the jail"),
+            ("claude-task/src/bin/task-status.rs", "runs in the jail"),
+            ("design-review-server/src/main.rs", "runs in a container"),
+            ("host-exec/src/bin/host-run.rs", "runs in the jail"),
+            ("host-exec/src/bin/jail-job.rs", "runs in the jail"),
+            ("human-review-proxy/src/main.rs", "runs in a container"),
+            ("mcp-filter/src/main.rs", "starts no program"),
+            ("ssh-filter/src/bin/claude-git-ssh.rs", "runs in the jail"),
+        ];
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut found = Vec::new();
+
+        for tool in fs::read_dir(tools).unwrap() {
+            let src = tool.unwrap().path().join("src");
+            let bins = fs::read_dir(src.join("bin")).into_iter().flatten();
+
+            for path in bins
+                .map(|bin| bin.unwrap().path())
+                .chain([src.join("main.rs")])
+            {
+                let Ok(code) = fs::read_to_string(&path) else {
+                    continue;
+                };
+
+                if !code.contains("host_service::drop_ld()")
+                    && !code.contains("host_service::set_aside_ld()")
+                {
+                    let name = path.strip_prefix(tools).unwrap();
+
+                    found.push(name.to_str().unwrap().to_owned());
+                }
+            }
+        }
+
+        found.sort();
+        assert_eq!(found, keeps.map(|(binary, _)| binary));
+    }
 
     #[test]
     fn wait_keeps_the_output_whole_up_to_its_limit() {

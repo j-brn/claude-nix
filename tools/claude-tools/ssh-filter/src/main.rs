@@ -93,6 +93,9 @@ struct Cli {
 }
 
 fn main() {
+    // SAFETY: no thread was started yet.
+    unsafe { host_service::drop_ld() };
+
     host_prompt::prompt_subcommand();
 
     let args = <Cli as clap::Parser>::parse();

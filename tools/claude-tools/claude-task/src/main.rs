@@ -66,6 +66,9 @@ enum Action {
 }
 
 fn main() {
+    // SAFETY: no thread was started yet.
+    unsafe { host_service::set_aside_ld() };
+
     host_prompt::prompt_subcommand();
 
     let result = match Cli::parse().command {

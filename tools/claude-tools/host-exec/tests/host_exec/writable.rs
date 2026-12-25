@@ -62,6 +62,19 @@ fn env_drops_jail_writable_values() {
 }
 
 #[test]
+fn env_drops_ld_variables_that_name_no_writable_path() {
+    let b = Broker::spawn(&bash(), |_, command| {
+        command
+            .env("LD_PRELOAD", "/none")
+            .env("LD_LIBRARY_PATH", "/none")
+            .env("CLAUDE_JAIL_PASS_LD_PRELOAD", "/none");
+    });
+    let cmd = r#"echo "${LD_PRELOAD-unset} ${LD_LIBRARY_PATH-unset} ${CLAUDE_JAIL_PASS_LD_PRELOAD-unset}""#;
+
+    assert_eq!(b.host_run(cmd), run(0, "unset unset unset\n", ""));
+}
+
+#[test]
 fn env_drops_task_variables() {
     let b = Broker::spawn(&bash(), |_, command| {
         command

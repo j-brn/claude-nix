@@ -152,7 +152,7 @@ drag() { mouse "$1" 0 1 M; mouse "$1" 32 3 M; mouse "$1" 32 6 M; mouse "$1" 0 6 
   launch_dir="CLAUDE_JAIL_DIR=${dir%;}\;"
   cd -- "$ROOT/link"
   SHELL=$BASH TERM=xterm-256color exec script -qfec "tty >$ROOT/tty; stty cols 120 rows 40; umask 077; HOME=$ROOT exec tmux -u -S $SOCK -f $CONF \
-    new-session -s claude -e ${launch_dir@Q} -e CLAUDE_JAIL_TMUX=1 -e CLAUDE_JAIL_ARGS=x -e CLAUDE_PROMPT_DISPLAY=x -e CLAUDE_PROMPT_ORIGIN=x -- \
+    new-session -s claude -e ${launch_dir@Q} -e CLAUDE_JAIL_TMUX=1 -e CLAUDE_JAIL_ARGS=x -e CLAUDE_PROMPT_DISPLAY=x -e CLAUDE_PROMPT_ORIGIN=x -e CLAUDE_JAIL_PASS_LD_LIBRARY_PATH=/none -- \
     $BASH $ROOT/claude ';' set-option -F @claude-pane '#{pane_id}' ';' set-option mouse on" /dev/null \
     <"$ROOT/in" >"$ROOT/client.log" 2>&1
 ) &
@@ -183,7 +183,7 @@ wait_for test -e "$ROOT/ready" || fail "the shell runs no command"
 [[ $(<"$ROOT/pwd") == "$dir" ]] || fail "the shell started in $(<"$ROOT/pwd")"
 [[ $(t capture-pane -p -t =claude:0.1) != *'launch directory'* ]] || fail "the launch directory counts as replaced"
 [[ $mask == 0022 && $flags == *i* ]] || fail "umask $mask and flags $flags in the shell"
-! grep -E '^(OLDPWD|TMUX|TMUX_PANE|CLAUDE_JAIL_DIR|CLAUDE_JAIL_TMUX|CLAUDE_JAIL_ARGS|CLAUDE_PROMPT_DISPLAY|CLAUDE_PROMPT_ORIGIN)=' "$ROOT/env" || fail "the session's variables are in the shell"
+! grep -E '^(OLDPWD|TMUX|TMUX_PANE|CLAUDE_JAIL_DIR|CLAUDE_JAIL_TMUX|CLAUDE_JAIL_ARGS|CLAUDE_PROMPT_DISPLAY|CLAUDE_PROMPT_ORIGIN|CLAUDE_JAIL_PASS_LD_LIBRARY_PATH)=' "$ROOT/env" || fail "the session's variables are in the shell"
 [[ -z $(find "$ROOT" -name ran) ]] || fail "the directory's name ran as a command"
 
 # What Claude's pane asks for is answered there or not at all, and nothing is asked of the terminal, whose late

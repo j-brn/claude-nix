@@ -75,6 +75,9 @@ enum Action {
 }
 
 fn main() {
+    // SAFETY: no thread was started yet.
+    unsafe { host_service::drop_ld() };
+
     host_prompt::prompt_subcommand();
 
     match Cli::parse().command {

@@ -30,6 +30,7 @@ fi
 "#;
 
 const FAKE_SYSTEMD_CAT: &str = r#"#!@bash@
+[[ -z ${LD_LIBRARY_PATH+set} ]] || printf '%s\n' "$0 $*" >> '@base@/ld.log'
 printf '%s\0' "$@" > '@base@/cat-argv'
 if [[ -e '@base@/task-set' ]]; then echo yes; else echo no; fi > '@base@/cat-task-set'
 if [[ -e '@base@/cat-fail' ]]; then exit 1; fi

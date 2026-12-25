@@ -2,7 +2,17 @@ use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::process;
 
-use crate::fixture::{CLAUDE_JAIL, Launch, NOT_A_REPOSITORY, UNSET_ENV};
+use crate::fixture::{CLAUDE_JAIL, Launch, NOT_A_REPOSITORY, UNSET_ENV, fake, property};
+
+/// Runs the pane's command itself, with the variables tmux would give it.
+const RUNNING_TMUX: &str = r#"#!/bin/sh
+env > '@base@/tmux.env'
+while [ "$1" != -- ]; do
+  [ "$1" != -e ] || export "$2"
+  shift
+done
+exec "$2" "$3"
+"#;
 
 #[test]
 fn inner_run_takes_the_arguments_from_the_file() {
@@ -146,6 +156,32 @@ fn terminal_session_runs_again_in_a_private_tmux_server() {
     assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
     assert!(f.run_argv().is_empty());
     assert!(f.helpers().is_empty());
+}
+
+#[test]
+fn a_library_path_reaches_only_the_jail_and_only_when_it_is_passed() {
+    let mut f = Launch::new();
+
+    f.config["tmux"] = serde_json::json!(fake(&f.base, "running-tmux", RUNNING_TMUX));
+    f.config["passEnv"] = serde_json::json!(["LD_LIBRARY_PATH", "LD_UNSET"]);
+    f.set("LD_LIBRARY_PATH", Some("/none"));
+    f.set("LD_NOT_PASSED", Some("1"));
+
+    let (code, shown, _) = f.run_on_terminal();
+    let tmux_env = f.read("tmux.env");
+    let argv = f.run_argv();
+
+    assert_eq!(code, Some(7), "{shown}");
+    assert!(
+        !tmux_env.is_empty() && !tmux_env.lines().any(|var| var.starts_with("LD_")),
+        "{tmux_env}"
+    );
+    assert_eq!(f.helpers().len(), 2);
+    assert!(!f.read("systemctl.log").is_empty());
+    assert_eq!(f.read("ld.log"), "");
+    assert_eq!(property(&argv, "LD_LIBRARY_PATH"), "/none");
+    assert_eq!(property(&argv, "LD_UNSET"), "");
+    assert!(!argv.join("\n").contains("LD_NOT_PASSED"), "{argv:?}");
 }
 
 #[test]

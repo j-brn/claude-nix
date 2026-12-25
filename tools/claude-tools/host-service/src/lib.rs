@@ -16,7 +16,7 @@ pub use arguments::absolute;
 pub use ascii::{json_string, printable, wrap_words};
 pub use frame::{DECLINED, EXIT, NOT_RUN, STDERR, STDOUT};
 pub use held_path::{is_repository, open_held, open_regular};
-pub use process::{close_inherited, wait, without_ld};
+pub use process::{LD_COPY_PREFIX, close_inherited, drop_ld, set_aside_ld, wait, without_ld};
 pub use socket::{Server, accept, gone, listen, remove_socket, shutdown_signals, spawn};
 pub use tmux::{
     CLAUDE_NAME, CLAUDE_PANE, TMUX_ENV, launch_dir, private_dir, private_tmux, prompt_mode,

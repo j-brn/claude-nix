@@ -33,7 +33,7 @@ pub(crate) fn sibling(name: &str) -> String {
 
 const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> '@base@/systemctl.log'
-[ -z "${LD_LIBRARY_PATH+set}" ] || echo "$*" >> '@base@/systemctl-ld.log'
+[ -z "${LD_LIBRARY_PATH+set}" ] || echo "$*" >> '@base@/ld.log'
 case "$*" in
   "is-active --quiet "*) [ ! -e "@base@/down-$3" ] ;;
   "--user start claude-gateway") [ ! -e '@base@/down-start' ] ;;
@@ -43,6 +43,7 @@ esac
 "#;
 const FAKE_SYSTEMD_CAT: &str = r#"#!/bin/sh
 echo "$$ $*" >> '@base@/cat.log'
+[ -z "${LD_LIBRARY_PATH+set}" ] || echo "$*" >> '@base@/ld.log'
 printf '%s\n' "${TMUX-}" "${TMUX_PANE-}" "${CLAUDE_JAIL_TMUX-}" "${CLAUDE_JAIL_ARGS-unset}" \
   > '@base@/cat.env'
 shift 2
@@ -50,6 +51,7 @@ exec "$@"
 "#;
 const FAKE_SYSTEMD_RUN: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > '@base@/run.argv'
+[ -z "${LD_LIBRARY_PATH+set}" ] || echo "$*" >> '@base@/ld.log'
 if [ -e '@base@/hang' ]; then
   echo $$ > '@base@/run.pid'
   exec sleep 600

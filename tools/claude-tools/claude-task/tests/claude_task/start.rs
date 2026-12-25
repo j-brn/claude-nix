@@ -145,6 +145,25 @@ fn start_runs_the_meta_orchestrator_in_the_task_directory() {
 }
 
 #[test]
+fn start_hands_on_a_library_path_only_as_a_copy() {
+    let fx = Home::new();
+    let mut command = fx.start_command(&[TASK, &fx.repo("projects/app")]);
+
+    command
+        .env("LD_LIBRARY_PATH", "/none")
+        .env("CLAUDE_JAIL_PASS_LD_LIBRARY_PATH", "/older");
+
+    let output = answered(&mut command, "y\n").wait_with_output().unwrap();
+    let env = fx.claude_env();
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(fx.file("cat-argv").exists());
+    assert!(!fx.file("ld.log").exists());
+    assert!(!env.contains_key("LD_LIBRARY_PATH"), "{env:?}");
+    assert_eq!(env["CLAUDE_JAIL_PASS_LD_LIBRARY_PATH"], "/none");
+}
+
+#[test]
 fn start_without_repositories_starts_a_discovery_task() {
     let fx = Home::new();
     let (app, stray) = (fx.repo("projects/app"), fx.repo("outside/stray"));

@@ -7,6 +7,7 @@ use crate::fixture::{CHILD_BINARY, CHILD_TMUX_CONF};
 
 // The strip thread runs beside requests, so its commands are logged apart from the others.
 pub(crate) const FAKE_TMUX: &str = r#"#!@bash@
+[[ -z ${LD_LIBRARY_PATH+set} ]] || printf '%s\n' "$0 $*" >> '@base@/ld.log'
 if [[ $1 == wait-for ]]; then
   printf '%s\0' "$@" >> '@base@/wait-calls'
   printf '\n' >> '@base@/wait-calls'
@@ -61,6 +62,7 @@ exit 0
 "#;
 
 pub(crate) const FAKE_SYSTEMCTL: &str = r#"#!@bash@
+[[ -z ${LD_LIBRARY_PATH+set} ]] || printf '%s\n' "$0 $*" >> '@base@/ld.log'
 if [[ " $* " == *' ActiveState '* ]]; then
   printf '%s\n' "$*" >> '@base@/states-argv'
   if [[ -e '@base@/states-fail' ]]; then exit 1; fi

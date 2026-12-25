@@ -51,6 +51,14 @@ struct JobCli {
 fn main() {
     let args: Vec<OsString> = env::args_os().collect();
 
+    // The jail's first command keeps the `LD_*` variables of `passEnv`.
+    if args.get(1).is_some_and(|mode| mode == "check") {
+        check::main(&args[1..]);
+    }
+
+    // SAFETY: no thread was started yet.
+    unsafe { host_service::set_aside_ld() };
+
     if args.get(1).is_some_and(|mode| mode == "job") {
         let cli = JobCli::parse_from(&args[1..]);
 
@@ -59,10 +67,6 @@ fn main() {
 
     if args.get(1).is_some_and(|mode| mode == "net") {
         net::main(&args[1..]);
-    }
-
-    if args.get(1).is_some_and(|mode| mode == "check") {
-        check::main(&args[1..]);
     }
 
     // clap sees only CONFIG: claude's own arguments, `--`, `-h` and `net` included, pass through unparsed.

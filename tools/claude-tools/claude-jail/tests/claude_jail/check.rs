@@ -65,6 +65,21 @@ fn check_runs_the_command_when_the_mount_matches() {
 }
 
 #[test]
+fn check_keeps_the_library_path_for_the_command() {
+    if no_userns_mounts() {
+        return;
+    }
+
+    let output = Command::new(CLAUDE_JAIL)
+        .args(["check", "--", "sh", "-c", "echo \"$LD_LIBRARY_PATH\""])
+        .env("LD_LIBRARY_PATH", "/none")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.stdout, b"/none\n", "{output:?}");
+}
+
+#[test]
 fn check_gives_the_command_its_own_devpts_without_capabilities() {
     if no_userns_mounts() {
         return;
