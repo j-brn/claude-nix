@@ -197,6 +197,9 @@ in {
             // effortSettings routing.anthropic // effortSettings routing.hetzner;
           # Large shell output is paid for on every later call of the session.
           bashOutputMaxChars = 20000;
+          # Idle compaction summarises a large conversation after about an hour without a request,
+          # which comes before the handoff at CLAUDE_HANDOFF_THRESHOLD_TOKENS.
+          idleCompaction = false;
           # "$defaults" keeps the built-in environment entries; a plain list replaces them.
           autoMode.environment = [
             "$defaults"

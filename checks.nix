@@ -271,6 +271,8 @@ in
       "the hetzner preset env does not set CLAUDE_CODE_AUTO_MODE_SERVER=0";
     assert lib.assertMsg ((alice.claude.settings.env.DO_NOT_TRACK or null) == "1")
       "settings.env no longer sets DO_NOT_TRACK";
+    assert lib.assertMsg ((alice.claude.settings.idleCompaction or null) == false)
+      "the profile no longer turns idle compaction off";
     pkgs.writeText "claude-modules-toplevel-drv"
       (builtins.unsafeDiscardOutputDependency fixture.system.build.toplevel.drvPath);
 }
