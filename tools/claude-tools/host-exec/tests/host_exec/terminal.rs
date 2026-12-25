@@ -525,3 +525,58 @@ fn enter_typed_while_attaching_to_the_meta_session_does_not_answer_in_the_view()
 
     assert!(b.root.join("marker").exists());
 }
+
+#[test]
+fn a_childs_prompt_waits_for_a_meta_server_that_does_not_answer() {
+    let (own, meta) = (Server::start(), Server::start());
+    let b = broker(&own, Some(&meta));
+    let mut terminal = own.attach("=claude", b"");
+    let pid = meta.tmux(&["display-message", "-p", "#{pid}"]);
+    let signal = |name| {
+        let sent = Command::new(bash())
+            .args(["-c", "kill \"$@\"", "kill", name, pid.trim()])
+            .status();
+
+        assert!(sent.unwrap().success());
+    };
+
+    own.shows([false]);
+    signal("-STOP");
+    thread::scope(|s| {
+        let request = s.spawn(|| b.host_run("touch marker"));
+
+        // Longer than a look at the server takes to fail.
+        thread::sleep(Duration::from_secs(7));
+
+        let clients = own.clients();
+
+        // Before any assertion, since the end of the test asks the server to stop.
+        signal("-CONT");
+        assert_eq!(clients, ["$0"]);
+        own.shows([true]);
+        terminal.press_until_answered(b"\r", &request);
+        assert_eq!(request.join().unwrap(), run(0, "", ""));
+    });
+
+    assert!(b.root.join("marker").exists());
+    assert!(b.zenity.prompts().is_empty());
+}
+
+#[test]
+fn a_childs_prompt_shows_on_its_own_terminal_once_the_meta_server_has_ended() {
+    let (own, meta) = (Server::start(), Server::start());
+    let b = broker(&own, Some(&meta));
+    let mut terminal = own.attach("=claude", b"");
+
+    own.shows([false]);
+    meta.tmux(&["kill-server"]);
+    thread::scope(|s| {
+        let request = s.spawn(|| b.host_run("touch marker"));
+
+        own.shows([true]);
+        terminal.press_until_answered(b"\r", &request);
+        assert_eq!(request.join().unwrap(), run(0, "", ""));
+    });
+
+    assert!(b.zenity.prompts().is_empty());
+}

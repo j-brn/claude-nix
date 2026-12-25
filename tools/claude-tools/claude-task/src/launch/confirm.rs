@@ -15,7 +15,7 @@ use crate::resolve::Repo;
 use crate::trust::{folder_trust, record_trust};
 
 const OPTIONS: [&str; 2] = ["--title=Claude meta orchestrator", "--width=760"];
-const NO_TERMINAL: &str = "no terminal attached";
+const NO_TERMINAL: &str = "undecided, no terminal could answer the prompt in time";
 
 impl Launcher {
     pub(super) fn confirm(

@@ -45,9 +45,9 @@ impl Prompt {
     /// path in `CLAUDE_PROMPT_DISPLAY` too, a question also shows on a client of the pane that
     /// file names: `TMUX` and `TMUX_PANE` of a pane on another tmux server, one per line, in a
     /// private regular file of this user. From the moment such a question has no client on its
-    /// own pane, it holds an exclusive flock on `<session slug>.prompt.lock` beside that file
-    /// until its answer. Any other question without a client does the same with the
-    /// [`pane_wait_lock`] of its pane.
+    /// own pane, or waits there because of the other pane, it holds an exclusive flock on
+    /// `<session slug>.prompt.lock` beside that file until its answer. Any other question without
+    /// a client does the same with the [`pane_wait_lock`] of its pane.
     ///
     /// [`prompt_subcommand`]: crate::prompt_subcommand
     /// [`pane_wait_lock`]: crate::pane_wait_lock
@@ -207,6 +207,7 @@ impl Prompt {
         command
             // zenity exits on an argument its locale cannot decode, and `MARK` is not ASCII.
             .env("LC_CTYPE", "C.UTF-8")
+            .env_remove("LC_ALL")
             .args(["--question", "--no-markup", "--default-cancel"])
             .arg(format!("--timeout={}", seconds_left(deadline)))
             .args(options)

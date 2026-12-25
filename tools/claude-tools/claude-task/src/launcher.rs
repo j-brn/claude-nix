@@ -37,7 +37,6 @@ pub(crate) struct Launcher {
     pub(crate) draw_interval: Duration,
     pub(crate) inherited: Inherited,
     pub(crate) prompt: Prompt,
-    pub(crate) display: Option<PathBuf>,
     pub(crate) strip: Option<Mutex<Vec<Row>>>,
     pub(crate) screens: Mutex<HashMap<String, (u64, Instant)>>,
     pub(crate) nudges: Mutex<HashMap<String, Instant>>,

@@ -1,5 +1,4 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, thread};
 
@@ -53,11 +52,13 @@ fn allowed_streams_output_and_exit_code() {
 
 #[test]
 fn prompt_passes_the_timeout_no_wrap_and_a_utf8_locale_to_zenity() {
-    let b = Broker::start();
+    let b = Broker::spawn(&bash(), |_, command| {
+        command.env("LC_ALL", "C");
+    });
 
     b.zenity.set(
         "hook",
-        "printf '%s\\n' \"$@\" \"$LC_CTYPE\" > \"${0%/*}/argv\"\n",
+        "printf '%s\\n' \"$@\" \"$LC_CTYPE\" \"LC_ALL ${LC_ALL-unset}\" > \"${0%/*}/argv\"\n",
     );
     assert_eq!(b.host_run("true"), run(0, "", ""));
 
@@ -67,6 +68,7 @@ fn prompt_passes_the_timeout_no_wrap_and_a_utf8_locale_to_zenity() {
         &*format!("--timeout={PROMPT_TIMEOUT}"),
         "--no-wrap",
         "C.UTF-8",
+        "LC_ALL unset",
     ] {
         assert!(argv.lines().any(|arg| arg == want), "{want}: {argv}");
     }
@@ -105,7 +107,7 @@ fn prompt_shows_resolved_cwd_and_runs_there() {
     );
     assert!(
         prompts[0].ends_with(&format!(
-            "\n\ncwd:\n{}\n\n» pwd -P{LABEL}{REASON}",
+            "\n\ncwd:\n{}\n\n» pwd -P{LABEL}{MARK}{REASON}",
             quoted(&real)
         )),
         "{}",
@@ -174,7 +176,7 @@ fn a_padded_command_cannot_forge_the_prompts_own_rows() {
             "» ; echo ran",
             "",
             label,
-            REASON,
+            &quoted(REASON),
         ]),
         "{prompt}"
     );
@@ -206,7 +208,8 @@ fn longest_values_fit_the_request_and_the_reason_is_shown_last() {
     let (rest, shown) = prompts[0].rsplit_once(LABEL).unwrap();
     let (_, block) = rest.rsplit_once("\n\n").unwrap();
 
-    assert_eq!(shown.replace('\n', ""), reason);
+    assert_eq!(shown.lines().count(), 2);
+    assert_eq!(unquoted(shown), reason);
     assert_eq!(unquoted(block), cmd);
 }
 
@@ -224,7 +227,7 @@ fn prompt_lists_writable_roots_with_home_abbreviated() {
         prompt.replace('\n', " "),
         format!(
             "Claude jail {UNIT} asks to run on the host as {user} (sudo = root, no password); \
-             the jail can write to: ~/root, ~/extra.\n\ncwd:\n{}\n\n» true{LABEL}{REASON}",
+             the jail can write to: ~/root, ~/extra.\n\ncwd:\n{}\n\n» true{LABEL}{MARK}{REASON}",
             quoted(&b.root())
         )
         .replace('\n', " ")
@@ -263,50 +266,63 @@ fn meta_prompt_names_the_orchestrator_and_the_task() {
     }
 }
 
-const FORGING_ROOTS: [&str; 2] = ["x\ncwd: /etc", "a, ~/b"];
-
-fn add_forging_roots(base: &Path, command: &mut Command) {
-    command.env("HOME", base);
-    for name in FORGING_ROOTS {
-        fs::create_dir_all(base.join(name)).unwrap();
-        command.arg(base.join(name));
-    }
+// Without a mark, each of these names could begin a row with the prompt's own words.
+fn forging_roots() -> [String; 4] {
+    [
+        "x\ncwd: /etc".into(),
+        "a, ~/b".into(),
+        format!("{:ROW$}{:ROW$}{}", "pad", "cwd:", LABEL.trim()),
+        format!("{}/cwd:{}", "l".repeat(ROW - 3), "l".repeat(ROW)),
+    ]
 }
 
-#[test]
-fn prompt_escapes_writable_roots_that_could_forge_lines() {
-    let b = Broker::spawn(&bash(), add_forging_roots);
-
-    assert_eq!(b.host_run("true").0, 0);
-    let prompt = &b.zenity.prompts()[0];
-    let (first, rest) = prompt.split_once("\n\n").unwrap();
-
-    assert!(!first.contains("\ncwd:"), "{prompt}");
-    for name in FORGING_ROOTS {
-        assert!(
-            first
-                .replace('\n', " ")
-                .contains(&json_string(&format!("~/{name}"))),
-            "{prompt}"
-        );
-    }
-    assert_eq!(
-        rest,
-        format!("cwd:\n{}\n\n» true{LABEL}{REASON}", quoted(&b.root()))
-    );
-}
-
-#[test]
-fn meta_prompt_escapes_writable_roots() {
+/// Asks with `name` as one more writable root and returns the rows of the roots.
+fn root_rows(name: &str, meta: bool) -> Vec<String> {
     let b = Broker::spawn(&bash(), |base, command| {
-        add_forging_roots(base, command);
-        command.arg("--meta").arg("t");
+        fs::create_dir_all(base.join(name)).unwrap();
+        command.env("HOME", base).arg(base.join(name));
+
+        if meta {
+            command.arg("--meta").arg("t");
+        }
     });
 
     assert_eq!(b.host_run("true").0, 0);
-    let prompt = b.zenity.prompts()[0].replace('\n', " ");
 
-    assert!(prompt.contains(&json_string("~/a, ~/b")), "{prompt}");
+    let prompt = &b.zenity.prompts()[0];
+    let (first, rest) = prompt.split_once("\n\n").unwrap();
+    let rows: Vec<&str> = first.lines().collect();
+    let marked = rows.iter().position(|row| row.starts_with(MARK)).unwrap();
+
+    assert!(
+        rows[..marked].join(" ").ends_with(" can write to:"),
+        "{prompt}"
+    );
+    assert_eq!(
+        rest,
+        format!("cwd:\n{}\n\n» true{LABEL}{MARK}{REASON}", quoted(&b.root()))
+    );
+
+    rows[marked..].iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn prompt_marks_every_row_of_writable_roots_that_could_forge_rows() {
+    for meta in [false, true] {
+        for name in forging_roots() {
+            let shown = format!("~/{name}");
+            let shown = if name.contains(['\n', ',']) {
+                json_string(&shown)
+            } else {
+                shown
+            };
+
+            assert_eq!(
+                unquoted(&root_rows(&name, meta).join("\n")),
+                format!("~/root, ~/extra, {shown}")
+            );
+        }
+    }
 }
 
 #[test]
@@ -348,7 +364,7 @@ fn terminal_prompt_allows_and_shows_the_command() {
     assert_eq!(result, run(0, "uuuuu\n", ""));
     assert!(b.zenity.prompts().is_empty());
     assert!(
-        question[4].ends_with(&format!("\n{}{LABEL}{REASON}", quoted(cmd))),
+        question[4].ends_with(&format!("\n{}{LABEL}{MARK}{REASON}", quoted(cmd))),
         "{question:?}"
     );
 }
@@ -378,7 +394,11 @@ fn a_command_nobody_is_attached_for_does_not_run_and_is_no_denial() {
 
     assert_eq!(
         b.host_run("touch marker"),
-        run(125, "", "host-run: no terminal attached\n")
+        run(
+            125,
+            "",
+            "host-run: undecided, no terminal could answer the prompt in time\n"
+        )
     );
     assert!(!b.root.join("marker").exists());
     assert!(b.zenity.prompts().is_empty());

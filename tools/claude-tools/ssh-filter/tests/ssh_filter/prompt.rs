@@ -199,7 +199,7 @@ fn terminal_prompt_of_a_child_without_a_client_shows_on_the_displayed_pane() {
         fs::set_permissions(&display, fs::Permissions::from_mode(0o600)).unwrap();
         tmux.set("list-clients", "", 0);
         tmux.set("socket.list-clients", "1 1 5 $0 /dev/pts/5\n", 0);
-        tmux.set("socket.display-message", "2\n", 0);
+        tmux.set("socket.display-message", "2 %4\n", 0);
         in_terminal(command, tmux, runtime);
         command
             .env("CLAUDE_PROMPT_DISPLAY", &display)

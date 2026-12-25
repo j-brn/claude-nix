@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs, io};
 
-use host_prompt::{Answer, MARK, Prompt};
+use host_prompt::{Answer, Prompt};
 use host_service::{
     EXIT, NOT_RUN, STDERR, Server, close_inherited, gone, json_string, printable, wrap_words,
 };
@@ -218,7 +218,7 @@ impl Broker {
 
     fn confirm(&self, conn: &UnixStream, request: &Request, real: &str) -> bool {
         // The jail's values are printable ASCII, so only the broker writes a line break or MARK,
-        // and --no-wrap keeps zenity from adding a row of the command or the cwd without it.
+        // and --no-wrap keeps zenity from adding a row of their text without it.
         let (who, writers) = match &self.meta {
             Some(id) => (
                 format!("{}, the meta orchestrator of task {id},", self.unit),
@@ -228,16 +228,25 @@ impl Broker {
         };
         let sentence = format!(
             "Claude jail {who} asks to run on the host as {} (sudo = root, no password); \
-             {writers} can write to: {}.",
-            self.user,
-            self.writable.describe()
+             {writers} can write to:",
+            self.user
         );
+        let roots = self.writable.describe();
+        let list = roots.join(", ");
+        // The jail can create a root whose name would begin a row anywhere in it.
+        let intro = if roots
+            .iter()
+            .any(|root| root.contains(' ') || root.len() > WRAP)
+        {
+            format!("{}\n{}", wrap_words(&sentence, WRAP), wrap(&list))
+        } else {
+            wrap_words(&format!("{sentence} {list}."), WRAP)
+        };
         let text = format!(
-            "{}\n\ncwd:\n{}\n\n{}\n\nUnchecked reason from the session:\n{}",
-            wrap_words(&sentence, WRAP),
-            wrap(real, MARK),
-            wrap(&request.cmd, MARK),
-            wrap(&request.reason, "")
+            "{intro}\n\ncwd:\n{}\n\n{}\n\nUnchecked reason from the session:\n{}",
+            wrap(real),
+            wrap(&request.cmd),
+            wrap(&request.reason)
         );
         let decision = match self.prompt.ask(
             &["--title=Claude host command", "--width=760", "--no-wrap"],

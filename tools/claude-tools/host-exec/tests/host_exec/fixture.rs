@@ -13,7 +13,7 @@ pub(crate) const PROMPT_TIMEOUT: &str = "45";
 pub(crate) const HOST_EXEC: &str = env!("CARGO_BIN_EXE_host-exec");
 pub(crate) const HOST_RUN: &str = env!("CARGO_BIN_EXE_host-run");
 pub(crate) const REASON: &str = "Check the host for the test";
-pub(crate) const DENIED: &str = "host-run: denied\n";
+pub(crate) const DENIED: &str = "host-run: denied or not answered in time\n";
 type Reply = (Option<i32>, String, String);
 type Run = (i32, String, String);
 

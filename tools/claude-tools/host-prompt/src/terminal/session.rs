@@ -11,7 +11,7 @@ use std::{env, fs, io, mem, process, str, thread};
 use host_service::wait;
 use nix::fcntl::Flock;
 
-use super::display::{Client, Lock, TMUX_TIMEOUT, Terminal, is_id};
+use super::display::{Client, Lock, TMUX_TIMEOUT, Terminal, Unclear, is_id};
 use super::program::PROMPT_ARG;
 use super::wire::{CONNECT_TIMEOUT, EXPIRED, Exchange, Heard, encode};
 use crate::answer::Answer;
@@ -45,12 +45,16 @@ enum Outcome {
 struct Look {
     // `None` when tmux failed.
     own: Option<Vec<Client>>,
-    meta: Option<(Terminal, Vec<Client>)>,
+    meta: Result<Option<(Terminal, Vec<Client>)>, Unclear>,
 }
 
 impl Look {
+    fn meta(&self) -> Option<&(Terminal, Vec<Client>)> {
+        self.meta.as_ref().ok()?.as_ref()
+    }
+
     fn clients(&self) -> impl Iterator<Item = &Client> {
-        let meta = self.meta.iter().flat_map(|(_, clients)| clients);
+        let meta = self.meta().into_iter().flat_map(|(_, clients)| clients);
 
         self.own.iter().flatten().chain(meta)
     }
@@ -62,8 +66,8 @@ impl Look {
     ) -> Option<(&'a Terminal, &'a Client)> {
         let own = self.own.iter().flatten().map(|client| (own, client));
         let meta = self
-            .meta
-            .iter()
+            .meta()
+            .into_iter()
             .flat_map(|(meta, clients)| clients.iter().map(move |client| (meta, client)));
 
         own.clone()
@@ -73,12 +77,16 @@ impl Look {
             .or_else(|| most_active(meta))
     }
 
-    // `None` when nothing but `target` can cover it.
-    fn view_lock(&self, target: &Terminal) -> Option<Lock> {
-        self.meta
-            .as_ref()
+    // The meta pane when its view may show `target`, so that a prompt on it covers `target`.
+    fn view(&self, target: &Terminal) -> Option<&Terminal> {
+        self.meta()
             .filter(|_| target.socket.is_none())
-            .map(|(meta, _)| meta.lock())
+            .map(|(meta, _)| meta)
+    }
+
+    // The client of a pane whose lock is held is on the other prompt's session.
+    fn is_busy(&self, own: &Terminal) -> bool {
+        own.is_busy() || self.meta().is_some_and(|(meta, _)| meta.is_busy())
     }
 }
 
@@ -92,6 +100,8 @@ struct Seen {
     since: u64,
     known: Vec<Client>,
     newest: Option<Client>,
+    // Whether a prompt program got the question, so that it was on screen.
+    on_screen: bool,
 }
 
 impl Seen {
@@ -103,6 +113,7 @@ impl Seen {
                 .as_secs(),
             known: Vec::new(),
             newest: None,
+            on_screen: false,
         }
     }
 
@@ -127,6 +138,15 @@ impl Seen {
         }
     }
 
+    // Only a question that was on screen can have been left unanswered.
+    fn expired(&self) -> Answer {
+        if self.on_screen {
+            Answer::Denied
+        } else {
+            Answer::NoTerminal
+        }
+    }
+
     fn newest_in(&self, clients: &[Client]) -> bool {
         self.newest
             .as_ref()
@@ -144,12 +164,16 @@ enum Place {
 struct Shown<'a> {
     terminal: &'a Terminal,
     client: &'a Client,
+    // The meta pane whose lock is held beside the one of `terminal`.
+    view: Option<&'a Terminal>,
     socket: &'a Path,
     session: Option<String>,
     borrowed: bool,
     guests: Vec<Client>,
     // Whether keys typed while attaching may have reached the prompt, so no reply counts any more.
     stray_keys: bool,
+    // Whether the last look failed, so that it may have missed such keys or a newer client.
+    unclear: bool,
 }
 
 impl Shown<'_> {
@@ -234,6 +258,18 @@ impl Shown<'_> {
         }
     }
 
+    fn ran_out(&mut self) -> Outcome {
+        Outcome::Unanswered(match self.place() {
+            Some(Place::Detached) => Answer::NoTerminal,
+            Some(Place::OnPrompt | Place::Shared | Place::Elsewhere) | None => Answer::Denied,
+        })
+    }
+
+    // Whether `reply` is a denial that only the user it was shown to can have given.
+    fn is_denial(&self, reply: &str) -> bool {
+        reply == DENY && !self.stray_keys && !self.unclear
+    }
+
     // The program ends at the half-closed stream, so what it sent before is read here and nothing
     // comes later. A denial the user gave still counts; anything else is asked again where the
     // question goes.
@@ -244,7 +280,7 @@ impl Shown<'_> {
         let _ = exchange.stream.shutdown(Shutdown::Write);
 
         match exchange.hear(Instant::now() + CLOSE_WAIT) {
-            Heard::Reply(reply) if reply == DENY && !self.stray_keys => Outcome::Answered(reply),
+            Heard::Reply(reply) if self.is_denial(&reply) => Outcome::Answered(reply),
             Heard::Reply(_) | Heard::Nothing | Heard::Closed => Outcome::Moved,
         }
     }
@@ -269,18 +305,23 @@ impl Terminal {
     // the answer, and the lock of a pane is taken only for a client seen on it and given back before
     // the question moves on. A client on a child's own pane may be the meta session's view, which
     // another prompt can cover, so the meta pane's lock is taken with the child's own: both or
-    // neither. No prompt blocks on a lock; it looks again after CHECK_EVERY, so neither one that
-    // waits for a terminal nor one that queues keeps another from its client.
+    // neither, and none while a failed look leaves open whether there is a meta session. No prompt
+    // blocks on a lock; it looks again after CHECK_EVERY, so neither one that waits for a terminal
+    // nor one that queues keeps another from its client.
     pub(crate) fn show(&self, timeout: u32, asked: &Asked) -> Option<Result<String, Answer>> {
         let floor = QUEUE_FLOOR.min(Duration::from_secs(timeout.into()) / 2);
         let mut latest = asked.deadline - floor;
         let mut seen = Seen::new();
         let mut wait_lock = None;
         let mut waited = false;
-        let mut busy = false;
+        // The answer when no time is left for another look.
+        let mut unshown = Answer::NoTerminal;
 
         self.private_dir()?;
-        self.yield_turn();
+
+        if self.yield_turn() && !(asked.alive)() {
+            return Some(Err(Answer::Refused));
+        }
 
         loop {
             if waited && !(asked.alive)() {
@@ -292,59 +333,74 @@ impl Terminal {
             seen.note(look.clients());
 
             let choice = look.choose(self, seen.newest.as_ref());
-            let mut queued = false;
+            let queued = (look.meta.is_err()
+                || choice.is_none_or(|(target, _)| target.socket.is_some()))
+                && self.queues(&mut wait_lock);
 
-            if wait_lock.is_none() && choice.is_none_or(|(target, _)| target.socket.is_some()) {
-                match self.wait_lock() {
-                    Lock::Held(lock) => wait_lock = Some(lock),
-                    Lock::Busy => queued = true,
-                    // Only a marker for others, so a missing one does not stop the prompt.
-                    Lock::Unavailable => {}
-                }
-            }
-
-            match choice {
+            unshown = match choice {
                 None => {
-                    // The client of a pane whose lock is held is on the other prompt's session.
-                    busy = self.is_busy()
-                        || look.meta.as_ref().is_some_and(|(meta, _)| meta.is_busy());
+                    let busy = look.is_busy(self);
 
                     if !waited && look.own.is_none() && !busy {
                         return None;
                     }
+
+                    if busy {
+                        Answer::Refused
+                    } else if look.own.is_none() || look.meta.is_err() {
+                        seen.expired()
+                    } else {
+                        Answer::NoTerminal
+                    }
                 }
-                Some(_) if queued => busy = true,
-                Some((target, client)) => match (target.lock(), look.view_lock(target)) {
-                    (Lock::Unavailable, _) | (_, Some(Lock::Unavailable)) => return None,
-                    (Lock::Busy, _) | (_, Some(Lock::Busy)) => busy = true,
-                    (Lock::Held(lock), view_lock) => {
-                        if !waited || Instant::now() <= latest {
+                Some(_) if queued => Answer::Refused,
+                // The meta session's view may show the child's own pane.
+                Some((target, _)) if target.socket.is_none() && look.meta.is_err() => {
+                    seen.expired()
+                }
+                Some((target, client)) => {
+                    let view = look.view(target);
+
+                    match (target.lock(), view.map(Terminal::lock)) {
+                        (Lock::Unavailable, _) | (_, Some(Lock::Unavailable)) => return None,
+                        (Lock::Busy, _) => Answer::Refused,
+                        (Lock::Held(_), Some(Lock::Busy)) => {
+                            // The other prompt is not on this session's pane, so nothing else
+                            // shows that this session waits.
+                            self.queues(&mut wait_lock);
+
+                            Answer::Refused
+                        }
+                        _ if waited && Instant::now() > latest => {
+                            // Free only now, the lock is what kept the question off the screen.
+                            if unshown == Answer::Refused && !seen.on_screen {
+                                Answer::Refused
+                            } else {
+                                seen.expired()
+                            }
+                        }
+                        (Lock::Held(lock), view_lock) => {
                             let locks = (lock, view_lock);
 
-                            match self.show_on(target, client, locks, &mut seen, asked)? {
+                            match self.show_on(target, client, view, locks, &mut seen, asked)? {
                                 Outcome::Answered(reply) => return Some(Ok(reply)),
                                 Outcome::Unanswered(answer) => return Some(Err(answer)),
                                 Outcome::Moved => {
                                     // On screen before, it no longer gives up early.
                                     latest = asked.deadline - LEAST_LEFT;
                                     waited = true;
-                                    busy = false;
                                     continue;
                                 }
                             }
                         }
                     }
-                },
-            }
+                }
+            };
 
             let left = latest.saturating_duration_since(Instant::now());
 
             if left.is_zero() {
-                return Some(Err(if busy {
-                    Answer::Refused
-                } else {
-                    Answer::NoTerminal
-                }));
+                return Some(Err(unshown));
             }
 
             thread::sleep(CHECK_EVERY.min(left));
@@ -352,26 +408,49 @@ impl Terminal {
         }
     }
 
+    // Takes the wait lock unless it is `held` already. Whether another prompt has it; as it is only
+    // a marker for others, a missing one does not stop the prompt.
+    fn queues(&self, held: &mut Option<Flock<File>>) -> bool {
+        if held.is_some() {
+            return false;
+        }
+
+        match self.wait_lock() {
+            Lock::Held(lock) => {
+                *held = Some(lock);
+                false
+            }
+            Lock::Busy => true,
+            Lock::Unavailable => false,
+        }
+    }
+
     // A process that asks again at once would otherwise always take the pane before those that queue.
-    fn yield_turn(&self) {
+    // Whether it slept, so that the requester may have left.
+    fn yield_turn(&self) -> bool {
         let last = *self
             .last_shown
             .lock()
             .expect("nothing panics holding the time of the last prompt");
 
-        if let Some(last) = last {
-            thread::sleep(TURN.saturating_sub(last.elapsed()));
-        }
+        let left = last.map_or(Duration::ZERO, |last| TURN.saturating_sub(last.elapsed()));
+
+        thread::sleep(left);
+
+        !left.is_zero()
     }
 
     // The meta session may end or start again while the question is open, so its file is read anew.
     fn look(&self) -> Look {
         Look {
             own: self.pane_clients(),
-            meta: self.displayed().map(|meta| {
-                let clients = meta.pane_clients().unwrap_or_default();
+            meta: self.displayed().and_then(|meta| {
+                meta.map(|meta| {
+                    let clients = meta.pane_clients().ok_or(Unclear)?;
 
-                (meta, clients)
+                    Ok((meta, clients))
+                })
+                .transpose()
             }),
         }
     }
@@ -381,6 +460,7 @@ impl Terminal {
         &self,
         target: &Self,
         client: &Client,
+        view: Option<&Self>,
         locks: (Flock<File>, Option<Lock>),
         seen: &mut Seen,
         asked: &Asked,
@@ -397,11 +477,13 @@ impl Terminal {
         let mut shown = Shown {
             terminal: target,
             client,
+            view,
             socket: &socket,
             session: None,
             borrowed: false,
             guests: Vec::new(),
             stray_keys: false,
+            unclear: false,
         };
         let Some(stream) = shown.open() else {
             return match shown.place() {
@@ -440,18 +522,17 @@ impl Terminal {
             None => Heard::Closed,
         };
 
+        seen.on_screen |= matches!(heard, Heard::Nothing);
+
         loop {
             match heard {
                 Heard::Reply(reply) if reply == EXPIRED => {
-                    return Outcome::Unanswered(match shown.place() {
-                        Some(Place::Detached) | None => Answer::NoTerminal,
-                        Some(Place::OnPrompt | Place::Shared | Place::Elsewhere) => Answer::Denied,
-                    });
+                    return shown.ran_out();
                 }
                 Heard::Reply(reply) => {
                     let stays = self.stays(shown, seen) == Some(true);
 
-                    return if stays || (reply == DENY && !shown.stray_keys) {
+                    return if stays || shown.is_denial(&reply) {
                         Outcome::Answered(reply)
                     } else {
                         Outcome::Moved
@@ -465,11 +546,7 @@ impl Terminal {
                         }
                     };
                 }
-                Heard::Nothing if Instant::now() >= guard => {
-                    shown.place();
-
-                    return Outcome::Answered(String::new());
-                }
+                Heard::Nothing if Instant::now() >= guard => return shown.ran_out(),
                 Heard::Nothing => {}
             }
 
@@ -496,27 +573,39 @@ impl Terminal {
         }
     }
 
-    // Whether the question is still shown to its client alone and no newer one is there. `None`
-    // when tmux failed.
+    // Whether the question is still shown to its client alone, no newer one is there and no other
+    // prompt can cover it. `None` when tmux failed.
     fn stays(&self, shown: &mut Shown, seen: &mut Seen) -> Option<bool> {
         let look = self.look();
+        let own_pane = shown.terminal.socket.is_none();
 
         seen.note(look.clients());
+        shown.unclear = true;
 
         let newer_own = look.own.as_ref().is_some_and(|own| seen.newest_in(own));
         let newer_meta = look
-            .meta
-            .as_ref()
+            .meta()
             .is_some_and(|(_, clients)| seen.newest_in(clients));
+        // Not when the meta session started after the question was shown.
+        let locked = look
+            .view(shown.terminal)
+            .is_none_or(|meta| shown.view.is_some_and(|view| view.is(meta)));
 
         // The meta session's view passes keys on to the child's own pane.
-        shown.stray_keys |= newer_meta && shown.terminal.socket.is_none();
+        shown.stray_keys |= newer_meta && own_pane;
 
         let place = shown.place()?;
 
         seen.note(shown.guests.iter());
+        shown.unclear = look.meta.is_err() || (own_pane && look.own.is_none());
 
-        Some(matches!(place, Place::OnPrompt) && !newer_own && !newer_meta)
+        let stays = matches!(place, Place::OnPrompt)
+            && !shown.stray_keys
+            && !newer_own
+            && !newer_meta
+            && locked;
+
+        (!stays || !shown.unclear).then_some(stays)
     }
 }
 
@@ -978,15 +1067,59 @@ mod tests {
 
     #[test]
     fn a_process_that_asks_again_at_once_lets_a_queued_prompt_go_first() {
-        let (prompt, tmux, _, _) = setup("turn", 20);
-        let ask = || asked(&prompt, || tmux.answer("allow"), &|| true).0;
+        let (first, tmux, z, _) = setup("turn", 30);
+        let second = beside(&first, &z);
+        let texts = thread::scope(|s| {
+            s.spawn(|| {
+                for text in ["one", "two"] {
+                    assert_eq!(first.ask(&[], text, &|| true), Answer::Allowed);
+                }
+            });
 
-        assert_eq!(ask(), Answer::Allowed);
+            let (mut stream, question) = tmux.question();
+            let queued = s.spawn(|| second.ask(&[], "queued", &|| true));
+            let looks = || {
+                tmux.calls()
+                    .iter()
+                    .filter(|call| call[..2] == ["list-clients", "-t"])
+                    .count()
+            };
 
-        let first = Instant::now();
+            assert!(wait_until(|| second.is_open(), 10));
 
-        assert_eq!(ask(), Answer::Allowed);
-        assert!(first.elapsed() > CHECK_EVERY);
+            // Those of the queued prompt too, which looks about as often as the open one.
+            let before = looks();
+
+            assert!(wait_until(|| looks() >= before + 4, 10));
+            stream.write_all(b"allow\n").unwrap();
+
+            let mut texts = vec![question[4].clone()];
+
+            for showing in 2..=3 {
+                assert!(shown(&tmux, showing));
+                texts.push(tmux.answer("allow")[4].clone());
+            }
+
+            assert_eq!(queued.join().unwrap(), Answer::Allowed);
+
+            texts
+        });
+
+        assert_eq!(texts, ["one", "queued", "two"]);
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_whose_requester_leaves_while_it_yields_its_turn_is_not_shown() {
+        let (prompt, tmux, z, _) = setup("turn-left", 20);
+
+        assert_eq!(
+            asked(&prompt, || tmux.answer("allow"), &|| true).0,
+            Answer::Allowed
+        );
+        assert_eq!(prompt.ask(&[], "again?", &|| false), Answer::Refused);
+        assert_eq!(tmux.showings(), 1);
+        assert!(z.args().is_empty());
     }
 
     const OLD: &str = "1 1 9 $0 /dev/pts/9\n";
@@ -1057,10 +1190,7 @@ mod tests {
     }
 
     // As the host command broker and the SSH filter of one session.
-    #[test]
-    fn two_prompts_without_a_client_are_shown_in_turn_once_one_attaches() {
-        let (first, tmux, z, socket) = without_client("two-askers", 30);
-        let wait_lock = socket.with_file_name("77.3.wait.lock");
+    fn beside(first: &Prompt, z: &Zenity) -> Prompt {
         let mut second = Prompt::new(z.path(), 30);
         let terminal = first.terminal.as_ref().unwrap();
 
@@ -1075,6 +1205,14 @@ mod tests {
             last_shown: Mutex::default(),
         });
 
+        second
+    }
+
+    #[test]
+    fn two_prompts_without_a_client_are_shown_in_turn_once_one_attaches() {
+        let (first, tmux, z, socket) = without_client("two-askers", 30);
+        let wait_lock = socket.with_file_name("77.3.wait.lock");
+        let second = beside(&first, &z);
         let answers = thread::scope(|s| {
             let asked =
                 [&first, &second].map(|prompt| s.spawn(|| prompt.ask(&[], "run?", &|| true)));
@@ -1110,6 +1248,20 @@ mod tests {
         assert_eq!(tmux.showings(), 0);
         assert!(z.args().is_empty());
         assert!(!prompt.is_open());
+    }
+
+    #[test]
+    fn a_prompt_whose_first_client_comes_too_late_is_no_denial() {
+        let (prompt, tmux, z, _) = without_client("too-late", 2);
+        // First called between the first look and the last one.
+        let alive = || {
+            tmux.set("list-clients", NEW, 0);
+            true
+        };
+
+        assert_eq!(prompt.ask(&[], "run?", &alive), Answer::NoTerminal);
+        assert_eq!(tmux.showings(), 0);
+        assert!(z.args().is_empty());
     }
 
     #[test]
@@ -1184,6 +1336,29 @@ mod tests {
         );
 
         assert_eq!(answer, Answer::NoTerminal);
+        assert_eq!(tmux.showings(), 1);
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_that_moves_too_late_to_another_client_ran_out_of_time() {
+        let (prompt, tmux, z, _) = setup("moves-late", 8);
+        let start = Instant::now();
+        let (answer, ()) = asked(
+            &prompt,
+            || {
+                let (mut stream, _) = tmux.question();
+
+                thread::sleep(Duration::from_millis(4000).saturating_sub(start.elapsed()));
+                tmux.set("list-clients", &format!("{OLD}{NEW}"), 0);
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                // The program closes its end when less than two seconds are left.
+                thread::sleep(Duration::from_millis(6500).saturating_sub(start.elapsed()));
+            },
+            &|| true,
+        );
+
+        assert_eq!(answer, Answer::Denied);
         assert_eq!(tmux.showings(), 1);
         assert!(z.args().is_empty());
     }
@@ -1296,9 +1471,10 @@ mod tests {
 
     #[test]
     fn a_prompt_with_little_time_left_stays_and_ends_by_itself() {
-        for (name, clients, expected) in [
-            ("late-gone", String::new(), Answer::NoTerminal),
-            ("late-joined", format!("{OLD}{NEW}"), Answer::Denied),
+        for (name, clients, status, expected) in [
+            ("late-gone", String::new(), 0, Answer::NoTerminal),
+            ("late-joined", format!("{OLD}{NEW}"), 0, Answer::Denied),
+            ("late-failed", String::new(), 1, Answer::Denied),
         ] {
             let (prompt, tmux, z, _) = setup(name, 5);
             let start = Instant::now();
@@ -1308,7 +1484,7 @@ mod tests {
                     let (mut stream, _) = tmux.question();
 
                     thread::sleep(Duration::from_millis(3300).saturating_sub(start.elapsed()));
-                    tmux.set("list-clients", &clients, 0);
+                    tmux.set("list-clients", &clients, status);
                     stream
                         .set_read_timeout(Some(Duration::from_millis(1300)))
                         .unwrap();
@@ -1520,6 +1696,24 @@ mod tests {
             ]
         );
         assert!(!prompt.is_open());
+    }
+
+    #[test]
+    fn a_silent_program_whose_client_has_gone_is_no_denial() {
+        let (prompt, tmux, z, _) = setup("silent-gone", 0);
+        let (answer, _stream) = asked(
+            &prompt,
+            || {
+                let stream = tmux.connect();
+
+                tmux.set("list-clients", "", 0);
+                stream
+            },
+            &|| true,
+        );
+
+        assert_eq!(answer, Answer::NoTerminal);
+        assert!(z.args().is_empty());
     }
 
     #[test]

@@ -159,7 +159,6 @@ impl Launcher {
             draw_interval: Duration::from_secs(args.draw_interval.get().into()),
             inherited: Inherited::from_env(),
             prompt: Prompt::new(args.zenity, args.prompt_timeout.get()).with_tmux(Some(args.tmux)),
-            display: None,
             strip: None,
             screens: Mutex::default(),
             nudges: Mutex::default(),
@@ -197,7 +196,7 @@ pub(crate) fn run(args: Serve) -> Result<(), String> {
     let meta = meta_pane();
 
     // Written under the lock, so a launcher that is about to exit cannot take the children's prompts.
-    launcher.display = write_display(&launcher.run, meta.as_ref())?;
+    write_display(&launcher.run, meta.as_ref())?;
     launcher.strip = meta.as_ref().map(|_| Mutex::new(launcher.snapshot()));
 
     let launcher: &'static Launcher = Box::leak(Box::new(launcher));

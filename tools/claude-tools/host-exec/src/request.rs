@@ -1,5 +1,6 @@
 //! Parsing and validation of a client request.
 
+use host_prompt::MARK;
 use host_service::printable;
 use serde::Deserialize;
 
@@ -50,9 +51,12 @@ impl Refusal {
                 format!("cwd not shared with host; cd into {git_root}"),
             ),
             Self::Json => ("json", "malformed request".into()),
-            Self::Denied => ("denied", "denied".into()),
+            Self::Denied => ("denied", "denied or not answered in time".into()),
             Self::Refused => ("refused", "refused, another host prompt is open".into()),
-            Self::NoTerminal => ("no-terminal", "no terminal attached".into()),
+            Self::NoTerminal => (
+                "no-terminal",
+                "undecided, no terminal could answer the prompt in time".into(),
+            ),
             Self::Gone => ("gone", "client left during the prompt".into()),
             Self::Connections => ("connections", "too many open host-run connections".into()),
         }
@@ -85,10 +89,11 @@ pub(crate) fn valid_reason(reason: &str) -> bool {
         && !reason.contains("  ")
 }
 
-pub(crate) fn wrap(text: &str, mark: &str) -> String {
+/// ASCII `text` in rows that each begin with [`MARK`].
+pub(crate) fn wrap(text: &str) -> String {
     text.as_bytes()
         .chunks(WRAP)
-        .map(|row| format!("{mark}{}", String::from_utf8_lossy(row)))
+        .map(|row| format!("{MARK}{}", String::from_utf8_lossy(row)))
         .collect::<Vec<_>>()
         .join("\n")
 }

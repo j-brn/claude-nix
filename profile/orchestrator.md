@@ -104,9 +104,10 @@ The sandbox section says when to call `host-run`; this is what a call does.
   the jail can write, and in the Bash cwd, which must exist on the host, inside the project, and
   resolve to at most 300 characters. The command must be printable ASCII, one line, at most 1000
   characters. Exit 125 with a `host-run:` message means it did not run, except
-  `broker closed the connection`, which can come after it started. `host-run: no terminal attached`
-  means that the prompt waited and found no terminal to show on, so I decided nothing: unlike a
-  denied call, this one may be repeated once I am back, which my next message shows. Give every call a Bash timeout
+  `broker closed the connection`, which can come after it started.
+  `host-run: undecided, no terminal could answer the prompt in time` means that the prompt ran out of
+  time without a terminal I could answer it on, so I decided nothing: unlike a denied call, this one
+  may be repeated once I am back, which my next message shows. Give every call a Bash timeout
   of at least @callTimeout@ s. The timeout covers the prompt and the command and cannot exceed
   600 s, so give a
   command that may need longer `run_in_background`: killing the client kills the host command, and

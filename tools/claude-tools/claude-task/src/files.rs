@@ -97,18 +97,20 @@ pub(crate) fn meta_pane() -> Option<(OsString, OsString)> {
     }
 }
 
-pub(crate) fn write_display(
-    run: &Path,
-    meta: Option<&(OsString, OsString)>,
-) -> Result<Option<PathBuf>, String> {
-    let path = run.join("display");
+/// The file in a task's run directory that names the meta session's pane, while there is one.
+pub(crate) fn display_path(run: &Path) -> PathBuf {
+    run.join("display")
+}
+
+pub(crate) fn write_display(run: &Path, meta: Option<&(OsString, OsString)>) -> Result<(), String> {
+    let path = display_path(run);
     let Some((tmux, pane)) = meta else {
         // A file of an earlier launcher in tmux would send the children's prompts there.
         return match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 Err(format!("{}: {e}", path.display()))
             }
-            _ => Ok(None),
+            _ => Ok(()),
         };
     };
     let mut text = tmux.as_encoded_bytes().to_vec();
@@ -119,9 +121,7 @@ pub(crate) fn write_display(
 
     private_dir(run)
         .and_then(|()| replace(&path, &text))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-
-    Ok(Some(path))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub(crate) fn lock(path: &str, task: &str) -> Result<Flock<File>, String> {

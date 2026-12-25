@@ -104,18 +104,18 @@ fn a_launcher_in_a_private_tmux_asks_there_and_starts_children_without_the_marke
         .to_vec();
         let calls = l.tmux_calls();
         let display = l.fx.run.join(TASK).join("display");
-        let (asks, markers, routing) = if marker {
-            let routing = [
-                "-e".into(),
-                format!("CLAUDE_PROMPT_DISPLAY={}", display.display()),
-                "-e".into(),
-                "CLAUDE_PROMPT_ORIGIN=app".into(),
-            ];
-
-            (2, "1\n1\nunset\n", routing.to_vec())
+        let (asks, markers) = if marker {
+            (2, "1\n1\nunset\n")
         } else {
-            (0, "unset\n", Vec::new())
+            (0, "unset\n")
         };
+        // The child may outlive a launcher outside tmux and meet one inside it.
+        let routing = [
+            "-e".into(),
+            format!("CLAUDE_PROMPT_DISPLAY={}", display.display()),
+            "-e".into(),
+            "CLAUDE_PROMPT_ORIGIN=app".into(),
+        ];
         let start = calls[asks].iter().position(|arg| arg == "--").unwrap();
 
         assert_eq!(calls.len(), asks + 1, "{calls:?}");
@@ -164,14 +164,20 @@ fn a_launch_nobody_is_attached_for_is_refused_without_a_dialog() {
         l.task_launch(&launch(&[(&app, "brief-1.md")])),
         (
             1,
-            reply(&[], &[(&app, "no terminal attached")]),
+            reply(
+                &[],
+                &[(
+                    &app,
+                    "undecided, no terminal could answer the prompt in time"
+                )]
+            ),
             String::new()
         )
     );
     assert!(l.fx.zenity.prompts().is_empty());
     assert_eq!(l.used(), None);
     assert!(l.log.logged(&format!(
-        "demo denied reason=\"no terminal attached\" repos=\"{app}\""
+        "demo denied reason=\"undecided, no terminal could answer the prompt in time\" repos=\"{app}\""
     )));
 }
 

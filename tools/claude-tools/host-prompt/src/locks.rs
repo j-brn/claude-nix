@@ -20,7 +20,8 @@ pub fn pane_wait_lock(dir: &Path, server: &str, pane: &str) -> PathBuf {
 }
 
 /// The lock in a task's run directory of a child session's prompt that has no terminal on the
-/// session's own pane; it is held from then until the answer.
+/// session's own pane, or waits there because of the meta session's; it is held from then until
+/// the answer.
 pub fn session_wait_lock(run: &Path, session: &str) -> PathBuf {
     run.join(format!("{session}.prompt.lock"))
 }

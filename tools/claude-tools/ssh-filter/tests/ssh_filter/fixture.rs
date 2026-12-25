@@ -186,15 +186,18 @@ impl Filter {
     }
 
     pub(crate) fn request(&self, body: &[u8]) -> u8 {
-        let reply = self.exchange(&string(body));
+        // Kept open until the reply, since a prompt takes a half-closed client for one that left.
+        let mut conn = UnixStream::connect(&self.sock).unwrap();
+        let mut len = [0; 4];
 
-        assert!(reply.len() >= 5, "{reply:?}");
-        assert_eq!(
-            u32::from_be_bytes(reply[..4].try_into().unwrap()) as usize,
-            reply.len() - 4
-        );
+        conn.write_all(&string(body)).unwrap();
+        conn.read_exact(&mut len).unwrap();
 
-        reply[4]
+        let mut reply = vec![0; u32::from_be_bytes(len) as usize];
+
+        conn.read_exact(&mut reply).unwrap();
+
+        reply[0]
     }
 
     pub(crate) fn assert_passes(&self, body: &[u8]) {

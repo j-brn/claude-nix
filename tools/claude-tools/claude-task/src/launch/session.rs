@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::checks::Launch;
-use crate::files::replace;
+use crate::files::{display_path, replace};
 use crate::launcher::Launcher;
 use crate::record::{Record, environment};
 use crate::tmux::run_socket;
@@ -52,6 +52,11 @@ impl Launcher {
             return Err("could not write the launch record");
         }
 
+        // Passed without a meta session too, since the child may live on into a launcher that has one.
+        let mut display = OsString::from("CLAUDE_PROMPT_DISPLAY=");
+
+        display.push(display_path(&self.run));
+
         let status = Command::new(&self.tmux)
             .arg("-S")
             .arg(run_socket(&self.run))
@@ -59,17 +64,9 @@ impl Launcher {
             .arg(&self.child_tmux_conf)
             .args(["new-session", "-d", "-s", &session, "-x", "200", "-y", "50"])
             .args(["-e", "CLAUDE_JAIL_TMUX=1"])
-            .args(self.display.iter().flat_map(|display| {
-                let mut path = OsString::from("CLAUDE_PROMPT_DISPLAY=");
-
-                path.push(display);
-                [
-                    "-e".into(),
-                    path,
-                    "-e".into(),
-                    format!("CLAUDE_PROMPT_ORIGIN={session}").into(),
-                ]
-            }))
+            .arg("-e")
+            .arg(display)
+            .args(["-e", &format!("CLAUDE_PROMPT_ORIGIN={session}")])
             .arg("--")
             .arg(&self.claude_task)
             .arg("child")

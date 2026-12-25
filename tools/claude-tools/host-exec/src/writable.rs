@@ -23,7 +23,8 @@ impl Writable {
         }
     }
 
-    pub(crate) fn describe(&self) -> String {
+    /// The directories in printable ASCII, each once and with the home directory as `~`.
+    pub(crate) fn describe(&self) -> Vec<String> {
         let home = env::var_os("HOME").map(PathBuf::from);
         let mut roots: Vec<String> = Vec::new();
 
@@ -46,7 +47,7 @@ impl Writable {
             }
         }
 
-        roots.join(", ")
+        roots
     }
 
     pub(crate) fn safe_env(&self) -> Vec<(OsString, OsString)> {
