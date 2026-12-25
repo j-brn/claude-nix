@@ -57,11 +57,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797922446,
-        "narHash": "sha256-SZdvzBC2NojcmHN39bh2T5XKN48IPHe7uboYh5/JNy8=",
+        "lastModified": 1798161316,
+        "narHash": "sha256-Nmoa37qqO1I2+4YWZHPG4nKY/aS9oJ9EkOFk3pPhmE0=",
         "owner": "j-brn",
         "repo": "crane-cargo",
-        "rev": "dbb5456cfc5d8382fdd66d3bf9688f67849fc9cc",
+        "rev": "c9e325774d5c5d0c2e6890c7d70b2b7390878152",
         "type": "github"
       },
       "original": {
