@@ -8,7 +8,9 @@ SOCK=$ROOT/sock
 FALSE=$(type -P false)
 readonly CONF ROOT SOCK FALSE
 t() { tmux -u -S "$SOCK" "$@"; }
-trap 't kill-server 2>/dev/null || true; rm -rf -- "$ROOT"' EXIT
+# The server of the child session the view attaches to.
+c() { tmux -u -S "$ROOT/child" "$@"; }
+trap 't kill-server 2>/dev/null || true; c kill-server 2>/dev/null || true; rm -rf -- "$ROOT"' EXIT
 fail() { echo "jail-meta-tmux.test.sh: $*" >&2; exit 1; }
 wait_for() { for _ in {1..300}; do "$@" && return; sleep 0.1; done; return 1; }
 
@@ -26,6 +28,7 @@ exec 3<>"$ROOT/in"
 # With false as default-shell, a pane command run through a shell would not start the program.
 TERM=xterm-256color script -qfec "stty cols 120 rows 40; exec tmux -u -S $SOCK -f $CONF \
   set-option -g default-shell $FALSE ';' new-session -d -s app+api -- $ROOT/rec main ';' \
+  set-option -F -t =app+api: @claude-pane '#{pane_id}' ';' \
   set-option -t =app+api: mouse on ';' set-option -t =app+api: key-table meta ';' attach-session -t =app+api:" /dev/null \
   <"$ROOT/in" >"$ROOT/client.log" 2>&1 &
 attached() { [[ $(t list-clients -F '#{session_name}' 2>/dev/null) == app+api ]]; }
@@ -263,11 +266,10 @@ for n in 150 125 170 119 160; do
 done
 
 f12 app; viewed app
-t kill-window -t =app+api:0
-press app
+kill -- "$(t display-message -p -t "$main" '#{pane_pid}')"
 gone() { ! t has-session -t =app+api 2>/dev/null; }
-wait_for gone || fail "F12 without window 0 did not end the session"
-t has-session -t =app || fail "the server is gone after F12 ended the meta session"
+wait_for gone || fail "Claude's exit with the panel and the view open did not end the session"
+t has-session -t =app || fail "the server is gone after Claude's exit ended the meta session"
 
 # The client has moved to app but kept the meta table, which drops the next key; a switch
 # resets the table.
@@ -300,3 +302,24 @@ sleep 1
 in_mode '=app:' 0 || fail "a release or the wheel with the mouse off entered copy-mode"
 printf 'off\r' >&3
 wait_for grep -qx off "$ROOT/other.keys" || fail "a key typed with the mouse off missed the pane: $(cat -v -- "$ROOT/other.keys")"
+
+# The view closes with the last client of the server, which here leaves from another session.
+c -f "$CONF" new-session -d -s child -- sleep 1000
+t new-session -d -s meta -- sleep 1000
+t new-window -d -t =meta:1 -- env -u TMUX tmux -S "$ROOT/child" attach-session -t =child:
+t set-option -w -t =meta:1 remain-on-exit on
+TERM=xterm-256color script -qfec "stty cols 120 rows 40; exec tmux -u -S $SOCK attach-session -t =root:" /dev/null \
+  <"$ROOT/in" >"$ROOT/second.log" 2>&1 &
+clients() { [[ $("$1" list-clients | wc -l) == "$2" ]]; }
+wait_for clients t 2 || fail "no second client attached: $(cat -- "$ROOT/second.log")"
+wait_for clients c 1 || fail "the view did not attach to the child"
+t detach-client -t "$client"
+wait_for clients t 1 || fail "the first client did not detach"
+sleep 1
+clients c 1 || fail "the view closed with a client left"
+kill -s KILL -- "$!"
+wait_for clients t 0 || fail "the second client outlived its terminal"
+wait_for clients c 0 || fail "the view outlived the last client"
+timeout 10 tmux -u -S "$SOCK" wait-for claude-task-draw || fail "the closed view did not signal claude-task-draw"
+[[ $(t list-windows -a -F '#{session_name}:#{window_index}' | paste -sd ' ') == 'app:0 meta:0 root:0' ]] \
+  || fail "windows after the last client left: $(t list-windows -a)"

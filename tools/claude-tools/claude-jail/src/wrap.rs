@@ -39,6 +39,8 @@ pub(crate) fn wrap(
         .arg("--")
         .arg(exe)
         .arg(config_path)
+        .args([";", "set-option", "-F"])
+        .args(host_service::CLAUDE_PANE)
         .args([";", "set-option", "mouse", "on"])
         .exec();
 

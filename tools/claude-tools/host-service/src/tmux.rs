@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs::DirBuilder;
 use std::io::IsTerminal;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::{env, fs, io};
@@ -18,6 +19,11 @@ pub const TMUX_ENV: [&str; 5] = [
     "CLAUDE_PROMPT_DISPLAY",
     "CLAUDE_PROMPT_ORIGIN",
 ];
+
+/// The option and value that name the pane of a new session as Claude's, whose exit ends the
+/// session. `set-option -F` sets them after the command to run in the same tmux call, so tmux
+/// knows the pane before it can see it exit.
+pub const CLAUDE_PANE: [&str; 2] = ["@claude-pane", "#{pane_id}"];
 
 /// The prompt mode from `CLAUDE_PROMPT` (empty counts as unset) or `configured`, when it is
 /// `terminal` or `dialog`.
@@ -42,11 +48,13 @@ pub fn wraps(prompt: &str) -> bool {
 }
 
 /// The tmux command that starts a session on a private server socket in `<runtime>/claude-tmux`,
-/// after sweeping stale sockets and argument files there. The caller appends the command to run.
+/// after sweeping stale sockets and argument files there. The caller appends the command to run
+/// and the `set-option` of [`CLAUDE_PANE`].
 ///
 /// # Errors
 ///
-/// Fails when that directory is not private to this user.
+/// Fails when that directory is not private to this user or a running server has the socket of
+/// `pid`.
 pub fn private_tmux(
     tmux: impl AsRef<OsStr>,
     conf: &str,
@@ -62,7 +70,7 @@ pub fn private_tmux(
         ));
     }
 
-    sweep(&dir, pid);
+    sweep(&dir, pid)?;
 
     let mut command = Command::new(tmux);
 
@@ -84,36 +92,59 @@ pub fn private_dir(dir: &Path) -> bool {
     })
 }
 
-// A file named after `pid` itself was left by an earlier process.
-fn sweep(dir: &Path, pid: u32) {
+// Files named after `pid` itself were left by an earlier process. A server outlives the client
+// it is named after, so its socket is stale only once nothing listens on it. A starting server
+// does not listen yet either, but its client still runs, so that is checked first.
+fn sweep(dir: &Path, pid: u32) -> Result<(), String> {
     for path in fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
     {
-        let stale = path
-            .extension()
-            .is_some_and(|extension| extension == "sock" || extension == "args")
-            && path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .is_some_and(|stem| {
-                    !stem.is_empty()
-                        && stem.bytes().all(|byte| byte.is_ascii_digit())
-                        && (stem == pid.to_string() || !Path::new("/proc").join(stem).exists())
-                });
+        let Some(stem) = path
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .filter(|stem| !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_digit()))
+        else {
+            continue;
+        };
+        let own = stem == pid.to_string();
+
+        if !own && Path::new("/proc").join(stem).exists() {
+            continue;
+        }
+
+        let stale = match path.extension().and_then(OsStr::to_str) {
+            Some("args") => true,
+            Some("sock") => match UnixStream::connect(&path) {
+                Ok(_) if own => {
+                    return Err(format!(
+                        "{path:?} belongs to a session that is still running; launch again."
+                    ));
+                }
+                Ok(_) => false,
+                Err(e) => e.kind() == io::ErrorKind::ConnectionRefused,
+            },
+            _ => false,
+        };
 
         if stale {
             let _ = fs::remove_file(&path);
         }
     }
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::net::UnixListener;
     use std::process;
+
+    use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, bind, socket};
 
     use super::*;
 
@@ -195,11 +226,61 @@ mod tests {
             fs::write(dir.join(name), "").unwrap();
         }
 
-        sweep(&dir, 7);
+        sweep(&dir, 7).unwrap();
 
         let kept = names.clone().map(|name| dir.join(name).exists());
 
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(kept, [false, false, false, true, true, true, true]);
+    }
+
+    #[test]
+    fn sweep_removes_only_sockets_nothing_listens_on() {
+        let dir = fs::canonicalize(env::temp_dir())
+            .unwrap()
+            .join(format!("host-service-sockets-{}", process::id()));
+        let parent = std::os::unix::process::parent_id();
+        let sock = |name: u32| dir.join(format!("{name}.sock"));
+        let (outlived, dead, looped) = (sock(999_999_997), sock(999_999_998), sock(999_999_999));
+        let (own, starting) = (sock(7), sock(parent));
+
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+
+        let _outlived = UnixListener::bind(&outlived).unwrap();
+
+        drop(UnixListener::bind(&dead).unwrap());
+        drop(UnixListener::bind(&own).unwrap());
+        // Connecting fails with another error than a refusal.
+        symlink(&looped, &looped).unwrap();
+
+        // Bound but not listening, as a server is for a moment while its client waits.
+        let bound = socket(
+            AddressFamily::Unix,
+            SockType::Stream,
+            SockFlag::empty(),
+            None,
+        )
+        .unwrap();
+
+        bind(bound.as_raw_fd(), &UnixAddr::new(&starting).unwrap()).unwrap();
+
+        let swept = sweep(&dir, 7);
+        let kept = [&outlived, &dead, &looped, &own, &starting]
+            .map(|path| path.symlink_metadata().is_ok());
+        let _own = UnixListener::bind(&own).unwrap();
+        let refused = sweep(&dir, 7);
+        let own_kept = own.exists();
+
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(swept, Ok(()));
+        assert_eq!(kept, [true, false, true, false, true]);
+        assert_eq!(
+            refused,
+            Err(format!(
+                "{own:?} belongs to a session that is still running; launch again."
+            ))
+        );
+        assert!(own_kept);
     }
 }

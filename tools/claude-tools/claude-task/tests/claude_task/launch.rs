@@ -365,7 +365,11 @@ fn a_second_launcher_for_a_live_task_exits() {
     std::io::Read::read_to_string(&mut second.stderr.take().unwrap(), &mut stderr).unwrap();
 
     assert_eq!(status.code(), Some(1));
-    assert_eq!(stderr, "claude-task: another launcher serves task demo\n");
+    assert_eq!(
+        stderr,
+        "claude-task: another launcher serves task demo; claude-attach attaches to a running \
+         session\n"
+    );
     assert_eq!(
         l.exchange(b"{\"launch\":[]}\n"),
         reply(&[], &[("", "empty request")])

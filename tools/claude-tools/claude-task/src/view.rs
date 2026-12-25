@@ -72,8 +72,8 @@ pub(crate) fn view(args: View) -> Result<(), String> {
     Err(format!("{}: {error}", args.tmux.display()))
 }
 
-// A pane that never exits would keep the meta session alive after Claude, since panes do not
-// remain on exit; so the panel ends once it is alone in its window or the launcher is gone.
+// The panel ends once it is alone in its window or the launcher is gone, since nothing writes its
+// text any more.
 pub(crate) fn show_panel(args: Panel) -> Result<(), String> {
     check_task(&args.task)?;
 

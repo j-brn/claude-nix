@@ -8,11 +8,12 @@ let
 
   # A server started with -f carries on past a line it rejects; source-file exits 1 on it.
   # show-hooks lists every hook name, so the names without commands are dropped.
-  checkedTmuxConf = name: conf: expected: pkgs.runCommand name { nativeBuildInputs = [ jail-tmux ]; } ''
+  checkedTmuxConf = name: conf: expected: pkgs.runCommand name { nativeBuildInputs = [ jail-tmux pkgs.util-linux ]; } ''
     tmux -S "$TMPDIR/s" -f /dev/null start-server \; source-file ${conf}
     keys=$(tmux -S "$TMPDIR/t" -f ${conf} start-server \; list-keys \; show-hooks -g \; show-hooks -gw | sed '/^[a-z-]*$/d' | tr -s ' ')
     expected=${lib.escapeShellArg expected}
     [[ "$keys" == "$expected" ]] || { echo "key bindings and hooks: $keys (expected: $expected)" >&2; exit 1; }
+    ${pkgs.bash}/bin/bash ${../tools/jail-tmux.test.sh} ${conf}
     cp -- ${conf} "$out"
   '';
   metaTmuxConf = let conf = pkgs.concatText "claude-jail-meta-tmux.conf" [ ../tools/jail-tmux.conf ../tools/jail-meta-tmux.conf ];
@@ -30,7 +31,8 @@ in {
     bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
     bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
     bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
-    bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }'';
+    bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
+    pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"'';
   jail-task-tmux-conf = checkedTmuxConf "claude-jail-task-tmux.conf"
     (pkgs.concatText "claude-jail-task-tmux.conf" [ ../tools/jail-tmux.conf ../tools/jail-task-tmux.conf ])
     ''
@@ -43,7 +45,8 @@ in {
       bind-key -T prefix n switch-client -n
       bind-key -T prefix p switch-client -p
       bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
-      bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }'';
+      bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
+      pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"'';
   # list-keys prints every table and show-hooks every global hook, so any other binding, in root
   # or elsewhere, or any other hook fails the check.
   jail-meta-tmux-conf = checkedTmuxConf "claude-jail-meta-tmux.conf" metaTmuxConf
@@ -60,5 +63,7 @@ in {
       bind-key -T meta WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
       bind-key -T root MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -M }
       bind-key -T root WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
+      client-detached[0] if-shell -F "#{==:#{L:x},}" { run-shell -C "#{S:#{?#{!=:#{session_windows},1},kill-window -t #{session_id}:1 ;,}}" ; wait-for -S claude-task-draw }
+      pane-exited[0] run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,}}"
       window-resized[0] if-shell -F "#{&&:#{==:#{window_index},0},#{!=:#{@task},}}" { if-shell -F "#{!=:#{window_panes},1}" { if-shell -F "#{e|<:#{window_width},120}" { run-shell -C "#{P:#{?pane_input_off,kill-pane -t #{pane_id} ;,}}" } { run-shell -C "#{P:#{?pane_input_off,resize-pane -t #{pane_id} -x #{?#{e|>:#{window_width},200},60,30%} ;,}}" } } { if-shell -F "#{&&:#{e|>=:#{window_width},120},#{!=:#{@panel},hidden},#{!:#{pane_input_off}}}" { run-shell -C "split-window -h -d -l #{?#{e|>:#{window_width},200},60,30%} -t :0 -- '#{@claude-task}' panel --tmux '#{@tmux}' '#{@task}' ; select-pane -d -t ':0.{right-of}'" } } }'';
 }

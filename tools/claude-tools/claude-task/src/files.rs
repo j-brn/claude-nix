@@ -135,7 +135,9 @@ pub(crate) fn lock(path: &str, task: &str) -> Result<Flock<File>, String> {
         .map_err(|e| format!("{path}: {e}"))?;
 
     Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|(_, e)| match e {
-        Errno::EWOULDBLOCK => format!("another launcher serves task {task}"),
+        Errno::EWOULDBLOCK => format!(
+            "another launcher serves task {task}; claude-attach attaches to a running session"
+        ),
         e => format!("{path}: {e}"),
     })
 }

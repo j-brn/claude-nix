@@ -74,6 +74,8 @@ impl Launcher {
             .arg(&self.claude_task)
             .arg("child")
             .arg(&record)
+            .args([";", "set-option", "-F", "-t", &format!("={session}:")])
+            .args(host_service::CLAUDE_PANE)
             .args([";", "set", "-t", &format!("={session}:"), "prefix", "C-b"])
             .args([
                 ";",

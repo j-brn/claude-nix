@@ -57,6 +57,8 @@ pub(crate) fn wrap(
         host_service::private_tmux(&config.tmux, &config.tmux_conf, runtime, process::id())?
             .arg("--")
             .args(tail)
+            .args([";", "set-option", "-F"])
+            .args(host_service::CLAUDE_PANE)
             // Only this session gets the launcher's strip and the view key, not the prompt
             // sessions beside it.
             .args([";", "set-option", "status", "on"])

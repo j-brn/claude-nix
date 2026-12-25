@@ -410,7 +410,8 @@ fn a_second_start_for_a_live_task_is_refused() {
     assert_eq!(second.status.code(), Some(1));
     assert_eq!(
         text(&second.stderr),
-        "claude-task: another launcher serves task demo\n"
+        "claude-task: another launcher serves task demo; claude-attach attaches to a running \
+         session\n"
     );
 
     fs::write(fx.file("claude-release"), "").unwrap();
@@ -438,7 +439,10 @@ fn a_second_start_for_a_live_named_task_shows_its_name_and_id() {
     assert_eq!(second.status.code(), Some(1));
     assert_eq!(
         text(&second.stderr),
-        format!("claude-task: another launcher serves task alpha ({GENERATED})\n")
+        format!(
+            "claude-task: another launcher serves task alpha ({GENERATED}); claude-attach \
+             attaches to a running session\n"
+        )
     );
 
     fs::write(fx.file("claude-release"), "").unwrap();
