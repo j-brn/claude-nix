@@ -74,8 +74,8 @@ The jail narrows what a session can write. It does not control everything a host
 - An approved `host-run` command runs with your full rights and can tamper with later prompts.
 - The host command broker drops variables such as `KUBECONFIG` that name jail-writable paths, which in a discovery task include the whole projects directory. An approved command can then hit its default target.
 - Terminals that reorder right-to-left text can show a command differently from what runs. Deny it if unsure.
-- The reason an SSH or `host-run` prompt shows is written by the session and is not checked.
-- Rows of a `host-run` prompt that start with `»` are quoted text, such as the command, directory and reason.
+- The reason an SSH, `host-run` or `jail-job` prompt shows is written by the session and is not checked.
+- Rows of a `host-run` or `jail-job` prompt that start with `»` are quoted text, such as the command, directory and reason.
 - A terminal prompt starts with Allow selected, so Enter approves it once no key has arrived for a second. A prompt also takes over the terminal while you type in the F9 shell, so look at the screen before Enter.
 - The session's screen that a prompt can show is the one from when the prompt appeared.
 - A terminal that attaches to a `claude-meta` session, sends Enter and disconnects within some tens of milliseconds can still answer a prompt open in a child's view (F12).
@@ -83,11 +83,22 @@ The jail narrows what a session can write. It does not control everything a host
 ## Sessions and the host shell
 
 - A session outlives its terminals and keeps its SSH agent filter, host command broker and network until Claude exits.
-- The F9 shell has your rights and starts in a directory the jail can write, or in your home directory when that one was moved or replaced by a symlink. Your shell configuration runs there before you type anything. A prompt such as starship runs `git status`, which runs a filter command from a `.git` that the jail made in the subdirectory the session was launched in. direnv, once you allowed the `.envrc`, loads files under `.direnv` that the jail can write.
+- The F9 shell has your rights and starts in a directory the jail can write, or in your home directory when that one was moved or replaced by a symlink. Your shell configuration runs there before you type anything. A prompt such as starship runs `git status`, which runs a filter command from a `.git` that the jail made in the subdirectory the session was launched in. direnv, once you allowed the `.envrc`, loads files under `.direnv` that the jail can write. That code has your rights, and so root where `sudo` asks for no password.
 - The shell and what runs in it end when Claude exits, which the jail can cause at any time, so run nothing there that must not be interrupted.
 - Text you copy from Claude's pane into the shell runs with your rights.
 - While no shell is open, Claude's pane has no label, so Claude can draw a shell and its label too. Trust a shell only after you pressed F9 and see both labels.
 - The jail's tmux has `escape-time 0`, so on a slow link a function key that arrives in parts can be typed as text into the active pane, also the host shell. An outer tmux of yours with `escape-time 0` can cause the same.
+
+## Jobs
+
+- A `jail-job` job keeps the repository, the jail's cache, the extra paths, the network, docker and the GPU until it ends, also after its session has ended.
+- The approval covers the command string, not the files it runs, which can change before and after you approve it.
+- Every session rooted in the same directory as the job (a worktree counts separately) that has `jail-job` can read its log and stop it without a prompt. The log is untrusted.
+- When systemd does not report a job's end, the 14 days it is kept count from the time of its log file, which the job can change.
+- Containers a job starts survive `jail-job stop`.
+- A job reaches the forwarded MCP ports, so it can read all the GitLab token covers.
+- Stopping `claude-egress` removes the egress filter from running jobs too.
+- A job can make a `.git` in a repository root that has none, also after its session has ended, as a session can.
 
 ## Cross-repository tasks
 

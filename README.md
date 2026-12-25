@@ -19,13 +19,14 @@ Keep your user and its groups out of `nix.settings.trusted-users`, since the jai
 
 - `claude`: starts Claude Code in the jail.
 - `claude-meta [<task> [<repo>...]]`: starts a task across several repositories; `--from <handoff>` plans from a handoff, `--list` lists tasks, `--clear` deletes finished ones (needs `claude.task.enable`, which the profile sets).
-- `claude-attach [<word>]`, `claude-attach <task> <session>`: lists the running sessions, also over SSH, and attaches to the number you enter. `<word>`, the start of a repository or task name, or a task id or socket pid, narrows the list, and a single match attaches at once. `prompt` marks a session where a host prompt waits; `working` and `idle` are guesses.
+- `claude-attach [<word>]`, `claude-attach <task> <session>`: lists the running sessions, also over SSH, and attaches to the number you enter. It also lists the jobs of all repositories; a job's number follows its log, and Ctrl-C returns to the list while the job goes on. `<word>`, the start of a repository, task or job name, or a task id or socket pid, narrows the list, and a single running session or job opens at once. `prompt` marks a session where a host prompt waits; `working` and `idle` are guesses.
 - `claude-gateway login [claude|codex|antigravity|kimi|kimi-ai|xai]`: signs the model gateway in to a provider, `claude` by default.
 - `claude-gateway usage`: prints account limits and the usage resets of Claude accounts.
 - `claude-gateway reset <account> [<grant>]`: uses up one usage reset for good, after you confirm it in a terminal. `<account>` is the account name `usage` shows, or an email that only one account has.
 - `claude-gateway key`: creates the gateway's client key without a login.
 - `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees and unused cargo output under `<dir>`; a timer also runs it hourly on `claude.projectsDir`.
 - `host-run --reason '<what it does and what for>' '<command>'`: inside the jail, runs a command on the host after you approve it; the reason is 10 to 120 printable ASCII characters.
+- `jail-job start --name <name> --reason '<what it does and what for>' '<command>'`, `jail-job list`, `jail-job logs <name> [-n N]`, `jail-job stop <name>`: inside the jail, runs work that outlives the session, such as a model training, after you approve `start` on the host ([Jobs](#jobs)).
 - `ssh`, `scp`, `sftp`, `rsync`: inside the jail, log in as any user to a host in `claude.jail.knownHosts`. You approve each login, and a hook asks the session for a reason in `CLAUDE_SSH_REASON`.
 - `graphify`: queries a graph of the repository, which the profile builds in `graphify-out/` in the background at session start; git ignores it only where `programs.git.enable` is on.
 
@@ -39,6 +40,18 @@ A `claude` or `claude-meta` started in a terminal runs in a private tmux.
 - A host prompt shows in an attached terminal and moves to the one that attached last. With none attached it waits, within `claude.jail.promptTimeout`.
 
 With `CLAUDE_PROMPT=dialog` or `claude.jail.promptMode = "dialog"`, or when stdin, stdout or stderr is not a terminal, a `claude` or `claude-meta` gets no tmux of its own: it ends with its terminal, is not listed and has no F8 or F9. Child sessions always run in the task's tmux.
+
+## Jobs
+
+A job is a command in a jail of its own that keeps running after its session has ended. There is no restart and no queue. A job does not survive a reboot, and survives your logout only with linger.
+
+- It starts in the current directory, after a host prompt, and `start` returns once it runs with its network. The prompt for the longest command and reason needs a terminal of about 50 rows. A name is 1 to 32 of `a-z`, `0-9` and `-`, not starting with `-`; the command is one line of up to 1000 printable ASCII characters. The prompt, the job's record and the journal show the command, so put no secret in it.
+- It gets the repository with a read-only `.git` (no commit, no fetch), the jail's `~/.cache`, `claude.jail.extraBindPaths` except entries that overlap `~/.claude-mem`, `/nix`, docker, the filtered network, `claude.jail.env` and `passEnv`, and the GPU when the session has it. An `LD_*` variable of `passEnv` is always empty in a job; put such a value into the command itself (e.g. `LD_LIBRARY_PATH=… python train.py`). Programs found only through `~/.nix-profile` are missing in a job. It has no terminal, `~/.claude`, `~/.claude.json`, SSH agent, `host-run` or gateway key.
+- It ends with its command, and processes the command leaves behind are then killed at once; or on `stop`: every process gets SIGTERM, and SIGKILL after 120 s. The program needs its own SIGTERM handler to save its state. A stopped job normally shows `exited 143`; a program started with `exec`, or a command with its own TERM trap, that ends with 0 after `stop` shows `unknown`, since systemd unloads the unit.
+- `list`, `logs` and `stop` cover the jobs of this repository, meaning of the directory the session's jail is rooted in, so a worktree counts separately; `stop` needs no prompt. `logs` prints the last 40 lines, at most 200 and 16 KiB. A name is free again once its job has ended, and then means the newest job of that name.
+- Meta and child sessions cannot use `jail-job`, and `CLAUDE_HOST_EXEC=off` turns it off. A child session can start in a repository where a job runs; the launch prompt names the job. A child launch is refused when a job starts while its launch prompt is open, and can be requested again.
+- When a session ends, it names the jobs of its repository that still run. Records and logs are in `~/.local/state/claude-job`; finished ones are kept for at least 14 days after the end systemd reports, or without that after the time of the log file, which the job itself can change. A log is not rotated. A repository that is, contains or lies below that directory is refused, also for sessions.
+- The journal has starts and stops under `claude-host-exec`, and network errors under `claude-jail-net`.
 
 ## Launch variables
 
