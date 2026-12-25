@@ -33,10 +33,12 @@ pub(crate) fn sibling(name: &str) -> String {
 
 const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> '@base@/systemctl.log'
+[ -z "${LD_LIBRARY_PATH+set}" ] || echo "$*" >> '@base@/systemctl-ld.log'
 case "$*" in
   "is-active --quiet "*) [ ! -e "@base@/down-$3" ] ;;
   "--user start claude-gateway") [ ! -e '@base@/down-start' ] ;;
-  "--user show -P MainPID "*) echo 0 ;;
+  "--user show -P MainPID "*) cat '@base@/main.pid' 2>/dev/null || echo 0 ;;
+  "--user show --timestamp=unix claude-job-"*) cat '@base@/states' ;;
 esac
 "#;
 const FAKE_SYSTEMD_CAT: &str = r#"#!/bin/sh
@@ -99,6 +101,7 @@ fn launch_config(base: &Path, home: &Path, tmux: &test_support::Tmux) -> serde_j
         "sshConfig": "/store/ssh_config",
         "knownHosts": base.join("known_hosts"),
         "claude": "/store/claude",
+        "waitForRoute": "/store/wait-for-route",
         "hostRunBin": "/store/host-run/bin",
         "zenity": fake(base, "zenity", FAKE_UNUSED),
         "tmux": tmux.path(),
@@ -208,14 +211,34 @@ impl Launch {
         fs::write(self.base.join(name), "").unwrap();
     }
 
+    pub(crate) fn config_path(&self) -> PathBuf {
+        self.base.join("config.json")
+    }
+
+    /// The broker's options that let it start jobs.
+    pub(crate) fn job_options(&self) -> String {
+        format!(
+            "--launcher {} --config {} --systemctl {}",
+            fs::canonicalize(CLAUDE_JAIL).unwrap().display(),
+            self.config_path().display(),
+            self.base.join("systemctl").display()
+        )
+    }
+
     pub(crate) fn command(&self) -> Command {
-        let config = self.base.join("config.json");
+        let mut command = self.launcher();
+
+        command.arg(self.config_path()).args(&self.args);
+
+        command
+    }
+
+    /// `claude-jail` without arguments, in the environment of a launch.
+    pub(crate) fn launcher(&self) -> Command {
         let mut command = Command::new(CLAUDE_JAIL);
 
-        fs::write(&config, self.config.to_string()).unwrap();
+        fs::write(self.config_path(), self.config.to_string()).unwrap();
         command
-            .arg(&config)
-            .args(&self.args)
             .current_dir(&self.cwd)
             .stdout(File::create(self.base.join("stdout")).unwrap())
             .stderr(File::create(self.base.join("stderr")).unwrap());
@@ -316,9 +339,14 @@ impl Launch {
 
 impl Drop for Launch {
     fn drop(&mut self) {
-        let run = self.read("run.pid").trim().parse().ok();
+        let started = ["run.pid", "main.pid"].map(|name| self.read(name).trim().parse().ok());
 
-        for pid in self.helpers().into_iter().map(|(pid, _)| pid).chain(run) {
+        for pid in self
+            .helpers()
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .chain(started.into_iter().flatten())
+        {
             signal(pid, Signal::SIGKILL);
         }
 

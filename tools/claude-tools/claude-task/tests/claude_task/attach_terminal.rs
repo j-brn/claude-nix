@@ -147,21 +147,27 @@ impl Terminal {
         self.script.stdin.as_mut().unwrap().write_all(keys).unwrap();
     }
 
+    fn shown(&self) -> String {
+        String::from_utf8_lossy(&fs::read(&self.log).unwrap()).replace("\r\n", "\n")
+    }
+
+    /// Waits until `text` was shown.
+    pub(crate) fn shows(&self, text: &str) {
+        assert!(
+            wait_until(|| self.shown().contains(text), WAIT),
+            "{text:?}: {:?}",
+            self.shown()
+        );
+    }
+
     /// What was shown since the question before, once it is asked for the `count`th time.
     pub(crate) fn asked(&self, count: usize) -> String {
-        let shown = || String::from_utf8_lossy(&fs::read(&self.log).unwrap()).into_owned();
-
         assert!(
-            wait_until(|| shown().matches(QUESTION).count() >= count, WAIT),
+            wait_until(|| self.shown().matches(QUESTION).count() >= count, WAIT),
             "{}",
-            shown()
+            self.shown()
         );
-        shown()
-            .replace("\r\n", "\n")
-            .split(QUESTION)
-            .nth(count - 1)
-            .unwrap()
-            .into()
+        self.shown().split(QUESTION).nth(count - 1).unwrap().into()
     }
 }
 

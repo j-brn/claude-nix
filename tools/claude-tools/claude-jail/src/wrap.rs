@@ -11,7 +11,6 @@ use std::process;
 
 use crate::config::Config;
 use crate::exit::{fail, fatal};
-use crate::repository::session_name;
 
 // The arguments travel in a file, so tmux's command parser never sees them.
 pub(crate) fn wrap(
@@ -45,7 +44,9 @@ pub(crate) fn wrap(
         .args([";", "set-option", "-F"])
         .args(host_service::CLAUDE_PANE)
         .args([";", "set-option", host_service::CLAUDE_NAME])
-        .arg(host_service::tmux_word(session_name(git_root, home)))
+        .arg(host_service::tmux_word(host_service::session_name(
+            git_root, home,
+        )))
         .args([";", "set-option", "mouse", "on"])
         .exec();
 

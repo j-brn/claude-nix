@@ -39,7 +39,22 @@ let
   context = config.programs.claude-code.context;
   contextFile = if lib.isString context then pkgs.writeText "CLAUDE.md" context else context;
 
-  # claude-jail attaches pasta only after the unit has its netns, so claude waits for the default route.
+  # claude-jail attaches pasta only after the unit has its netns, so claude and the command of a job wait for the default route.
+  # The trap is for a job, where this is process 1 and would ignore a stop.
+  waitForRoute = pkgs.writeShellScript "claude-wait-for-route" ''
+    set -euo pipefail
+    trap 'exit 143' TERM
+
+    i=0
+
+    until ${pkgs.gnugrep}/bin/grep -q $'^[^\t]*\t00000000\t' /proc/net/route; do
+      (( ++i < 50 )) || { printf '%s\n' "Fatal: no default route in the jail after 10 s." >&2; exit 1; }
+      ${pkgs.coreutils}/bin/sleep 0.2
+    done
+
+    exec "$@"
+  '';
+
   claudeWithLoop = pkgs.symlinkJoin {
     name = "claude-code-${claude-code.version}";
     paths = [ claude-code ];
@@ -54,12 +69,7 @@ let
         printf '%s\n' "\$*" >&2
       }
 
-      i=0
-
-      until ${pkgs.gnugrep}/bin/grep -q \$'^[^\t]*\t00000000\t' /proc/net/route; do
-        (( ++i < 50 )) || { err "Fatal: no default route in the jail after 10 s."; exit 1; }
-        ${pkgs.coreutils}/bin/sleep 0.2
-      done
+      ${waitForRoute}
 
       if [[ -n "\''${CLAUDE_GATEWAY_KEY_FILE:-}" ]]; then
         ANTHROPIC_AUTH_TOKEN=\$(<"\$CLAUDE_GATEWAY_KEY_FILE")
@@ -85,6 +95,7 @@ let
     sshConfig = "${jailSshConfig}";
     knownHosts = "${jailKnownHosts}";
     claude = "${claudeWithLoop}/bin/claude";
+    waitForRoute = "${waitForRoute}";
     hostRunBin = "${p.host-run}/bin";
     zenity = "${pkgs.zenity}/bin/zenity";
     tmux = "${p.jail-tmux}/bin/tmux";
@@ -256,7 +267,7 @@ in {
       hostExecMode = mkOption {
         type = types.enum [ "on" "off" ];
         default = "on";
-        description = "Whether the jail gets the broker that host-run talks to; `CLAUDE_HOST_EXEC` overrides it for one launch. `on` lets the session run host commands that you approve, `off` does not.";
+        description = "Whether the jail gets the broker that host-run talks to; `CLAUDE_HOST_EXEC` overrides it for one launch. `on` lets the session run host commands and start jobs that you approve, `off` does not.";
       };
       promptMode = mkOption {
         type = types.enum [ "terminal" "dialog" ];
@@ -271,7 +282,7 @@ in {
       env = mkOption {
         type = types.attrsOf quotable;
         default = { };
-        description = "Environment variables set in every jailed session.";
+        description = "Environment variables set in every jailed session and job.";
       };
       presets.anthropic.env = mkOption {
         type = types.attrsOf quotable;
@@ -286,7 +297,7 @@ in {
       passEnv = mkOption {
         type = types.listOf (types.strMatching identifier);
         default = [ ];
-        description = "Environment variables passed from the launching shell into the jail, empty when unset.";
+        description = "Environment variables passed from the launching shell into the jail and the jobs it starts, empty when unset. A job gets none that names an agent, a socket, the gateway or a task, and an `LD_*` variable is always empty in it.";
       };
       httpsFetch = mkOption {
         type = types.attrsOf (types.either (types.listOf (types.strMatching hostOrOwner)) (types.submodule {
@@ -312,7 +323,7 @@ in {
         type = types.listOf (types.addCheck (types.strMatching "[A-Za-z0-9._/-]+")
           (path: !lib.any (c: c == "" || c == "." || c == "..") (lib.splitString "/" path)));
         default = [ ];
-        description = "Directories relative to the home directory that the jail can write, created when missing; the launcher refuses an entry that passes through a symlink, is not a directory, or overlaps the projects directory, `~/.local/state/claude-task` or a path the jail binds itself, such as `~/.cache`, `~/.claude` or `~/.config/git`.";
+        description = "Directories relative to the home directory that the jail can write, created when missing; the launcher refuses an entry that passes through a symlink, is not a directory, or overlaps the projects directory, `~/.local/state/claude-task`, `~/.local/state/claude-job` or a path the jail binds itself, such as `~/.cache`, `~/.claude` or `~/.config/git`. A job gets them too, except `~/.claude-mem`.";
       };
     };
 

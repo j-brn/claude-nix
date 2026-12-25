@@ -9,7 +9,7 @@ use std::process::Command;
 use std::{env, fs};
 
 use anyhow::Context;
-use host_service::task;
+use host_service::{task, without_ld};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -28,6 +28,7 @@ pub(crate) struct Config {
     pub(crate) ssh_config: String,
     pub(crate) known_hosts: String,
     pub(crate) claude: String,
+    pub(crate) wait_for_route: String,
     pub(crate) host_run_bin: String,
     pub(crate) zenity: String,
     pub(crate) tmux: String,
@@ -82,7 +83,7 @@ pub(crate) struct GitConfig {
 
 impl Config {
     pub(crate) fn systemctl(&self, args: &[&str]) -> bool {
-        Command::new(&self.systemctl)
+        without_ld(&mut Command::new(&self.systemctl))
             .args(args)
             .status()
             .is_ok_and(|status| status.success())

@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use host_service::task;
+use host_service::{job, task};
 
 use crate::config::Config;
 use crate::exit::fatal;
@@ -85,29 +85,7 @@ pub(crate) fn git_root(
             ))
         });
 
-    if holds(&git_root, home) {
-        fatal("refusing to launch from HOME, since this would expose everything.");
-    }
-
-    if let Some(projects_dir) = config
-        .projects_dir
-        .as_ref()
-        .filter(|dir| holds(&git_root, dir))
-    {
-        fatal(&format!(
-            "refusing to launch from {git_root:?}, since it is or contains the projects \
-             directory {projects_dir:?}."
-        ));
-    }
-
-    if let Some(task_root) = task_root.filter(|task_root| {
-        role != "meta" && (holds(&git_root, task_root) || git_root.starts_with(task_root))
-    }) {
-        fatal(&format!(
-            "refusing to launch from {git_root:?}, since it is, contains or lies below the task \
-             root {task_root:?}."
-        ));
-    }
+    refuse_root(config, role, &git_root, home, task_root);
 
     if role == "child" && git_root != cwd {
         fatal(&format!(
@@ -117,6 +95,61 @@ pub(crate) fn git_root(
     }
 
     (git_root, root)
+}
+
+/// Refuses a root that would give the jail the home directory, the projects directory, other tasks
+/// or the records of the jobs.
+pub(crate) fn refuse_root(
+    config: &Config,
+    role: &str,
+    git_root: &Path,
+    home: &Path,
+    task_root: Option<&Path>,
+) {
+    if holds(git_root, home) {
+        fatal("refusing to launch from HOME, since this would expose everything.");
+    }
+
+    if let Some(projects_dir) = config
+        .projects_dir
+        .as_ref()
+        .filter(|dir| holds(git_root, dir))
+    {
+        fatal(&format!(
+            "refusing to launch from {git_root:?}, since it is or contains the projects \
+             directory {projects_dir:?}."
+        ));
+    }
+
+    if let Some(task_root) = task_root.filter(|task_root| {
+        role != "meta" && (holds(git_root, task_root) || git_root.starts_with(task_root))
+    }) {
+        fatal(&format!(
+            "refusing to launch from {git_root:?}, since it is, contains or lies below the task \
+             root {task_root:?}."
+        ));
+    }
+
+    let jobs = job_root(home);
+
+    if jobs.starts_with(git_root) || git_root.starts_with(&jobs) {
+        fatal(&format!(
+            "refusing to launch from {git_root:?}, since it is, contains or lies below the job \
+             root {jobs:?}."
+        ));
+    }
+}
+
+/// The real path of the job root, which the first job creates.
+pub(crate) fn job_root(home: &Path) -> PathBuf {
+    resolved(&home.join(job::ROOT))
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => path.to_path_buf(),
+    })
 }
 
 // Git is not run, since core.worktree in the jail-writable .git/config would choose the

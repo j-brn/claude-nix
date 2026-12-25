@@ -12,6 +12,7 @@ use crate::config::{Config, fetch_mode, host_exec_mode, prompt_mode, ssh_mode, t
 use crate::exit::{fail, fatal};
 use crate::gpu::gpu_nodes;
 use crate::jail::Jail;
+use crate::job::name_running;
 use crate::mcp_servers::refuse_undeclared_mcp_servers;
 use crate::mounts::Mounts;
 use crate::preset::preset;
@@ -69,11 +70,12 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         config: &config,
         config_path: config_path.to_path_buf(),
         exe,
-        pid,
+        id: pid.to_string(),
         home,
         cwd,
         rt: runtime.join("claude-net").join(&unit),
         unit,
+        job: None,
         path: env::var_os("PATH").unwrap_or_default(),
         pass_env: config.passed_env(),
         bind: mounts.bind,
@@ -97,7 +99,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         tmux,
         meta_roots.as_deref(),
     );
-    run(&config, &jail, &args);
+    run(&config, &jail, &args, &git_root);
 }
 
 fn start_services(
@@ -136,10 +138,9 @@ fn start_services(
             .collect();
 
         jail.host_sock = start_host_broker(
-            jail.config,
+            jail,
             git_root,
             runtime,
-            &jail.unit,
             &sources,
             tmux,
             meta.and(git_root.file_name()),
@@ -149,7 +150,7 @@ fn start_services(
     }
 }
 
-fn require_egress(config: &Config) {
+pub(crate) fn require_egress(config: &Config) {
     for unit in ["claude-egress", "claude-onlink"] {
         if !config.systemctl(&["is-active", "--quiet", unit]) {
             fatal(&format!(
@@ -159,7 +160,7 @@ fn require_egress(config: &Config) {
     }
 }
 
-fn runtime_dir() -> PathBuf {
+pub(crate) fn runtime_dir() -> PathBuf {
     let Some(runtime) = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) else {
         eprintln!("claude-jail: XDG_RUNTIME_DIR: parameter null or not set");
         process::exit(127);
@@ -168,7 +169,7 @@ fn runtime_dir() -> PathBuf {
     PathBuf::from(runtime)
 }
 
-fn run(config: &Config, jail: &Jail, args: &[OsString]) -> ! {
+fn run(config: &Config, jail: &Jail, args: &[OsString], git_root: &Path) -> ! {
     let mut run = jail.systemd_run(args).spawn().unwrap_or_else(|e| {
         eprintln!("claude-jail: {}: {e}", config.systemd_run);
         process::exit(127);
@@ -179,6 +180,8 @@ fn run(config: &Config, jail: &Jail, args: &[OsString]) -> ! {
     let status = run
         .wait()
         .unwrap_or_else(|e| fail(&format!("systemd-run: {e}")));
+
+    name_running(config, &jail.home, git_root);
 
     process::exit(
         status

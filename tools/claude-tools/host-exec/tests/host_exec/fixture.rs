@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 use std::{env, fs, process};
 
 use test_support::{
-    Log, Served, Tmux, WAIT, Zenity, bash, listening, short_socket_dir, unique, wait_until,
+    Log, Served, Tmux, WAIT, Zenity, bash, install_executable, listening, short_socket_dir, unique,
+    wait_until,
 };
 
 pub(crate) const UNIT: &str = "claude-jail-test";
@@ -16,6 +17,33 @@ pub(crate) const REASON: &str = "Check the host for the test";
 pub(crate) const DENIED: &str = "host-run: denied or not answered in time\n";
 type Reply = (Option<i32>, String, String);
 type Run = (i32, String, String);
+
+/// Starts a job as `job CONFIG JOB-DIR`: notes its arguments and environment, runs `launch` when a
+/// test wrote it and makes the job's unit run.
+const FAKE_LAUNCHER: &str = r#"#!@bash@
+printf '%s\n' "$@" > '@base@/launcher.argv'
+env -0 > '@base@/launcher.env'
+id=${3##*/}
+if [[ -e '@base@/launch' ]]; then source '@base@/launch'; fi
+echo 'active running 0 0' > "@base@/claude-job-$id.service"
+"#;
+
+/// Answers `show` from the file of each unit, whose fifth word is the time its command ended, notes
+/// every other call and the environment of each, and fails when `fail` exists.
+const FAKE_SYSTEMCTL: &str = r#"#!@bash@
+env -0 > "@base@/systemctl-$2.env"
+if [[ -e '@base@/fail' ]]; then exit 1; fi
+if [[ $2 != show ]]; then echo "$*" >> '@base@/systemctl.argv'; exit; fi
+for unit; do
+  if [[ $unit != claude-job-* ]]; then continue; fi
+  state='inactive dead 0 0'
+  if [[ -e "@base@/$unit" ]]; then state=$(< "@base@/$unit"); fi
+  read -r active sub code status ended <<< "$state"
+  printf 'Id=%s\nActiveState=%s\nSubState=%s\n' "$unit" "$active" "$sub"
+  printf 'ExecMainCode=%s\nExecMainStatus=%s\n' "$code" "$status"
+  printf 'ExecMainExitTimestamp=%s\n\n' "$ended"
+done
+"#;
 
 pub(crate) struct Broker {
     pub(crate) root: PathBuf,
@@ -34,7 +62,7 @@ impl Broker {
     pub(crate) fn spawn(bash_path: &Path, setup: impl FnOnce(&Path, &mut Command)) -> Self {
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(unique("host-exec"));
 
-        for name in ["root", "extra", "other"] {
+        for name in ["root", "extra", "other", "home"] {
             fs::create_dir_all(base.join(name)).unwrap();
         }
 
@@ -46,6 +74,24 @@ impl Broker {
         let tmux = Tmux::install(&base);
         let mut command = Command::new(HOST_EXEC);
 
+        for (name, script) in [("launcher", FAKE_LAUNCHER), ("systemctl", FAKE_SYSTEMCTL)] {
+            let script = script
+                .replace("@bash@", &bash().to_string_lossy())
+                .replace("@base@", &base.to_string_lossy());
+
+            install_executable(&base.join(name), &script);
+        }
+
+        fs::write(
+            base.join("config.json"),
+            r#"{
+                "extraBindPaths": [".claude-mem", "data", ".claude-mem/logs"],
+                "passEnv": ["PYTHONPATH", "LD_LIBRARY_PATH", "TMUX", "UNSET"],
+                "bash": "/store/bash"
+            }"#,
+        )
+        .unwrap();
+
         command
             .arg("serve")
             .arg("--zenity")
@@ -54,11 +100,18 @@ impl Broker {
             .arg(PROMPT_TIMEOUT)
             .arg("--bash")
             .arg(bash_path)
+            .arg("--launcher")
+            .arg(base.join("launcher"))
+            .arg("--config")
+            .arg(base.join("config.json"))
+            .arg("--systemctl")
+            .arg(base.join("systemctl"))
             .arg(&sock)
             .arg(UNIT)
             .arg(&root)
             .arg(base.join("extra"))
             .env("DISPLAY", ":test")
+            .env("HOME", base.join("home"))
             .env("XDG_RUNTIME_DIR", &sockets)
             .stdin(Stdio::null())
             .stdout(Stdio::piped());

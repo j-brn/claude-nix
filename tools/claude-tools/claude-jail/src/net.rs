@@ -1,5 +1,6 @@
 //! `claude-jail net` attaches pasta to the jail's network namespace and relays each live
-//! JetBrains `/ide` port into it until the jail's main process exits or a signal arrives.
+//! JetBrains `/ide` port into it until the jail's main process exits or a signal arrives; with
+//! `--no-ide` it only attaches pasta.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +62,9 @@ impl Drop for Relay {
 #[derive(Parser)]
 #[command(bin_name = "claude-jail net")]
 struct Cli {
+    /// Exits once pasta is attached, without a relay for the JetBrains `/ide` ports.
+    #[arg(long)]
+    no_ide: bool,
     config: PathBuf,
     runtime_dir: PathBuf,
     #[arg(value_parser = pid)]
@@ -69,7 +73,7 @@ struct Cli {
 
 struct Net {
     config: Config,
-    ide: PathBuf,
+    ide: Option<PathBuf>,
     rt: PathBuf,
     jail: Pid,
     owner: OwnedFd,
@@ -91,10 +95,14 @@ impl Net {
             bail!("pasta failed: {status}");
         }
 
+        // pasta runs on in the background until the jail's main process is gone.
+        let Some(ide) = &self.ide else {
+            return Ok(());
+        };
         let mut relays: BTreeMap<u16, Relay> = BTreeMap::new();
 
         while is_alive(self.jail) {
-            let live = live_ports(&self.ide);
+            let live = live_ports(ide);
 
             for &port in &live {
                 if let Entry::Vacant(slot) = relays.entry(port) {
@@ -200,7 +208,7 @@ impl Net {
 pub(crate) fn main(args: &[OsString]) -> ! {
     let args = Cli::parse_from(args);
     let rt = args.runtime_dir.as_path();
-    let result = net(&args.config, rt, args.jail_pid);
+    let result = net(&args.config, rt, args.jail_pid, !args.no_ide);
 
     match fs::remove_dir_all(rt) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -217,7 +225,7 @@ pub(crate) fn main(args: &[OsString]) -> ! {
     process::exit(0);
 }
 
-fn net(config: &Path, rt: &Path, jail: Pid) -> anyhow::Result<()> {
+fn net(config: &Path, rt: &Path, jail: Pid, ide: bool) -> anyhow::Result<()> {
     let mut wake = host_service::shutdown_signals().context("signals")?;
     let config: Config = crate::config::load(config)?;
     let home = env::var_os("HOME").context("HOME is not set")?;
@@ -227,7 +235,7 @@ fn net(config: &Path, rt: &Path, jail: Pid) -> anyhow::Result<()> {
 
     Net {
         config,
-        ide: Path::new(&home).join(".claude/ide"),
+        ide: ide.then(|| Path::new(&home).join(".claude/ide")),
         rt: rt.to_path_buf(),
         jail,
         owner: owner(jail).context("the jail's user namespace")?,
@@ -326,7 +334,7 @@ mod tests {
                 forward_tcp: "29000-29999,18317".into(),
                 dns_forward: "169.254.1.1".into(),
             },
-            ide: "/home/u/.claude/ide".into(),
+            ide: None,
             rt: "/run/user/1000/claude-net/claude-jail-7".into(),
             jail: Pid::from_raw(4242),
             owner: File::open("/dev/null").unwrap().into(),

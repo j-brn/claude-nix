@@ -2,6 +2,7 @@ mod fake_programs;
 mod home;
 mod invocation;
 mod jail_units;
+mod jobs;
 mod launcher;
 mod processes;
 mod requests;
@@ -14,6 +15,7 @@ pub(crate) use invocation::{
     INHERITED_TASK_ENV, PROMPT_ENV, TASK, TASK_LAUNCH, TASK_STATUS, TMUX_CONF,
 };
 pub(crate) use jail_units::{block, session_unit, unit};
+pub(crate) use jobs::{add_job, job_unit, set_job_state};
 pub(crate) use launcher::{Fixture, Launcher, discovery_with_claude_json, hold_prompt, trusted};
 pub(crate) use processes::{accepts, answered, answered_while_open, on_terminal, text, wait_child};
 pub(crate) use requests::{

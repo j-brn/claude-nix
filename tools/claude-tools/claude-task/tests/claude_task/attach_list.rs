@@ -144,7 +144,7 @@ fn without_a_terminal_the_list_is_printed_once() {
     assert_eq!((code, out.as_str()), (Some(1), ""));
     assert_eq!(
         err,
-        "claude-task: no running session matches \"none\\u001b\"\n"
+        "claude-task: no running session and no job matches \"none\\u001b\"\n"
     );
 }
 
@@ -197,7 +197,7 @@ fn servers_that_are_gone_or_hang_hide_no_session_and_cost_one_timeout() {
         (
             Some(1),
             "No answer from pid 2, pid 3, pid 4, task beta.\n".into(),
-            "claude-task: no running session matches \"2\"\n".into()
+            "claude-task: no running session and no job matches \"2\"\n".into()
         )
     );
 }

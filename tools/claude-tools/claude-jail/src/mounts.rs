@@ -4,10 +4,13 @@ use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 
+use host_service::job;
+
 use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::{Access, Kind, guard, identify, open_path};
-use crate::repository::git_entries;
+use crate::repository::{git_entries, whole_git};
+use crate::root::job_root;
 use crate::task_binds::TaskBinds;
 
 fn reserved_paths() -> impl Iterator<Item = &'static str> {
@@ -59,6 +62,58 @@ impl Mounts {
             bind,
             read_only,
             held: identify(held),
+        }
+    }
+
+    /// What a job binds: the repository with a read-only `.git`, the jail's cache, the extra paths and
+    /// the store.
+    pub(crate) fn job(
+        config: &Config,
+        home: &Path,
+        (root, root_file): (&Path, File),
+        had_git: bool,
+        task_root: Option<&Path>,
+    ) -> Self {
+        let projects = config
+            .projects_dir
+            .as_ref()
+            .and_then(|dir| fs::canonicalize(dir).ok());
+        let (source, cache_file) = guard(home.join(".cache/claude-jail"), Kind::Dir);
+        let cache = home.join(".cache");
+        let git = whole_git(root);
+
+        // The user approved a job that cannot write to it, and this one could make its own.
+        if had_git && git.is_none() {
+            fatal("the repository's .git is gone since the approval.");
+        }
+
+        let entries: Vec<&str> = config
+            .extra_bind_paths
+            .iter()
+            .map(String::as_str)
+            .filter(|entry| job::gets_extra(entry))
+            .collect();
+        let extra = extra_binds(&entries, home, task_root, projects.as_deref());
+
+        Self {
+            bind: [
+                (root.to_path_buf(), root.to_path_buf()),
+                (source, cache.clone()),
+            ]
+            .into_iter()
+            .chain(extra.iter().map(|(path, _)| (path.clone(), path.clone())))
+            .collect(),
+            read_only: [PathBuf::from("/nix")]
+                .into_iter()
+                .chain(git.iter().map(|(path, _)| path.clone()))
+                .collect(),
+            held: identify(
+                [(root.to_path_buf(), root_file), (cache, cache_file)]
+                    .into_iter()
+                    .chain(git)
+                    .chain(extra)
+                    .collect(),
+            ),
         }
     }
 }
@@ -132,7 +187,8 @@ fn held_binds(
         )
         .chain(claude_entries(home))
         .collect();
-    let extra = extra_binds(config, home, task_root, projects);
+    let entries: Vec<&str> = config.extra_bind_paths.iter().map(String::as_str).collect();
+    let extra = extra_binds(&entries, home, task_root, projects);
     let tagged = |access| move |(path, file)| (path, file, access);
 
     guarded
@@ -172,7 +228,7 @@ fn claude_entries(home: &Path) -> Vec<(PathBuf, File, Access)> {
 }
 
 fn extra_binds(
-    config: &Config,
+    entries: &[&str],
     home: &Path,
     task_root: Option<&Path>,
     projects: Option<&Path>,
@@ -183,7 +239,9 @@ fn extra_binds(
         ))
     };
 
-    for entry in &config.extra_bind_paths {
+    let jobs = job_root(home);
+
+    for entry in entries {
         if let Some(reserved) = reserved_paths().find(|reserved| {
             Path::new(entry).starts_with(reserved) || Path::new(reserved).starts_with(entry)
         }) {
@@ -191,8 +249,7 @@ fn extra_binds(
         }
     }
 
-    config
-        .extra_bind_paths
+    entries
         .iter()
         .map(|entry| {
             let path = home.join(entry);
@@ -205,10 +262,14 @@ fn extra_binds(
             };
             let real = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok();
 
-            if let Some(other) = [task_root, projects].into_iter().flatten().find(|other| {
-                real.as_ref()
-                    .is_none_or(|real| real.starts_with(other) || other.starts_with(real))
-            }) {
+            if let Some(other) = [task_root, projects, Some(&jobs)]
+                .into_iter()
+                .flatten()
+                .find(|other| {
+                    real.as_ref()
+                        .is_none_or(|real| real.starts_with(other) || other.starts_with(real))
+                })
+            {
                 refuse(&path, other);
             }
 
@@ -247,8 +308,10 @@ mod tests {
     use host_service::task;
 
     #[test]
-    fn the_task_root_is_reserved() {
-        assert!(reserved_paths().any(|path| path == task::ROOT));
+    fn the_task_root_and_the_job_root_are_reserved() {
+        for root in [task::ROOT, job::ROOT] {
+            assert!(reserved_paths().any(|path| path == root), "{root}");
+        }
     }
 
     #[test]

@@ -8,13 +8,14 @@ bash_guard=$1/claude-bash-guard
 for cmd in 'git commit -m x' 'git push' 'sudo nixos-rebuild switch' 'home-manager switch' 'terraform apply' 'deploy' 'ls && git push' \
   'git -C /x commit -m y' 'git -c a=b commit' 'if true; then git push; fi' 'env FOO=1 git push' $'ls;\tgit push' \
   "host-run --reason 'check the host' 'true'" 'cd /x && host-run id' "CLAUDE_SSH_REASON='commit package x' git commit -m x" \
-  "CLAUDE_SSH_REASON='commit package x' git push" 'CLAUDE_SSH_REASON="push the fix" git push'; do
+  "CLAUDE_SSH_REASON='commit package x' git push" 'CLAUDE_SSH_REASON="push the fix" git push' \
+  "jail-job start --name train --reason 'train the model' 'python train.py'"; do
   out=$(bash_input "$cmd" | "$bash_guard")
   printf '%s\n' "$out" | jq -e '.hookSpecificOutput.hookEventName == "PreToolUse" and .hookSpecificOutput.permissionDecision == "deny"' >/dev/null ||
     fail "bash guard did not deny '$cmd': $out"
 done
 for cmd in 'git status' 'echo git commit' 'terraform plan' 'nix build' 'git commit-graph write' 'git -C /x status' 'echo host-run' \
-  "FOO='a b' git status"; do
+  "FOO='a b' git status" 'jail-job list' 'jail-job logs start' 'jail-job stop train'; do
   out=$(bash_input "$cmd" | "$bash_guard")
   [[ -z "$out" ]] || fail "bash guard denied '$cmd': $out"
 done

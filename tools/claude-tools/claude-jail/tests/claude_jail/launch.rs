@@ -88,10 +88,12 @@ fn runs_claude_in_the_jail_with_both_helpers() {
             ),
             format!(
                 "-t claude-host-exec {} serve --zenity {} --tmux {} --prompt-timeout 60 --bash \
-                 /store/bash {host} {unit} {repo} {repo} {cache} {writable} {agent}",
+                 /store/bash {} {host} {unit} {repo} {repo} \
+                 {cache} {writable} {agent}",
                 sibling("host-exec"),
                 f.base.join("zenity").display(),
                 f.tmux.path().display(),
+                f.job_options(),
             ),
         ]
     );

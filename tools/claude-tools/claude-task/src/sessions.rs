@@ -6,9 +6,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, thread};
 
+use host_service::job::{Record, short_time};
 use host_service::task;
 
 use crate::files::{held, run_dir, run_root};
+use crate::jobs;
 use crate::list::{root_dirs, task_name};
 use crate::request::slug_form;
 use crate::tmux::{MAX_TMUX_OUTPUT, is_child, task_socket};
@@ -91,21 +93,29 @@ impl Session {
     }
 }
 
-/// The sessions `word` names exactly, or else those it is a prefix of; `id` is the id of the task
-/// that `word` names.
-pub(crate) fn matching(sessions: Vec<Session>, word: &str, id: Option<&str>) -> Vec<Session> {
-    let (exact, mut others): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|session| {
+/// Keeps the sessions and jobs `word` names exactly, or else those it is a prefix of; `id` is the
+/// id of the task that `word` names.
+pub(crate) fn keep_matching(
+    home: &Path,
+    sessions: &mut Vec<Session>,
+    jobs: &mut Vec<Record>,
+    word: &str,
+    id: Option<&str>,
+) {
+    let session_is = |session: &Session| {
         session.named(word, |name, word| name == word)
             || session.names().any(|name| Some(name) == id)
             || session.pid.is_some_and(|pid| pid.to_string() == word)
-    });
+    };
+    let job_is = |job: &Record| jobs::named(job, home, |name| name == word);
 
-    if !exact.is_empty() {
-        return exact;
+    if sessions.iter().any(session_is) || jobs.iter().any(job_is) {
+        sessions.retain(session_is);
+        jobs.retain(job_is);
+    } else {
+        sessions.retain(|session| session.named(word, |name, word| name.starts_with(word)));
+        jobs.retain(|job| jobs::named(job, home, |name| name.starts_with(word)));
     }
-
-    others.retain(|session| session.named(word, |name, word| name.starts_with(word)));
-    others
 }
 
 /// The sessions whose tmux servers answer, in the order the list shows them: ordinary ones, then
@@ -265,10 +275,7 @@ fn state(prompt: bool, age: Option<u64>) -> String {
         _ if prompt => "prompt".into(),
         None => "idle".into(),
         Some(..=WORKING) => "working".into(),
-        Some(age @ ..60) => format!("idle {age}s"),
-        Some(age @ ..3600) => format!("idle {}m", age / 60),
-        Some(age @ ..86400) => format!("idle {}h", age / 3600),
-        Some(age) => format!("idle {}d", age / 86400),
+        Some(age) => format!("idle {}", short_time(age)),
     }
 }
 
@@ -404,6 +411,7 @@ fn number(id: &str, sigil: char) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::tests::record;
 
     fn session(task: Option<(&str, &str)>, pid: Option<u32>, name: &str) -> Session {
         Session {
@@ -495,9 +503,9 @@ mod tests {
 
     #[test]
     fn an_exact_match_wins_over_a_prefix() {
-        let hits = |word: &str, id: Option<&str>| -> Vec<u32> {
+        let kept = |word: &str, id: Option<&str>| -> (Vec<u32>, Vec<String>) {
             let alpha = Some(("alpha", "task-1211-1030"));
-            let sessions = vec![
+            let mut sessions = vec![
                 session(None, Some(1), "app"),
                 session(None, Some(12), "app-two"),
                 session(None, Some(123), "app-three"),
@@ -508,16 +516,23 @@ mod tests {
                 session(None, Some(7), "lib_x"),
             ];
 
-            matching(sessions, word, id)
-                .iter()
-                .map(|session| session.pid.unwrap_or(0))
-                .collect()
+            let mut jobs = vec![record("/c/app-two", "train"), record("/c/web", "app-th")];
+
+            keep_matching(Path::new("/c"), &mut sessions, &mut jobs, word, id);
+
+            (
+                sessions
+                    .iter()
+                    .map(|session| session.pid.unwrap_or(0))
+                    .collect(),
+                jobs.into_iter().map(|job| job.root).collect(),
+            )
         };
+        let hits = |word, id| kept(word, id).0;
 
         assert_eq!(hits("app", None), [1]);
         assert_eq!(hits("app-", None), [12, 123, 0]);
         assert_eq!(hits("app-two", None), [12, 0]);
-        assert_eq!(hits("app-th", None), [123]);
         assert_eq!(hits("alpha", None), [4, 0]);
         assert_eq!(hits("al", None), [4, 0]);
         assert_eq!(hits("task-1211-1030", None), [4, 0]);
@@ -528,5 +543,13 @@ mod tests {
         assert_eq!(hits("12", None), [12]);
         assert_eq!(hits("2", None), [0; 0]);
         assert_eq!(hits("other", None), [0; 0]);
+
+        let both = ["/c/app-two".to_owned(), "/c/web".into()];
+
+        assert_eq!(kept("app", None).1, [""; 0]);
+        assert_eq!(kept("app-", None), (vec![12, 123, 0], both.to_vec()));
+        assert_eq!(kept("app-two", None), (vec![12, 0], both[..1].to_vec()));
+        assert_eq!(kept("app-th", None), (vec![], both[1..].to_vec()));
+        assert_eq!(kept("tr", None), (vec![], both[..1].to_vec()));
     }
 }

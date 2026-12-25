@@ -246,6 +246,15 @@ impl Launcher {
         tmux_calls(&self.fx.short)
     }
 
+    /// The calls that asked the fake systemctl for the states of jobs.
+    pub(crate) fn states_calls(&self) -> Vec<String> {
+        fs::read_to_string(self.file("states-argv"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
     pub(crate) fn used(&self) -> Option<String> {
         fs::read_to_string(self.fx.root.join(format!("{TASK}.state/used"))).ok()
     }

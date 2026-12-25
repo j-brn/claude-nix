@@ -1,18 +1,28 @@
-//! The bind entries of the running jail units, as `systemctl show` prints them.
+//! The bind entries of the loaded jail and job units, as `systemctl show` prints them.
 
-/// The BindPaths entries of each unit in `systemctl show -p Id -p BindPaths` output, one list
-/// per unit, each as systemd prints it: `[-]source:destination[:rbind]`, unescaped. `None`
-/// unless every unit is one block of an `Id=claude-jail-<digits>.service` line and a
-/// `BindPaths=` line, in either order, blocks apart by one blank line and no Id twice.
-pub(super) fn bind_entries(output: &str) -> Option<Vec<Vec<&str>>> {
+use host_service::job;
+
+/// The BindPaths entries of each unit, as systemd prints them:
+/// `[-]source:destination[:rbind]`, unescaped.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Units {
+    pub(super) jails: Vec<Vec<String>>,
+    /// Each job's id with its entries; the unit of a job stays loaded after its command has ended.
+    pub(super) jobs: Vec<(String, Vec<String>)>,
+}
+
+/// The units in `systemctl show -p Id -p BindPaths` output. `None` unless every unit is one block
+/// of an `Id=` line with the name of a jail's unit, `claude-jail-<digits>.service`, or of a job's
+/// and a `BindPaths=` line, in either order, blocks apart by one blank line and no Id twice.
+pub(super) fn bind_entries(output: &str) -> Option<Units> {
     // systemd prints bind paths unescaped, so a path holding a newline can forge lines; any
     // output not of this shape is refused as a whole.
     if output.is_empty() {
-        return Some(Vec::new());
+        return Some(Units::default());
     }
 
     let mut ids = Vec::new();
-    let mut units = Vec::new();
+    let mut units = Units::default();
 
     for block in output.split("\n\n") {
         let (mut id, mut binds) = (None, None);
@@ -22,22 +32,30 @@ pub(super) fn bind_entries(output: &str) -> Option<Vec<Vec<&str>>> {
                 if binds.replace(value).is_some() {
                     return None;
                 }
-            } else if jail_id(line) && id.replace(line).is_none() && !ids.contains(&line) {
-                ids.push(line);
+            } else if let Some(unit) = line.strip_prefix("Id=")
+                && (is_jail(unit) || job::unit_id(unit).is_some())
+                && id.replace(unit).is_none()
+                && !ids.contains(&unit)
+            {
+                ids.push(unit);
             } else {
                 return None;
             }
         }
 
-        id?;
-        units.push(binds?.split_ascii_whitespace().collect());
+        let binds = binds?.split_ascii_whitespace().map(String::from).collect();
+
+        match job::unit_id(id?) {
+            Some(job) => units.jobs.push((job.into(), binds)),
+            None => units.jails.push(binds),
+        }
     }
 
     Some(units)
 }
 
-fn jail_id(line: &str) -> bool {
-    line.strip_prefix("Id=claude-jail-")
+fn is_jail(unit: &str) -> bool {
+    unit.strip_prefix("claude-jail-")
         .and_then(|rest| rest.strip_suffix(".service"))
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -100,11 +118,14 @@ mod tests {
                       Id=claude-jail-3.service\n\
                       \n\
                       Id=claude-jail-4.service\n\
-                      BindPaths=/c/d:/work";
-        let units = bind_entries(output).unwrap();
+                      BindPaths=/c/d:/work\n\
+                      \n\
+                      BindPaths=/c/e:/c/e:rbind\n\
+                      Id=claude-job-1766620800-42.service\n";
+        let Units { jails, jobs } = bind_entries(output).unwrap();
 
         assert_eq!(
-            units,
+            jails,
             [
                 vec!["/c/a:/c/a:rbind"],
                 vec!["-/c/b:/c/b:rbind", "/t.out/b:/t.out/b"],
@@ -113,13 +134,17 @@ mod tests {
             ]
         );
         assert_eq!(
-            units
+            jails
                 .iter()
                 .map(|unit| unit.iter().map(|entry| bind_source(entry)).collect())
                 .collect::<Vec<Vec<_>>>(),
             [vec!["/c/a"], vec!["/c/b", "/t.out/b"], vec![], vec!["/c/d"]]
         );
-        assert_eq!(bind_entries(""), Some(vec![]));
+        assert_eq!(
+            jobs,
+            [("1766620800-42".into(), vec!["/c/e:/c/e:rbind".into()])]
+        );
+        assert_eq!(bind_entries(""), Some(Units::default()));
     }
 
     #[test]
@@ -142,6 +167,13 @@ mod tests {
             "Id=claude-jail-x.service\nBindPaths=\n",
             "Id=claude-jail-1.scope\nBindPaths=\n",
             "Id=claude-net-1.service\nBindPaths=\n",
+            "Id=claude-job-1.service\nBindPaths=\n",
+            "Id=claude-job-1-x.service\nBindPaths=\n",
+            "Id=claude-job-1-2-3.service\nBindPaths=\n",
+            "Id=claude-job-1-2.scope\nBindPaths=\n",
+            "Id=claude-job-1-2.service\n",
+            "Id=claude-job-1-2.service\nBindPaths=\n\nId=claude-job-1-2.service\nBindPaths=\n",
+            "claude-job-1-2.service\nBindPaths=\n",
             "Id=claude-jail-1.service\r\nBindPaths=\n",
             "Id=claude-jail-1.service \nBindPaths=\n",
             " Id=claude-jail-1.service\nBindPaths=\n",
@@ -189,11 +221,11 @@ mod tests {
             format!("-{out}:{out}:rbind"),
         ] {
             let output = format!("Id=claude-jail-1.service\nBindPaths={binds_paths}\n");
-            let units = bind_entries(&output).unwrap();
+            let jails = bind_entries(&output).unwrap().jails;
 
-            assert!(binds(&units[0], out), "{binds_paths}");
+            assert!(binds(&jails[0], out), "{binds_paths}");
             assert_eq!(
-                binds_a_session(&units[0], session_out),
+                binds_a_session(&jails[0], session_out),
                 binds_paths.starts_with('-'),
                 "{binds_paths}"
             );
@@ -222,6 +254,10 @@ mod tests {
             (format!("{repo}/x\nBindPaths={out}:{out}"), None),
             (
                 format!("{repo}/a:/b {out}:{out}\n\nId=claude-jail-9.service\nBindPaths=/z"),
+                None,
+            ),
+            (
+                format!("{repo}/x\n\nId=claude-job-9-1.service\nBindPaths=/z"),
                 None,
             ),
             (format!("{repo}/x:rbind"), None),
@@ -265,7 +301,7 @@ mod tests {
 
                         parsed.insert(path.as_str());
                         assert!(
-                            units.iter().any(|unit| {
+                            units.jails.iter().any(|unit| {
                                 let exempt =
                                     binds_a_session(unit, |dir| dir.starts_with("/c/demo.out/"));
 

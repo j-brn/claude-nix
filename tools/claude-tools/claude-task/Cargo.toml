@@ -12,7 +12,7 @@ workspace = true
 clap.workspace = true
 host-prompt.workspace = true
 host-service.workspace = true
-nix = { workspace = true, features = ["dir", "fs", "process", "signal", "socket", "term", "user"] }
+nix = { workspace = true, features = ["dir", "fs", "poll", "process", "signal", "socket", "term", "user"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 

@@ -5,7 +5,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
 
-use host_service::{TMUX_ENV, json_string, printable, task};
+use host_service::{TMUX_ENV, json_string, printable, task, wrap_words};
+
+use crate::request::{WRAP, wrap};
 
 /// The directories the jail can write to, each as written and with its symlinks resolved.
 pub(crate) struct Writable {
@@ -23,8 +25,24 @@ impl Writable {
         }
     }
 
+    /// `sentence` for a prompt with the directories after it.
+    pub(crate) fn list_after(&self, sentence: &str) -> String {
+        let roots = self.describe();
+        let list = roots.join(", ");
+
+        // The jail can create a root whose name would begin a row anywhere in it.
+        if roots
+            .iter()
+            .any(|root| root.contains(' ') || root.len() > WRAP)
+        {
+            format!("{}\n{}", wrap_words(sentence, WRAP), wrap(&list))
+        } else {
+            wrap_words(&format!("{sentence} {list}."), WRAP)
+        }
+    }
+
     /// The directories in printable ASCII, each once and with the home directory as `~`.
-    pub(crate) fn describe(&self) -> Vec<String> {
+    fn describe(&self) -> Vec<String> {
         let home = env::var_os("HOME").map(PathBuf::from);
         let mut roots: Vec<String> = Vec::new();
 
@@ -55,15 +73,7 @@ impl Writable {
         // files into an approved command.
         env::vars_os()
             .filter_map(|(name, value)| {
-                // These point at the launcher's private tmux server, which an approved
-                // command must neither reach nor pass on to a claude it starts.
-                if name.to_str().is_some_and(|name| TMUX_ENV.contains(&name)) {
-                    None
-                } else if task::PREFIXES
-                    .iter()
-                    .any(|prefix| name.as_bytes().starts_with(prefix.as_bytes()))
-                {
-                    // A claude the command starts would take on the jail's task role.
+                if belongs_to_session(&name) {
                     None
                 } else if name == "PATH" {
                     Some((name, self.safe_path(value.as_bytes())))
@@ -113,6 +123,16 @@ impl Writable {
             .iter()
             .any(|root| lexical.starts_with(root) || real.starts_with(root))
     }
+}
+
+/// Whether the variable `name` ties a program to the session: to the launcher's private tmux server,
+/// which nothing the broker starts may reach or pass on, or to the jail's task role, which a claude
+/// it starts would take on.
+pub(crate) fn belongs_to_session(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| TMUX_ENV.contains(&name))
+        || task::PREFIXES
+            .iter()
+            .any(|prefix| name.as_bytes().starts_with(prefix.as_bytes()))
 }
 
 fn lexical(path: &Path) -> PathBuf {

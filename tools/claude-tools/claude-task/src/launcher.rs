@@ -25,6 +25,7 @@ pub(crate) struct Launcher {
     pub(crate) repos: Mutex<Vec<Repo>>,
     pub(crate) discovery: bool,
     pub(crate) root: String,
+    pub(crate) home: PathBuf,
     pub(crate) claude_json: PathBuf,
     pub(crate) projects: PathBuf,
     pub(crate) run: PathBuf,

@@ -21,6 +21,7 @@ pub(crate) enum Refusal {
     NoTerminal,
     Gone,
     Connections,
+    Name,
 }
 
 impl Refusal {
@@ -58,14 +59,49 @@ impl Refusal {
                 "undecided, no terminal could answer the prompt in time".into(),
             ),
             Self::Gone => ("gone", "client left during the prompt".into()),
-            Self::Connections => ("connections", "too many open host-run connections".into()),
+            Self::Name => (
+                "bad-name",
+                "the name must be 1 to 32 of a-z, 0-9 and -, and not start with -".into(),
+            ),
+            Self::Connections => ("connections", "too many open connections".into()),
         }
     }
 }
 
+/// One request line of a client.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Request {
+    Job(JobRequest),
+    Command(HostCommand),
+}
+
+/// What `jail-job` asks for.
+#[derive(Deserialize)]
+#[serde(tag = "job", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum JobRequest {
+    Start {
+        name: String,
+        cmd: String,
+        cwd: String,
+        #[serde(default)]
+        reason: String,
+    },
+    // With braces, since serde ignores unknown fields beside a tag without content.
+    List {},
+    Logs {
+        name: String,
+        lines: usize,
+    },
+    Stop {
+        name: String,
+    },
+}
+
+/// A shell string, the directory it is to run in and the session's reason.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub(crate) struct HostCommand {
     pub(crate) cmd: String,
     pub(crate) cwd: String,
     // Without one the request gets the refusal that states the rule, not "malformed request".

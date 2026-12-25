@@ -4,9 +4,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, io};
 
-use host_service::task;
+use host_service::{job, task};
 
-use super::bind_entries::{bind_entries, bind_source, binds, binds_a_session};
+use super::bind_entries::{Units, bind_entries, bind_source, binds, binds_a_session};
 use crate::launcher::Launcher;
 use crate::request::{Entry, Reply, brief_name, is_name, with_line};
 use crate::resolve::{Clash, Repo, candidate, check_repo};
@@ -19,6 +19,16 @@ pub(super) struct Launch<'a> {
     pub(super) new: bool,
     pub(super) brief_name: &'a str,
     pub(super) brief_path: String,
+    /// The jobs that run in the repository, as the prompt names them.
+    pub(super) jobs: Vec<Job>,
+}
+
+/// A running job.
+#[derive(PartialEq, Eq)]
+pub(super) struct Job {
+    id: String,
+    /// The name a session gave it, or its unit when it has no readable record.
+    pub(super) name: String,
 }
 
 impl Launch<'_> {
@@ -87,9 +97,12 @@ impl Launcher {
             ));
         }
 
-        let launches: Vec<Launch> = checked.into_iter().flatten().collect();
+        let mut launches: Vec<Launch> = checked.into_iter().flatten().collect();
+        let jobs = self.check_jails(&launches)?;
 
-        self.check_jails(&launches)?;
+        for (launch, jobs) in launches.iter_mut().zip(jobs) {
+            launch.jobs = jobs;
+        }
 
         Ok(launches)
     }
@@ -131,6 +144,7 @@ impl Launcher {
             new,
             brief_name: &entry.brief,
             brief_path: String::new(),
+            jobs: Vec::new(),
         };
         let session = launch.session();
 
@@ -175,42 +189,67 @@ impl Launcher {
         }
     }
 
-    pub(super) fn check_jails(&self, launches: &[Launch]) -> Result<(), Reply> {
+    /// Refuses `launches` when a jail runs in one of their repositories, and returns the jobs that
+    /// run in each.
+    pub(super) fn check_jails(&self, launches: &[Launch]) -> Result<Vec<Vec<Job>>, Reply> {
         let names: Vec<String> = launches.iter().map(Launch::name).collect();
         let names = names.iter().map(String::as_str);
-        let Some(units) = self.jail_binds() else {
+        let Some(units) = self.units() else {
             return Err(Reply::refusing(names, "systemctl failed"));
         };
         let reasons: Vec<Option<&'static str>> = launches
             .iter()
             .map(|launch| {
                 let out = self.out_dir(&launch.session());
-                let repo = Path::new(&launch.repo.path);
 
-                if units.iter().any(|unit| binds(unit, &out)) {
+                if units.jails.iter().any(|unit| binds(unit, &out)) {
                     return Some("its session already runs");
                 }
 
                 // A jail bound above the repository or inside it can write the child's work
                 // tree; only another session of the repository in this task may run there.
                 units
+                    .jails
                     .iter()
                     .filter(|unit| {
                         !binds_a_session(unit, |dir| self.session_out(dir, &launch.repo.slug))
                     })
-                    .flatten()
-                    .map(|entry| bind_source(entry))
-                    .filter(|source| !source.is_empty())
-                    .any(|source| repo.starts_with(source) || Path::new(source).starts_with(repo))
+                    .any(|unit| overlaps(unit, &launch.repo))
                     .then_some("a jail runs in the repository")
             })
             .collect();
 
-        if reasons.iter().all(Option::is_none) {
-            return Ok(());
+        if !reasons.iter().all(Option::is_none) {
+            return Err(Reply::refusing_each(names.zip(reasons)));
         }
 
-        Err(Reply::refusing_each(names.zip(reasons)))
+        launches
+            .iter()
+            .map(|launch| self.running_jobs(&units, &launch.repo))
+            .collect::<io::Result<_>>()
+            .map_err(|_| Reply::refusing(names, "systemctl failed"))
+    }
+
+    /// The jobs in `repo` whose command has not ended.
+    fn running_jobs(&self, units: &Units, repo: &Repo) -> io::Result<Vec<Job>> {
+        let ids: Vec<&str> = units
+            .jobs
+            .iter()
+            .filter(|(_, binds)| overlaps(binds, repo))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let states = job::states(Command::new(&self.systemctl), &ids, job::STATES_TIMEOUT)?;
+
+        Ok(ids
+            .into_iter()
+            .zip(states)
+            .filter(|(_, status)| status.state.runs())
+            .map(|(id, _)| Job {
+                name: job::Record::read(&job::dir(&self.home, id))
+                    .map_or_else(|_| job::unit(id), |record| record.name),
+                id: id.into(),
+            })
+            .collect())
     }
 
     fn check_brief(&self, session: &str, name: &str) -> Result<String, &'static str> {
@@ -232,12 +271,13 @@ impl Launcher {
         Ok(brief)
     }
 
-    pub(super) fn jail_binds(&self) -> Option<Vec<Vec<String>>> {
+    pub(super) fn units(&self) -> Option<Units> {
         let output = Command::new(&self.systemctl)
             .args([
                 "--user",
                 "show",
                 "claude-jail-*.service",
+                "claude-job-*.service",
                 "-p",
                 "Id",
                 "-p",
@@ -249,11 +289,16 @@ impl Launcher {
             .ok()
             .filter(|output| output.status.success())?;
 
-        bind_entries(&String::from_utf8_lossy(&output.stdout)).map(|units| {
-            units
-                .into_iter()
-                .map(|unit| unit.into_iter().map(String::from).collect())
-                .collect()
-        })
+        bind_entries(&String::from_utf8_lossy(&output.stdout))
     }
+}
+
+/// Whether a unit binds `repo`, a directory above it or one inside it.
+fn overlaps(unit: &[String], repo: &Repo) -> bool {
+    let repo = Path::new(&repo.path);
+
+    unit.iter()
+        .map(|entry| bind_source(entry))
+        .filter(|source| !source.is_empty())
+        .any(|source| repo.starts_with(source) || Path::new(source).starts_with(repo))
 }

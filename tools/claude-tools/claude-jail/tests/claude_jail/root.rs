@@ -185,6 +185,30 @@ fn launches_when_pwd_names_no_other_path() {
 }
 
 #[test]
+fn refuses_a_root_that_overlaps_the_job_root() {
+    for exists in [false, true] {
+        for below in ["", "claude-job", "claude-job/1-2"] {
+            let mut f = Launch::new();
+            let state = f.home.join(".local/state");
+            let jobs = state.join("claude-job");
+
+            fs::remove_dir_all(&f.task).unwrap();
+
+            if exists || !below.is_empty() {
+                fs::create_dir_all(jobs.join("1-2")).unwrap();
+            }
+
+            f.cwd = fs::canonicalize(state.join(below)).unwrap();
+            f.assert_refused(&format!(
+                "{NOT_A_REPOSITORY}Fatal: refusing to launch from {:?}, since it is, contains or \
+                 lies below the job root {jobs:?}.\n",
+                f.cwd
+            ));
+        }
+    }
+}
+
+#[test]
 fn refuses_a_root_that_holds_the_projects_dir() {
     let fatal = |root: &Path, projects_dir: &Path| {
         format!(

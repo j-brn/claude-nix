@@ -44,9 +44,23 @@ impl Launcher {
         let names: Vec<String> = launches.iter().map(Launch::name).collect();
         let names = || names.iter().map(String::as_str);
 
-        // A jail may have started in a repository while the prompt was open.
-        if let Err(reply) = self.check_jails(launches) {
-            return reply;
+        // A jail or job may have started in a repository while the prompt was open.
+        let jobs = match self.check_jails(launches) {
+            Ok(jobs) => jobs,
+            Err(reply) => return reply,
+        };
+        let unnamed: Vec<Option<&'static str>> = launches
+            .iter()
+            .zip(&jobs)
+            .map(|(launch, jobs)| {
+                jobs.iter()
+                    .any(|job| !launch.jobs.contains(job))
+                    .then_some("a job started in the repository during the prompt")
+            })
+            .collect();
+
+        if unnamed.iter().any(Option::is_some) {
+            return Reply::refusing_each(names().zip(unnamed));
         }
 
         if let Err(e) = private_dir(&self.run) {
@@ -79,9 +93,9 @@ impl Launcher {
         let deadline = Instant::now() + self.start_timeout;
 
         while !waiting.is_empty() {
-            if let Some(units) = self.jail_binds() {
+            if let Some(units) = self.units() {
                 waiting.retain(|(name, out)| {
-                    let up = units.iter().any(|unit| binds(unit, out));
+                    let up = units.jails.iter().any(|unit| binds(unit, out));
 
                     if up {
                         reply.started.push(name.clone());

@@ -1,7 +1,10 @@
 //! Child processes that inherit no descriptors and stop at a deadline.
 
+use std::env;
+use std::ffi::OsString;
 use std::io::Read;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -72,6 +75,22 @@ pub fn wait(
             }
         }
     }
+}
+
+/// Takes every `LD_*` variable from `command`, since one can name a directory that a jail can write
+/// to, from which the dynamic linker would load code into the host's program.
+pub fn without_ld(command: &mut Command) -> &mut Command {
+    let names: Vec<OsString> = env::vars_os()
+        .map(|(name, _)| name)
+        .chain(command.get_envs().map(|(name, _)| name.to_owned()))
+        .filter(|name| name.as_bytes().starts_with(b"LD_"))
+        .collect();
+
+    for name in names {
+        command.env_remove(name);
+    }
+
+    command
 }
 
 /// Marks every descriptor from 3 up close-on-exec; async-signal-safe, for `pre_exec` hooks.

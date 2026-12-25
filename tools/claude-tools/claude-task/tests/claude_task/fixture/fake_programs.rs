@@ -61,6 +61,19 @@ exit 0
 "#;
 
 pub(crate) const FAKE_SYSTEMCTL: &str = r#"#!@bash@
+if [[ " $* " == *' ActiveState '* ]]; then
+  printf '%s\n' "$*" >> '@base@/states-argv'
+  if [[ -e '@base@/states-fail' ]]; then exit 1; fi
+  if [[ -e '@base@/states-hang' ]]; then exec sleep 30; fi
+  for unit; do
+    [[ $unit == claude-job-* ]] || continue
+    state=(inactive dead 0 0)
+    if [[ -e "@base@/$unit" ]]; then read -ra state < "@base@/$unit"; fi
+    printf 'ExecMainCode=%s\nExecMainStatus=%s\nId=%s\nActiveState=%s\nSubState=%s\nExecMainExitTimestamp=\n\n' \
+      "${state[2]}" "${state[3]}" "$unit" "${state[0]}" "${state[1]}"
+  done
+  exit 0
+fi
 printf '%s\0' "$@" > '@base@/systemctl-argv'
 if [[ -e '@base@/systemctl-fail' ]]; then exit 1; fi
 if [[ -e '@base@/units' ]]; then printf '%s\n' "$(< '@base@/units')"; fi

@@ -2,13 +2,18 @@
 //! exits with its code, 128+N for signal N, or 125 when it did not run.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::{env, io, process};
 
 use clap::Parser;
-use host_service::{EXIT, NOT_RUN, STDOUT, json_string};
+use host_service::json_string;
 use nix::sys::signal::{SigHandler, Signal, signal};
+
+#[path = "../client.rs"]
+mod client;
+
+use client::{ask, fail};
+
+const NAME: &str = "host-run";
 
 #[derive(Parser)]
 struct Cli {
@@ -20,75 +25,36 @@ struct Cli {
     cmd: OsString,
 }
 
-fn fail(reason: &str) -> i32 {
-    let _ = io::stderr().write_all(format!("host-run: {reason}\n").as_bytes());
-
-    NOT_RUN
-}
-
-fn connect(path: &OsStr, cmd: &str, reason: &str) -> io::Result<UnixStream> {
-    let mut conn = UnixStream::connect(path)?;
-    let cwd = env::current_dir()?;
-    let request = format!(
-        "{{\"cmd\": {}, \"cwd\": {}, \"reason\": {}}}\n",
+fn request(cmd: &str, reason: &str) -> io::Result<String> {
+    Ok(format!(
+        "{{\"cmd\": {}, \"cwd\": {}, \"reason\": {}}}",
         json_string(cmd),
-        json_string(&cwd.to_string_lossy()),
+        json_string(&env::current_dir()?.to_string_lossy()),
         json_string(reason)
-    );
-
-    conn.write_all(request.as_bytes())?;
-
-    Ok(conn)
+    ))
 }
 
 fn run(cmd: &str, reason: Option<&OsStr>) -> i32 {
-    let path = env::var_os("CLAUDE_HOST_EXEC_SOCK").unwrap_or_default();
+    let sock = env::var_os("CLAUDE_HOST_EXEC_SOCK").unwrap_or_default();
 
-    if path.is_empty() {
-        return fail("host commands are disabled (CLAUDE_HOST_EXEC_SOCK is empty)");
+    if sock.is_empty() {
+        return fail(
+            NAME,
+            "host commands are disabled (CLAUDE_HOST_EXEC_SOCK is empty)",
+        );
     }
 
     let Some(reason) = reason else {
-        return fail("state a reason: host-run --reason '<what it does and what for>' '<command>'");
+        return fail(
+            NAME,
+            "state a reason: host-run --reason '<what it does and what for>' '<command>'",
+        );
     };
-    let conn = match connect(&path, cmd, &reason.to_string_lossy()) {
-        Ok(conn) => conn,
-        Err(e) => return fail(&format!("broker unreachable: {e}")),
-    };
-    let mut reader = BufReader::new(conn);
-    let mut head = [0; 5];
 
-    while reader.read_exact(&mut head).is_ok() {
-        let [tag, len @ ..] = head;
-        let mut payload = Vec::new();
-
-        if (&mut reader)
-            .take(u64::from(u32::from_be_bytes(len)))
-            .read_to_end(&mut payload)
-            .is_err()
-        {
-            break;
-        }
-
-        if let (EXIT, Ok(code)) = (tag, <[u8; 4]>::try_from(payload.as_slice())) {
-            return i32::from_be_bytes(code);
-        }
-
-        let written = if tag == STDOUT {
-            let mut out = io::stdout().lock();
-
-            out.write_all(&payload).and_then(|()| out.flush())
-        } else {
-            io::stderr().write_all(&payload)
-        };
-
-        if let Err(e) = written {
-            fail(&e.to_string());
-            return 1;
-        }
+    match request(cmd, &reason.to_string_lossy()) {
+        Ok(request) => ask(NAME, &sock, &request),
+        Err(e) => fail(NAME, &format!("current directory: {e}")),
     }
-
-    fail("broker closed the connection")
 }
 
 fn main() {

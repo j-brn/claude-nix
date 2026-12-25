@@ -139,6 +139,7 @@ fn bad_request_refused_without_prompt() {
                 .into_bytes(),
             "json",
         ),
+        (line(serde_json::json!(["list"])), "json"),
         (b"hello\n".to_vec(), "json"),
         ([vec![b'x'; 4999], b"\n".to_vec()].concat(), "length"),
     ];
@@ -295,7 +296,7 @@ fn connection_limit() {
 
     assert_eq!(
         b.exchange(&request("true", &b.root())),
-        reply(125, "", "host-run: too many open host-run connections\n")
+        reply(125, "", "host-run: too many open connections\n")
     );
     assert!(
         b.log.logged(&format!("{UNIT} refused reason=connections")),
@@ -391,6 +392,12 @@ fn usage() {
             timeout,
             "--bash",
             "b",
+            "--launcher",
+            "l",
+            "--config",
+            "c",
+            "--systemctl",
+            "s",
             "sock",
             "unit",
             "root",
@@ -400,7 +407,7 @@ fn usage() {
 
     for args in [
         &[&full[..3], &full[5..]].concat()[..],
-        &full[..9],
+        &full[..15],
         &serve("soon"),
         &serve("0"),
         &[&full[..], &["--meta"]].concat(),

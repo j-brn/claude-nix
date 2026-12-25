@@ -1,4 +1,4 @@
-//! The user's way to attach to a running session.
+//! The user's way to attach to a running session or to follow a job.
 
 use std::path::PathBuf;
 
@@ -14,10 +14,11 @@ use crate::tmux::{attach_only, task_socket};
 
 #[derive(Args)]
 pub(crate) struct Attach {
-    /// The configuration file `start` reads; only `tmux` is used.
+    /// The configuration file `start` reads; only `tmux` and `systemctl` are used.
     config: PathBuf,
-    /// The start of a repository's name, of a task's name or id or of a session slug, or the
-    /// process id a session's socket is named after; without it every session is listed.
+    /// The start of a repository's name, of a task's name or id, of a session slug or of a job's
+    /// name, or the process id a session's socket is named after; without it every session and job
+    /// is listed.
     word: Option<String>,
     /// The session slug of the child session to attach to; the word before it is then the task's
     /// name or id.
@@ -26,7 +27,7 @@ pub(crate) struct Attach {
 
 pub(crate) fn attach(args: Attach) -> Result<(), String> {
     let (Some(name), Some(slug)) = (&args.word, &args.slug) else {
-        return pick(&Config::load(&args.config)?.tmux, args.word.as_deref());
+        return pick(&Config::load(&args.config)?, args.word.as_deref());
     };
 
     check_task(name)?;

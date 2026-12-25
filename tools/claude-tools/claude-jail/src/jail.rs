@@ -9,10 +9,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use host_service::{TMUX_ENV, task};
+use host_service::{TMUX_ENV, task, without_ld};
 use nix::unistd::Pid;
 
 use crate::config::Config;
+use crate::job::{Job, SHELL};
 use crate::net::parse_pid;
 
 pub(crate) const TICK: Duration = Duration::from_millis(200);
@@ -43,18 +44,40 @@ const PROTECT: [&str; 3] = [
 ];
 const DOCKER_HOST: &str = "DOCKER_HOST=unix:///run/claude-docker/docker.sock";
 const ENVIRONMENT_DONE: &str = "__NIXOS_SET_ENVIRONMENT_DONE=1";
-
-// The launcher's tmux server must stay out of the jail's reach.
-fn unset_env() -> Vec<&'static str> {
-    [&TMUX_ENV[..], &["CLAUDE_JAIL_ARGS"]].concat()
-}
+const JOB: [&str; 4] = [
+    "RemainAfterExit=yes",
+    "TimeoutStopSec=120",
+    "ManagedOOMPreference=avoid",
+    "StandardInput=null",
+];
+// A job outlives its session, so it gets nothing that belongs to one; the user manager's own
+// environment may hold some of these too.
+const SESSION_ENV: [&str; 15] = [
+    "SSH_AUTH_SOCK",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "CLAUDE_SSH_FETCH_SOCK",
+    "CLAUDE_SSH_KNOWN_HOSTS",
+    "CLAUDE_HOST_EXEC_SOCK",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_GATEWAY_KEY_FILE",
+    task::ENV_SSH_AGENT,
+    task::ENV_SSH_FETCH,
+    task::ENV_HOST_EXEC,
+    task::ENV_GATEWAY,
+    task::ENV_PRESET,
+    task::ENV_BIND_RO,
+    task::ENV_BIND_RW,
+];
 
 pub(crate) struct Jail<'a> {
     pub(crate) config: &'a Config,
     pub(crate) config_path: PathBuf,
     pub(crate) exe: PathBuf,
-    pub(crate) pid: u32,
+    // The session's process id or the job's id, which name the units.
+    pub(crate) id: String,
     pub(crate) unit: String,
+    pub(crate) job: Option<Job>,
     pub(crate) home: PathBuf,
     pub(crate) cwd: PathBuf,
     pub(crate) rt: PathBuf,
@@ -111,7 +134,13 @@ impl Jail<'_> {
         let config = self.config;
         let mut run = Command::new(&config.systemd_run);
 
-        run.args(["--user", "-t", "-G", "--expand-environment=no"])
+        run.arg("--user")
+            .args(if self.job.is_some() {
+                &["--quiet"][..]
+            } else {
+                &["-t", "-G"]
+            })
+            .arg("--expand-environment=no")
             .arg(format!("--unit={}", self.unit))
             .arg("--slice=claude.slice");
         self.add_properties(&mut run);
@@ -140,7 +169,21 @@ impl Jail<'_> {
         }
 
         run.arg("-p")
-            .arg(pair("UnsetEnvironment", unset_env().join(" ")));
+            .arg(pair("UnsetEnvironment", self.unset_env().join(" ")));
+
+        if let Some(job) = &self.job {
+            let mut log = OsString::from("append:");
+
+            log.push(&job.log);
+
+            for property in JOB {
+                run.args(["-p", property]);
+            }
+
+            for stream in ["StandardOutput", "StandardError"] {
+                run.arg("-p").arg(pair(stream, &log));
+            }
+        }
 
         let bind = self
             .bind
@@ -174,6 +217,18 @@ impl Jail<'_> {
             .arg(pair("WorkingDirectory", &self.cwd));
     }
 
+    // The launcher's tmux server must stay out of the jail's reach.
+    fn unset_env(&self) -> Vec<&'static str> {
+        let session: [&[_]; 2] = [&SESSION_ENV, &task::ENV];
+
+        [&TMUX_ENV[..], &["CLAUDE_JAIL_ARGS"]]
+            .into_iter()
+            .chain(session.into_iter().filter(|_| self.job.is_some()))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
     fn add_environment(&self, run: &mut Command) {
         let config = self.config;
 
@@ -182,13 +237,17 @@ impl Jail<'_> {
             .arg("-E")
             .arg(pair("SHELL", &config.bash));
 
-        let mut path = OsString::from(&config.host_run_bin);
+        let mut path = OsString::new();
 
-        path.push(":");
+        if self.job.is_none() {
+            path.push(&config.host_run_bin);
+            path.push(":");
+        }
+
         path.push(&self.path);
         run.arg("-E").arg(pair("PATH", &path));
 
-        let unset = unset_env();
+        let unset = self.unset_env();
 
         for (name, value) in &self.pass_env {
             if !unset.contains(&name.as_str()) {
@@ -225,6 +284,18 @@ impl Jail<'_> {
                 .arg(pair("CUDA_CACHE_PATH", self.home.join(".cache/cuda")));
         }
 
+        if self.job.is_some() {
+            run.args(["-E", "PYTHONUNBUFFERED=1"]);
+        } else {
+            self.add_sockets(run);
+        }
+
+        run.args(["-E", DOCKER_HOST, "-E", ENVIRONMENT_DONE]);
+    }
+
+    fn add_sockets(&self, run: &mut Command) {
+        let config = self.config;
+
         run.arg("-E").arg(pair("SSH_AUTH_SOCK", &self.agent_sock));
 
         if let Some(sock) = &self.fetch_sock {
@@ -237,8 +308,7 @@ impl Jail<'_> {
         run.arg("-E")
             .arg(pair("CLAUDE_SSH_KNOWN_HOSTS", &config.known_hosts))
             .arg("-E")
-            .arg(pair("CLAUDE_HOST_EXEC_SOCK", &self.host_sock))
-            .args(["-E", DOCKER_HOST, "-E", ENVIRONMENT_DONE]);
+            .arg(pair("CLAUDE_HOST_EXEC_SOCK", &self.host_sock));
     }
 
     fn add_git_config(&self, run: &mut Command) {
@@ -283,6 +353,15 @@ impl Jail<'_> {
         }
 
         run.arg("--");
+
+        if let Some(job) = &self.job {
+            run.arg(&self.config.wait_for_route)
+                .arg(&self.config.bash)
+                .args(["-c", SHELL, "bash", &job.cmd]);
+
+            return;
+        }
+
         // PrivatePIDs leaves no controlling tty, so resizes would never send SIGWINCH; setsid --ctty restores it.
         run.arg(&self.config.setsid)
             .arg("--ctty")
@@ -290,7 +369,7 @@ impl Jail<'_> {
             .args(args);
     }
 
-    fn net(&self, main_pid: Pid) -> Command {
+    pub(crate) fn net(&self, main_pid: Pid) -> Command {
         let config = self.config;
         let unit = &self.unit;
         // The terminal's SIGHUP would end the helper, and with it the runtime dir and /ide relay, before the jail is gone.
@@ -300,13 +379,20 @@ impl Jail<'_> {
             .args(["-t", "claude-jail-net"])
             .arg(&config.systemd_run)
             .args(["--user", "--scope", "--quiet"])
-            .arg(format!("--unit=claude-net-{}", self.pid))
-            .arg("-p")
-            .arg(format!("BindsTo={unit}.service"))
-            .arg("-p")
-            .arg(format!("After={unit}.service"))
-            .arg(&self.exe)
+            .arg(format!("--unit=claude-net-{}", self.id));
+
+        // systemd would stop a bound helper first and leave a stopping job without its network; pasta
+        // ends with the main process anyway.
+        if self.job.is_none() {
+            net.arg("-p")
+                .arg(format!("BindsTo={unit}.service"))
+                .arg("-p")
+                .arg(format!("After={unit}.service"));
+        }
+
+        net.arg(&self.exe)
             .arg("net")
+            .args(self.job.iter().map(|_| "--no-ide"))
             .arg(&self.config_path)
             .arg(&self.rt)
             .arg(main_pid.to_string())
@@ -364,8 +450,8 @@ fn namespace(pid: &str, kind: &str) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/ns/{kind}")).ok()
 }
 
-fn main_pid(systemctl: &str, service: &str) -> Option<Pid> {
-    let output = Command::new(systemctl)
+pub(crate) fn main_pid(systemctl: &str, service: &str) -> Option<Pid> {
+    let output = without_ld(&mut Command::new(systemctl))
         .args(["--user", "show", "-P", "MainPID", service])
         .stderr(Stdio::null())
         .output()
@@ -375,7 +461,7 @@ fn main_pid(systemctl: &str, service: &str) -> Option<Pid> {
 }
 
 fn quiet(systemctl: &str, args: &[&str]) -> bool {
-    Command::new(systemctl)
+    without_ld(&mut Command::new(systemctl))
         .args(args)
         .stderr(Stdio::null())
         .status()
@@ -400,6 +486,7 @@ mod tests {
             ssh_config: "/store/ssh_config".into(),
             known_hosts: "/store/known_hosts".into(),
             claude: "/store/claude-loop/bin/claude".into(),
+            wait_for_route: "/store/wait-for-route".into(),
             host_run_bin: "/store/host-run/bin".into(),
             zenity: "/store/zenity".into(),
             tmux: "/store/tmux".into(),
@@ -444,8 +531,9 @@ mod tests {
             config,
             config_path: "/store/claude-jail.json".into(),
             exe: "/store/claude-jail".into(),
-            pid: 7,
+            id: "7".into(),
             unit: "claude-jail-7".into(),
+            job: None,
             home: "/home/u".into(),
             cwd: "/home/u/repo/sub".into(),
             rt: "/run/user/1000/claude-net/claude-jail-7".into(),
@@ -711,6 +799,18 @@ mod tests {
         assert!(
             !argv.iter().any(|arg| arg.starts_with("GIT_CONFIG_")),
             "{argv:?}"
+        );
+    }
+
+    #[test]
+    fn a_job_that_never_gets_ready_is_an_error() {
+        let mut config = config();
+
+        config.systemctl = "/nonexistent".into();
+
+        assert_eq!(
+            jail(&config).attach(Duration::ZERO),
+            Err("the job did not get ready for its network in time".into())
         );
     }
 

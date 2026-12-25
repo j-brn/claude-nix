@@ -127,7 +127,7 @@ fn valid_launch_starts_two_children() {
     );
     assert_eq!(
         fs::read_to_string(l.file("systemctl-argv")).unwrap(),
-        "--user\0show\0claude-jail-*.service\0-p\0Id\0-p\0BindPaths\0"
+        "--user\0show\0claude-jail-*.service\0claude-job-*.service\0-p\0Id\0-p\0BindPaths\0"
     );
     assert!(l.log.logged(&format!("demo allowed repos=\"{app} {lib}\"")));
     assert!(l.log.logged(&format!("demo started repo=\"{lib}\"")));

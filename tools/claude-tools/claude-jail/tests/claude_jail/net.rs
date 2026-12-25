@@ -89,8 +89,13 @@ impl Fixture {
     }
 
     fn start(&mut self) -> Child {
+        self.start_with(&[])
+    }
+
+    fn start_with(&mut self, options: &[&str]) -> Child {
         let child = Command::new(CLAUDE_JAIL)
             .arg("net")
+            .args(options)
             .arg(&self.config)
             .arg(&self.rt)
             .arg(self.jail.id().to_string())
@@ -409,6 +414,31 @@ fn cleans_up_on_sigterm() {
     assert!(stop(net).success(), "{}", f.stderr());
     assert!(!f.rt.exists());
     assert_stopped(&relays);
+}
+
+#[test]
+fn without_the_ide_relay_it_ends_once_pasta_is_attached() {
+    if no_userns_mounts() {
+        return;
+    }
+
+    let mut f = Fixture::new();
+    let ide = f.ide();
+
+    f.lock(PORT, ide);
+
+    for code in [0, 1] {
+        fs::write(f.base.join("pasta-exit"), code.to_string()).unwrap();
+
+        let mut net = f.start_with(&["--no-ide"]);
+
+        assert_eq!(exit(&mut net).code(), Some(code), "{}", f.stderr());
+    }
+
+    assert_eq!(f.log("pasta").len(), 2);
+    assert!(is_alive(f.jail.id() as i32));
+    assert!(f.log("socat").is_empty() && f.log("nsenter").is_empty());
+    assert!(!f.rt.exists());
 }
 
 #[test]

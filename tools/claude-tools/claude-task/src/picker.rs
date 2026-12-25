@@ -1,64 +1,131 @@
-//! The numbered list of running sessions, from which the user picks one to attach to.
+//! The numbered list of running sessions and of jobs, from which the user picks one to attach to or
+//! to follow.
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::os::fd::AsFd;
 use std::path::Path;
 
 use host_prompt::MARK;
-use host_service::{json_string, task};
+use host_service::{job, json_string, task};
 
+use crate::config::Config;
 use crate::files::env_dir;
-use crate::sessions::{Session, matching, running};
+use crate::follow::follow;
+use crate::jobs::{Job, with_states};
+use crate::sessions::{Session, keep_matching, running};
 use crate::tmux::{attach, attach_only};
 
 const MAX_SHOWN: usize = 48;
+const SYSTEMCTL: &str = "systemctl";
 
-type Found = (Vec<Session>, Vec<String>);
+/// What the list shows.
+struct Found {
+    sessions: Vec<Session>,
+    jobs: Vec<Job>,
+    /// Who did not answer.
+    silent: Vec<String>,
+}
 
-/// Attaches to the one session `word` names, or lists the sessions it names, all without it, and
-/// attaches to those the user picks until they quit. Without a terminal on stdin it only lists.
-pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
-    let root = env_dir("HOME")?.join(task::ROOT);
+/// An entry of the list.
+enum Entry<'a> {
+    Session(&'a Session),
+    Job(&'a Job),
+}
+
+impl Found {
+    fn is_empty(&self) -> bool {
+        self.sessions.is_empty() && self.jobs.is_empty()
+    }
+
+    // The entry with `number` in the list, which counts the jobs on after the sessions.
+    fn entry(&self, number: usize) -> Option<Entry<'_>> {
+        let index = number.checked_sub(1)?;
+
+        match index.checked_sub(self.sessions.len()) {
+            None => self.sessions.get(index).map(Entry::Session),
+            Some(index) => self.jobs.get(index).map(Entry::Job),
+        }
+    }
+
+    // The entry a word opens at once: the only one that runs, or else the only one. Beside one that
+    // runs, jobs that have ended do not count, or each would hide it from its word for as long as its
+    // log is kept. Without an answer from systemctl nobody knows which of the jobs run.
+    fn only(&self) -> Option<Entry<'_>> {
+        if self.silent.iter().any(|name| name == SYSTEMCTL) {
+            return None;
+        }
+
+        let jobs = self.jobs.iter().filter(|job| job.state.runs());
+        let mut running = self
+            .sessions
+            .iter()
+            .map(Entry::Session)
+            .chain(jobs.map(Entry::Job));
+
+        match (running.next(), running.next(), &self.jobs[..]) {
+            (Some(entry), None, _) => Some(entry),
+            (None, _, [job]) => Some(Entry::Job(job)),
+            _ => None,
+        }
+    }
+
+    fn text(&self, width: usize) -> String {
+        let width = if width == 0 { usize::MAX } else { width };
+
+        rows(&self.sessions, width)
+            + &job_rows(&self.jobs, self.sessions.len() + 1, width)
+            + &unanswered(&self.silent)
+    }
+}
+
+/// Opens the one session or job `word` names, or lists those it names, all without it, and opens
+/// those the user picks until they quit: attaches to a session, follows the log of a job. Without a
+/// terminal on stdin it only lists.
+pub(crate) fn pick(config: &Config, word: Option<&str>) -> Result<(), String> {
+    let home = env_dir("HOME")?;
     let runtime = env_dir("XDG_RUNTIME_DIR")?;
-    let find = || {
-        let (sessions, silent) = running(tmux, &runtime, &root);
-        let sessions = match word {
-            Some(word) => matching(sessions, word, task::resolve(&root, word).ok().as_deref()),
-            None => sessions,
-        };
-
-        (sessions, silent)
-    };
+    let tmux = &config.tmux;
+    let find = || find(config, &home, &runtime, word);
+    let follow = |job: &Job| follow_job(&home, &config.systemctl, job);
     let interactive = io::stdin().is_terminal();
-    let (mut sessions, mut silent) = find();
+    let mut found = find();
     let mut note = None;
 
     if let Some(word) = word {
-        match &sessions[..] {
-            [] => {
-                print!("{}", unanswered(&silent));
-                return Err(format!("no running session matches {}", json_string(word)));
-            }
-            [session] if interactive => {
+        if found.is_empty() {
+            print!("{}", unanswered(&found.silent));
+            return Err(format!(
+                "no running session and no job matches {}",
+                json_string(word)
+            ));
+        }
+
+        match found.only().filter(|_| interactive) {
+            Some(Entry::Session(session)) => {
                 return attach_only(tmux, &session.socket, &session.target());
             }
-            _ => {}
+            Some(Entry::Job(job)) => {
+                if let Some(note) = follow(job) {
+                    println!("{note}");
+                }
+                return Ok(());
+            }
+            None => {}
         }
     }
 
     loop {
         let (width, _) = host_prompt::window_size(io::stdout().as_fd());
 
-        print!("{}", rows(&sessions, width.into()));
-        print!("{}", unanswered(&silent));
+        print!("{}", found.text(width.into()));
 
         if let Some(note) = note.take() {
             println!("{note}");
         }
-        if sessions.is_empty() && silent.is_empty() {
+        if found.is_empty() && found.silent.is_empty() {
             println!("No {}session is running.", word.map_or("", |_| "matching "));
         }
-        if sessions.is_empty() || !interactive {
+        if found.is_empty() || !interactive {
             return Ok(());
         }
 
@@ -68,17 +135,55 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
             return Ok(());
         }
 
-        let Some(session) = choice
-            .parse::<usize>()
-            .ok()
-            .and_then(|number| sessions.get(number.checked_sub(1)?))
-        else {
-            note = Some("That is no number in the list.".into());
-            (sessions, silent) = find();
-            continue;
-        };
+        (found, note) = match choice.parse().ok().and_then(|number| found.entry(number)) {
+            Some(Entry::Session(session)) => visit(tmux, session, find)?,
+            Some(Entry::Job(job)) => {
+                let note = follow(job);
 
-        ((sessions, silent), note) = visit(tmux, session, find)?;
+                (find(), note)
+            }
+            None => (find(), Some("That is no number in the list.".into())),
+        };
+    }
+}
+
+fn find(config: &Config, home: &Path, runtime: &Path, word: Option<&str>) -> Found {
+    let root = home.join(task::ROOT);
+    let (mut sessions, mut silent) = running(&config.tmux, runtime, &root);
+    let mut records = job::records(home).unwrap_or_else(|_| {
+        silent.push(format!("~/{}", job::ROOT));
+        Vec::new()
+    });
+
+    if let Some(word) = word {
+        let id = task::resolve(&root, word).ok();
+
+        keep_matching(home, &mut sessions, &mut records, word, id.as_deref());
+    }
+
+    let (jobs, answered) = with_states(home, &config.systemctl, records);
+
+    if !answered {
+        silent.push(SYSTEMCTL.into());
+    }
+
+    Found {
+        sessions,
+        jobs,
+        silent,
+    }
+}
+
+// Follows the log of `job` and returns a note unless the user left it.
+fn follow_job(home: &Path, systemctl: &Path, job: &Job) -> Option<String> {
+    let name = printable(&job.record.name);
+
+    println!("Log of job {name} (Ctrl-C leaves it and does not stop the job):");
+
+    match follow(home, systemctl, job) {
+        Ok(Some(state)) => Some(format!("{name}: the job has ended ({state}).")),
+        Ok(None) => None,
+        Err(e) => Some(format!("{name}: could not follow the log: {e}")),
     }
 }
 
@@ -92,7 +197,7 @@ fn visit(
     // Asked again, since a new server at the same socket gives its ids anew.
     let left = session.runs(tmux) && attach(tmux, &session.socket, &session.target())?.success();
     let found = find();
-    let note = if !found.0.iter().any(|now| now.is(session)) {
+    let note = if !found.sessions.iter().any(|now| now.is(session)) {
         Some("the session has ended or does not answer.")
     } else if !left {
         Some("tmux could not attach to the session.")
@@ -123,8 +228,9 @@ fn unanswered(silent: &[String]) -> String {
     }
 }
 
-// Titles and paths come from jails, so nothing of them reaches the terminal but this.
-fn printable(text: &str) -> String {
+/// What of a name, a title or a path is shown: they come from jails, so nothing else of them
+/// reaches a terminal.
+pub(crate) fn printable(text: &str) -> String {
     text.bytes()
         .take(MAX_SHOWN)
         .map(|byte| match byte {
@@ -161,9 +267,7 @@ fn short_name(name: &str, room: usize) -> String {
     cut(&shown, room)
 }
 
-// A width of 0 is no terminal's.
 fn rows(sessions: &[Session], width: usize) -> String {
-    let width = if width == 0 { usize::MAX } else { width };
     let mut lines = Vec::new();
     let mut above = None;
 
@@ -209,12 +313,144 @@ fn rows(sessions: &[Session], width: usize) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
+// The rows of `jobs`, numbered from `first` on.
+fn job_rows(jobs: &[Job], first: usize, width: usize) -> String {
+    (first..)
+        .zip(jobs)
+        .map(|(number, job)| {
+            let head = format!("{number} ");
+            let tail = format!(
+                "  {}  {}{}",
+                job.state,
+                job.time,
+                if job.record.gpu { "  GPU" } else { "" }
+            );
+            let name = format!("  job {}", printable(&job.record.name));
+            let room = width.saturating_sub(head.len() + tail.len());
+            let repository = short_name(&job.repository, room.saturating_sub(name.len()));
+
+            format!("{head}{}{tail}\n", cut(&(repository + &name), room))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
+    use host_service::job::{Record, State};
+
     use super::*;
+    use crate::jobs::tests::record;
     use crate::sessions::Task;
+
+    fn job(repository: &str, state: State, gpu: bool) -> Job {
+        Job {
+            record: Record {
+                gpu,
+                ..record("/c/app", "train")
+            },
+            repository: repository.into(),
+            state,
+            time: "2h".into(),
+        }
+    }
+
+    #[test]
+    fn jobs_are_numbered_after_the_sessions() {
+        let found = Found {
+            sessions: vec![session(None, Some(1), "app", "Fix it")],
+            jobs: vec![
+                job("app", State::Running, true),
+                job("claude-nix/b", State::Exited(1), false),
+                job("a\x1b[2J\u{202e}", State::Unknown, false),
+            ],
+            silent: vec!["systemctl".into()],
+        };
+
+        assert_eq!(
+            found.text(0),
+            "1 app  idle 3m  attached\n\
+             » Fix it\n\
+             2 app  job train  running  2h  GPU\n\
+             3 claude-nix/b  job train  exited 1  2h\n\
+             4 a?[2J???  job train  unknown  2h\n\
+             No answer from systemctl.\n"
+        );
+        assert_eq!(
+            job_rows(&found.jobs[1..2], 10, 35),
+            "10 clau~/b  job train  exited 1  2h\n"
+        );
+        assert_eq!(
+            job_rows(&found.jobs[..1], 2, 26),
+            "2   job   running  2h  GPU\n"
+        );
+        assert!(matches!(found.entry(1), Some(Entry::Session(_))));
+        assert!(
+            matches!(found.entry(4), Some(Entry::Job(job)) if job.repository.ends_with('\u{202e}'))
+        );
+        assert!(found.entry(0).is_none() && found.entry(5).is_none());
+    }
+
+    #[test]
+    fn a_word_opens_the_only_entry_that_runs_or_the_only_one() {
+        let (runs, ended) = (State::Running, State::Exited(0));
+
+        for (sessions, states, opened) in [
+            (0, &[][..], None),
+            (0, &[runs], Some("job 0")),
+            (0, &[ended], Some("job 0")),
+            (0, &[ended, runs, State::Unknown], Some("job 1")),
+            (0, &[ended, State::Stopping], Some("job 1")),
+            (0, &[ended, ended], None),
+            (0, &[runs, runs], None),
+            (1, &[], Some("session")),
+            (1, &[ended, ended], Some("session")),
+            (1, &[ended, runs], None),
+            (2, &[], None),
+            (2, &[ended], None),
+        ] {
+            let found = Found {
+                sessions: (0..sessions)
+                    .map(|pid| session(None, Some(pid), "app", ""))
+                    .collect(),
+                jobs: (0..)
+                    .zip(states)
+                    .map(|(i, &state)| job(&format!("job {i}"), state, false))
+                    .collect(),
+                silent: Vec::new(),
+            };
+            let only = found.only().map(|entry| match entry {
+                Entry::Session(_) => "session",
+                Entry::Job(job) => &job.repository,
+            });
+
+            assert_eq!(only, opened, "{sessions} {states:?}");
+        }
+
+        for (states, silent, opens) in [
+            (&[][..], "pid 2", true),
+            (&[State::Unknown], "pid 2", true),
+            (&[State::Unknown], SYSTEMCTL, false),
+        ] {
+            let mut found = Found {
+                sessions: vec![session(None, Some(1), "app", "")],
+                jobs: states
+                    .iter()
+                    .map(|&state| job("app", state, false))
+                    .collect(),
+                silent: vec![silent.into()],
+            };
+
+            assert_eq!(found.only().is_some(), opens, "{states:?} {silent}");
+            found.sessions.clear();
+            assert_eq!(
+                found.only().is_some(),
+                opens && !states.is_empty(),
+                "{states:?} {silent}"
+            );
+        }
+    }
 
     fn session(task: Option<&str>, pid: Option<u32>, name: &str, title: &str) -> Session {
         Session {
@@ -245,7 +481,7 @@ mod tests {
         ];
 
         assert_eq!(
-            rows(&sessions, 0),
+            rows(&sessions, usize::MAX),
             "1 app  idle 3m  attached\n\
              » Fix it\n\
              2 lib  idle 3m  detached\n\
@@ -305,7 +541,7 @@ mod tests {
         let sessions = [session(None, Some(1), hostile, hostile)];
 
         assert_eq!(
-            rows(&sessions, 0),
+            rows(&sessions, usize::MAX),
             "1 a?[2J???b??????c?  idle 3m  attached\n» a?[2J???b??????c?\n"
         );
         assert_eq!(printable(&"x".repeat(200)), "x".repeat(48));

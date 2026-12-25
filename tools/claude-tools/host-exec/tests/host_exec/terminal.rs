@@ -8,7 +8,8 @@ use std::{array, fs};
 
 use test_support::{WAIT, bash, short_socket_dir, unique, wait_until};
 
-use crate::fixture::{Broker, DENIED, run};
+use crate::fixture::{Broker, DENIED, reply, run};
+use crate::job;
 
 // Longer than the second without a key after which a prompt takes an answer.
 const QUIET: Duration = Duration::from_millis(1500);
@@ -85,7 +86,7 @@ impl Server {
 
     fn attach(&self, session: &str, keys: &[u8]) -> Terminal {
         let attach = format!(
-            "stty cols 120 rows 40; exec tmux -u -S '{}' attach -t '{session}'",
+            "stty cols 120 rows 50; exec tmux -u -S '{}' attach -t '{session}'",
             self.dir.join("tmux.sock").display()
         );
         let mut script = Command::new("script")
@@ -302,6 +303,28 @@ fn enter_typed_while_attaching_does_not_answer_a_waiting_prompt() {
     assert!(b.root.join("marker").exists());
     assert!(b.zenity.prompts().is_empty());
     server.shows([false]);
+}
+
+#[test]
+fn the_longest_job_can_be_approved_on_50_rows() {
+    let server = Server::start();
+    let b = broker(&server, None);
+    let [name, cmd, cwd, reason] = job::longest(&b);
+    let mut terminal = server.attach("=claude", b"");
+
+    server.shows([false]);
+    thread::scope(|s| {
+        let request =
+            s.spawn(|| b.exchange(&job::job_line(job::start(&name, &cmd, &cwd, &reason))));
+
+        server.shows([true]);
+        terminal.press_until_answered(b"\r", &request);
+        assert_eq!(
+            request.join().unwrap(),
+            reply(0, &format!("started {name}\n"), "")
+        );
+    });
+    assert!(b.zenity.prompts().is_empty());
 }
 
 #[test]

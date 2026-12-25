@@ -54,9 +54,9 @@ pub(crate) fn attach_only(tmux: &Path, sock: &Path, target: &str) -> Result<(), 
     }
 }
 
-// Drops what a terminal on stdin sends until nothing has arrived for a moment, so that the rest of
-// a paste into a session that has ended is no choice here and no command for the shell.
-fn drain_input() -> io::Result<()> {
+/// Drops what a terminal on stdin sends until nothing has arrived for a moment, so that the rest of
+/// a paste into a session that has ended is no choice here and no command for the shell.
+pub(crate) fn drain_input() -> io::Result<()> {
     let mut stdin = io::stdin().lock();
 
     if !stdin.is_terminal() {

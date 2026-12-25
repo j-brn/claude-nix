@@ -6,7 +6,7 @@ use std::io::IsTerminal;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};
 
@@ -30,6 +30,28 @@ pub const CLAUDE_PANE: [&str; 2] = ["@claude-pane", "#{pane_id}"];
 /// The option that holds the name `claude-attach` lists an ordinary session under. The launcher sets
 /// it, since a jail can change what a later look at the repository finds.
 pub const CLAUDE_NAME: &str = "@claude-name";
+
+/// The name `claude-attach` lists the sessions and jobs in `root` under: its base name, and below
+/// another repository that of the outermost one before it.
+///
+/// A jail can create any `.git` below its own root, so what `root` itself holds does not count, and
+/// neither does a repository in between.
+pub fn session_name(root: &Path, home: &Path) -> OsString {
+    root.ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != home && dir.starts_with(home))
+        .filter(|dir| {
+            dir.join(".git")
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_dir())
+        })
+        .last()
+        .and_then(Path::file_name)
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(root.file_name().unwrap_or_default())
+        .into()
+}
 
 /// The prompt mode from `CLAUDE_PROMPT` (empty counts as unset) or `configured`, when it is
 /// `terminal` or `dialog`.

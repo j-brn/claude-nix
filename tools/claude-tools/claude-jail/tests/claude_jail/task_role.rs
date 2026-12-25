@@ -36,11 +36,12 @@ impl Launch {
             self.helpers().into_iter().map(|(_, argv)| argv).collect(),
             format!(
                 "-t claude-host-exec {} serve --zenity {} --tmux {} --prompt-timeout 60 --bash \
-                 /store/bash --meta t {host} {unit} {task} {task} {home}/.cache/claude-jail \
+                 /store/bash {} --meta t {host} {unit} {task} {task} {home}/.cache/claude-jail \
                  {home}/.claude {home}/.claude.json {} {home}/.local/share/extra {sock}",
                 sibling("host-exec"),
                 self.base.join("zenity").display(),
                 self.tmux.path().display(),
+                self.job_options(),
                 self.writable_binds(&[]),
             ),
         )
@@ -250,12 +251,6 @@ fn refuses_a_root_at_the_task_root() {
             f.cwd, f.task
         ));
     }
-
-    let mut f = Launch::new();
-
-    fs::remove_dir_all(&f.task).unwrap();
-    f.cwd = f.home.join(".local/state");
-    f.assert_root(&f.cwd, NOT_A_REPOSITORY);
 }
 
 #[test]

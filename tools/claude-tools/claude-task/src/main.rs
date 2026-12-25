@@ -12,6 +12,8 @@ mod clear;
 mod config;
 mod draw;
 mod files;
+mod follow;
+mod jobs;
 mod launch;
 mod launcher;
 mod list;
@@ -55,7 +57,7 @@ enum Action {
     Start(Start),
     /// Runs the child session a launch record describes; the launcher's tmux sessions call it.
     Child { record: PathBuf },
-    /// Lists the running sessions and attaches to one of them.
+    /// Lists the running sessions and the jobs, attaches to a session or follows a job's log.
     Attach(Attach),
     /// Attaches to a session on the task's tmux server; the meta session's F12 window runs it.
     View(View),

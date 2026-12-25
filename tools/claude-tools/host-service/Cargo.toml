@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 libc.workspace = true
 nix = { workspace = true, features = ["fs", "poll", "socket", "user"] }
+serde.workspace = true
+serde_json.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]

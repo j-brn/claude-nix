@@ -8,6 +8,7 @@
 mod check;
 mod config;
 mod fixture;
+mod job;
 mod launch;
 mod mcp_servers;
 mod mounts;

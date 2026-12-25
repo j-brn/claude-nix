@@ -18,7 +18,7 @@ use nix::sys::signal::Signal;
 use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::is_socket;
-use crate::jail::TICK;
+use crate::jail::{Jail, TICK};
 
 pub(crate) fn start_ssh_filter(
     config: &Config,
@@ -78,14 +78,14 @@ pub(crate) fn start_ssh_filter(
 }
 
 pub(crate) fn start_host_broker(
-    config: &Config,
+    jail: &Jail,
     git_root: &Path,
     runtime: &Path,
-    unit: &str,
     bind: &[PathBuf],
     tmux: Option<&str>,
     meta: Option<&OsStr>,
 ) -> PathBuf {
+    let (config, unit) = (jail.config, &jail.unit);
     let host_sock = runtime
         .join("claude-host-exec")
         .join(format!("{unit}.sock"));
@@ -105,6 +105,12 @@ pub(crate) fn start_host_broker(
         .arg(config.prompt_timeout.to_string())
         .arg("--bash")
         .arg(&config.bash)
+        .arg("--launcher")
+        .arg(&jail.exe)
+        .arg("--config")
+        .arg(&jail.config_path)
+        .arg("--systemctl")
+        .arg(&config.systemctl)
         .args(meta.into_iter().flat_map(|id| [OsStr::new("--meta"), id]))
         .arg(&host_sock)
         .arg(unit)

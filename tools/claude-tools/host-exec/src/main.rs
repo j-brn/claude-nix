@@ -1,5 +1,6 @@
 //! The host broker: runs each shell string a jail requests once the user approves it and streams
-//! the output back; invalid requests are refused before any prompt.
+//! the output back, and starts, lists and stops the jobs of its repository; invalid requests are
+//! refused before any prompt.
 
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -13,11 +14,13 @@ use nix::sys::signal::Signal;
 
 mod broker;
 mod exec;
+mod job;
 mod request;
 mod writable;
 
 use broker::Broker;
 use exec::{RUNNING, signal_group};
+use job::Programs;
 
 const MAX_CONNECTIONS: usize = 16;
 
@@ -62,6 +65,8 @@ enum Action {
         /// The task whose meta orchestrator this broker serves.
         #[arg(long, value_name = "TASK")]
         meta: Option<String>,
+        #[command(flatten)]
+        programs: Programs,
         listen: PathBuf,
         unit: OsString,
         git_root: PathBuf,
@@ -79,13 +84,14 @@ fn main() {
             prompt_timeout,
             bash,
             meta,
+            programs,
             listen,
             unit,
             git_root,
             writable,
         } => {
             let prompt = Prompt::new(zenity, prompt_timeout.get()).with_tmux(tmux);
-            let started = Broker::new(prompt, &bash, &unit, &git_root, &writable, meta)
+            let started = Broker::new(prompt, &bash, &unit, &git_root, &writable, meta, programs)
                 .and_then(|broker| serve(Box::leak(Box::new(broker)), &listen));
 
             if let Err(e) = started {

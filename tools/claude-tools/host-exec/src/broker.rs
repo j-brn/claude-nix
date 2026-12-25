@@ -16,12 +16,13 @@ use std::{env, fs, io};
 
 use host_prompt::{Answer, Prompt};
 use host_service::{
-    EXIT, NOT_RUN, STDERR, Server, close_inherited, gone, json_string, printable, wrap_words,
+    EXIT, NOT_RUN, STDERR, STDOUT, Server, close_inherited, gone, json_string, printable,
 };
 use nix::fcntl::OFlag;
 use nix::unistd::{User, fchdir, getuid, setsid};
 
-use crate::request::{Refusal, Request, WRAP, parse, valid_reason, wrap};
+use crate::job::{Jobs, Programs};
+use crate::request::{HostCommand, JobRequest, Refusal, Request, parse, valid_reason, wrap};
 use crate::writable::{Writable, realpath};
 
 const MAX_REQUEST: usize = 4096;
@@ -29,14 +30,22 @@ const MAX_CMD: usize = 1000;
 const MAX_CWD: usize = 300;
 
 pub(crate) struct Broker {
-    unit: String,
+    pub(crate) unit: String,
     git_root: String,
     root: PathBuf,
     writable: Writable,
     user: String,
     bash: PathBuf,
     prompt: Prompt,
-    meta: Option<String>,
+    pub(crate) meta: Option<String>,
+    pub(crate) jobs: Jobs,
+}
+
+/// The program in the jail that a reply goes to; the reply's messages begin with its name.
+#[derive(Clone, Copy)]
+pub(crate) struct Client<'a> {
+    pub(crate) conn: &'a UnixStream,
+    name: &'static str,
 }
 
 impl Broker {
@@ -47,6 +56,7 @@ impl Broker {
         git_root: &Path,
         writable: &[PathBuf],
         meta: Option<String>,
+        programs: Programs,
     ) -> io::Result<Self> {
         let cwd = env::current_dir()?;
         let roots: Vec<PathBuf> = [git_root]
@@ -54,6 +64,8 @@ impl Broker {
             .chain(writable.iter().map(PathBuf::as_path))
             .map(|p| cwd.join(p))
             .collect();
+        let root = realpath(&cwd.join(git_root));
+        let writable = Writable::new(&roots);
         let user = User::from_uid(getuid())
             .ok()
             .flatten()
@@ -63,8 +75,9 @@ impl Broker {
         Ok(Self {
             unit: unit.to_string_lossy().into_owned(),
             git_root: git_root.to_string_lossy().into_owned(),
-            root: realpath(&cwd.join(git_root)),
-            writable: Writable::new(&roots),
+            jobs: Jobs::new(programs, &root, writable.safe_env())?,
+            root,
+            writable,
             user,
             bash: bash.into(),
             prompt,
@@ -77,21 +90,22 @@ impl Broker {
         let _ = writeln!(io::stdout().lock(), "{} {kind} {detail}", self.unit);
     }
 
-    fn reply(&self, conn: &UnixStream, message: &str) {
-        let data = [
-            frame(STDERR, format!("host-run: {message}\n").as_bytes()),
-            frame(EXIT, &NOT_RUN.to_be_bytes()),
-        ]
-        .concat();
+    pub(crate) fn reply(&self, client: Client, message: &str) {
+        let message = format!("{}: {message}\n", client.name);
 
-        let _ = (&*conn).write_all(&data);
+        send(client.conn, STDERR, &message, NOT_RUN);
     }
 
-    fn refuse(&self, conn: &UnixStream, refusal: Refusal) {
-        self.reply(conn, &refusal.describe(&self.git_root).1);
+    /// Ends the request of `client` well, with `text` as its output.
+    pub(crate) fn succeed(&self, client: Client, text: &str) {
+        send(client.conn, STDOUT, text, 0);
     }
 
-    fn invalid(&self, conn: &UnixStream, refusal: Refusal, cmd: &str) {
+    fn refuse(&self, client: Client, refusal: Refusal) {
+        self.reply(client, &refusal.describe(&self.git_root).1);
+    }
+
+    pub(crate) fn invalid(&self, client: Client, refusal: Refusal, cmd: &str) {
         let (key, message) = refusal.describe(&self.git_root);
         let head: String = cmd.chars().take(200).collect();
 
@@ -99,7 +113,7 @@ impl Broker {
             "invalid",
             &format!("reason={key} cmd={}", json_string(&head)),
         );
-        self.reply(conn, &message);
+        self.reply(client, &message);
     }
 
     fn answer(&'static self, conn: Arc<UnixStream>) {
@@ -124,40 +138,73 @@ impl Broker {
             return;
         }
 
+        let request = if line.ends_with(b"\n") && line.len() <= MAX_REQUEST {
+            parse(&line)
+        } else {
+            Err(Refusal::Length)
+        };
+        let client = Client {
+            conn: &conn,
+            // As `jail-job` writes it, so its name also stands before the refusal of a line that is
+            // too long to parse.
+            name: if line.starts_with(b"{\"job\":") {
+                "jail-job"
+            } else {
+                "host-run"
+            },
+        };
+
         // Refused before any filesystem access: with a prompt open, replies that
         // differ by cwd would tell the jail which host paths exist, unseen.
-        if self.prompt.is_open() {
+        if self.prompt.is_open()
+            && !matches!(&request, Ok(Request::Job(job)) if !matches!(job, JobRequest::Start { .. }))
+        {
             self.note("refused", "reason=prompt-open");
-            return self.refuse(&conn, Refusal::Refused);
+            return self.refuse(client, Refusal::Refused);
         }
 
-        if !line.ends_with(b"\n") || line.len() > MAX_REQUEST {
-            return self.invalid(&conn, Refusal::Length, &String::from_utf8_lossy(&line));
-        }
-
-        let request = match parse(&line) {
-            Ok(request) => request,
+        let command = match request {
+            Ok(Request::Command(command)) => command,
+            Ok(Request::Job(job)) => return self.answer_job(client, job),
             Err(refusal) => {
-                return self.invalid(&conn, refusal, &String::from_utf8_lossy(&line));
+                return self.invalid(client, refusal, &String::from_utf8_lossy(&line));
             }
         };
 
-        let Request { cmd, cwd, reason } = &request;
+        if let Some(child) = self.start(client, &command) {
+            self.stream(conn, child, command.cmd);
+        }
+    }
 
-        if !printable(cmd.as_bytes()) || !printable(cwd.as_bytes()) {
-            return self.invalid(&conn, Refusal::ControlChar, cmd);
+    fn start(&self, client: Client, command: &HostCommand) -> Option<Child> {
+        let (dir, real) = self.check(client, command)?;
+
+        if !self.confirm(client, command, &real) {
+            return None;
         }
 
-        if cmd.is_empty() || cmd.len() > MAX_CMD {
-            return self.invalid(&conn, Refusal::Length, cmd);
-        }
+        self.run_bash(client, &command.cmd, &dir)
+    }
 
-        if !valid_reason(reason) {
-            return self.invalid(&conn, Refusal::Reason, cmd);
-        }
+    /// The directory `command` is to run in and its real path, or `None` when the command is
+    /// refused.
+    pub(crate) fn check(&self, client: Client, command: &HostCommand) -> Option<(File, String)> {
+        let HostCommand { cmd, cwd, reason } = command;
+        let refusal = if !printable(cmd.as_bytes()) || !printable(cwd.as_bytes()) {
+            Some(Refusal::ControlChar)
+        } else if cmd.is_empty() || cmd.len() > MAX_CMD {
+            Some(Refusal::Length)
+        } else if !valid_reason(reason) {
+            Some(Refusal::Reason)
+        } else if !cwd.starts_with('/') {
+            Some(Refusal::CwdOutside)
+        } else {
+            None
+        };
 
-        if !cwd.starts_with('/') {
-            return self.invalid(&conn, Refusal::CwdOutside, cmd);
+        if let Some(refusal) = refusal {
+            self.invalid(client, refusal, cmd);
+            return None;
         }
 
         let opened = OpenOptions::new()
@@ -165,25 +212,15 @@ impl Broker {
             .custom_flags((OFlag::O_PATH | OFlag::O_DIRECTORY).bits())
             .open(cwd);
         let Ok(dir) = opened else {
-            return self.invalid(&conn, Refusal::CwdMissing, cmd);
-        };
-
-        if let Some(child) = self.start(&conn, &request, &dir) {
-            self.stream(conn, child, request.cmd);
-        }
-    }
-
-    fn start(&self, conn: &UnixStream, request: &Request, dir: &File) -> Option<Child> {
-        let real = self.check_cwd(conn, &request.cmd, dir)?;
-
-        if !self.confirm(conn, request, &real) {
+            self.invalid(client, Refusal::CwdMissing, cmd);
             return None;
-        }
+        };
+        let real = self.check_cwd(client, cmd, &dir)?;
 
-        self.run_bash(conn, &request.cmd, dir)
+        Some((dir, real))
     }
 
-    fn check_cwd(&self, conn: &UnixStream, cmd: &str, dir: &File) -> Option<String> {
+    fn check_cwd(&self, client: Client, cmd: &str, dir: &File) -> Option<String> {
         let fd = dir.as_raw_fd();
         let real = match fs::read_link(format!("/proc/self/fd/{fd}")) {
             Ok(real) => real,
@@ -192,31 +229,31 @@ impl Broker {
                     "error",
                     &format!("cwd unreadable: {e} cmd={}", json_string(cmd)),
                 );
-                self.reply(conn, &format!("could not start: {e}"));
+                self.reply(client, &format!("could not start: {e}"));
                 return None;
             }
         };
 
         if !real.starts_with(&self.root) {
-            self.invalid(conn, Refusal::CwdOutside, cmd);
+            self.invalid(client, Refusal::CwdOutside, cmd);
             return None;
         }
 
         // The jail can name a directory with control characters and reach it through an ASCII symlink.
         let Some(real) = real.to_str().filter(|real| printable(real.as_bytes())) else {
-            self.invalid(conn, Refusal::ControlChar, cmd);
+            self.invalid(client, Refusal::ControlChar, cmd);
             return None;
         };
 
         if real.len() > MAX_CWD {
-            self.invalid(conn, Refusal::CwdLength, cmd);
+            self.invalid(client, Refusal::CwdLength, cmd);
             return None;
         }
 
         Some(real.to_owned())
     }
 
-    fn confirm(&self, conn: &UnixStream, request: &Request, real: &str) -> bool {
+    fn confirm(&self, client: Client, command: &HostCommand, real: &str) -> bool {
         // The jail's values are printable ASCII, so only the broker writes a line break or MARK,
         // and --no-wrap keeps zenity from adding a row of their text without it.
         let (who, writers) = match &self.meta {
@@ -231,26 +268,36 @@ impl Broker {
              {writers} can write to:",
             self.user
         );
-        let roots = self.writable.describe();
-        let list = roots.join(", ");
-        // The jail can create a root whose name would begin a row anywhere in it.
-        let intro = if roots
-            .iter()
-            .any(|root| root.contains(' ') || root.len() > WRAP)
-        {
-            format!("{}\n{}", wrap_words(&sentence, WRAP), wrap(&list))
-        } else {
-            wrap_words(&format!("{sentence} {list}."), WRAP)
-        };
+        let intro = self.writable.list_after(&sentence);
         let text = format!(
             "{intro}\n\ncwd:\n{}\n\n{}\n\nUnchecked reason from the session:\n{}",
             wrap(real),
-            wrap(&request.cmd),
-            wrap(&request.reason)
+            wrap(&command.cmd),
+            wrap(&command.reason)
         );
+        let meta = self
+            .meta
+            .as_ref()
+            .map_or_else(String::new, |id| format!("meta={id} "));
+
+        self.decide(client, "Claude host command", &text, &meta, command, real)
+    }
+
+    /// Asks the user `text`, logs the answer to `command` in `real` after `subject`, and tells the
+    /// client when it is not a yes.
+    pub(crate) fn decide(
+        &self,
+        client: Client,
+        title: &str,
+        text: &str,
+        subject: &str,
+        command: &HostCommand,
+        real: &str,
+    ) -> bool {
+        let conn = client.conn;
         let decision = match self.prompt.ask(
-            &["--title=Claude host command", "--width=760", "--no-wrap"],
-            &text,
+            &[&format!("--title={title}"), "--width=760", "--no-wrap"],
+            text,
             &|| !gone(conn),
         ) {
             Answer::Allowed | Answer::Refused if gone(conn) => Err(Refusal::Gone),
@@ -261,30 +308,26 @@ impl Broker {
         };
         let kind =
             decision.map_or_else(|refusal| refusal.describe(&self.git_root).0, |()| "allowed");
-        let meta = self
-            .meta
-            .as_ref()
-            .map_or_else(String::new, |id| format!("meta={id} "));
 
         self.note(
             kind,
             &format!(
-                "{meta}cwd={} cmd={} reason={}",
+                "{subject}cwd={} cmd={} reason={}",
                 json_string(real),
-                json_string(&request.cmd),
-                json_string(&request.reason)
+                json_string(&command.cmd),
+                json_string(&command.reason)
             ),
         );
 
         if let Err(refusal) = decision {
-            self.refuse(conn, refusal);
+            self.refuse(client, refusal);
             return false;
         }
 
         true
     }
 
-    fn run_bash(&self, conn: &UnixStream, cmd: &str, dir: &File) -> Option<Child> {
+    fn run_bash(&self, client: Client, cmd: &str, dir: &File) -> Option<Child> {
         let fd = dir.as_raw_fd();
         let mut command = Command::new(&self.bash);
 
@@ -314,7 +357,7 @@ impl Broker {
             Ok(child) => Some(child),
             Err(e) => {
                 self.note("exit", &format!("{NOT_RUN} cmd={}", json_string(cmd)));
-                self.reply(conn, &format!("could not start: {e}"));
+                self.reply(client, &format!("could not start: {e}"));
                 None
             }
         }
@@ -331,7 +374,13 @@ impl Server for Broker {
 
     fn overloaded(&self, conn: UnixStream) {
         self.note("refused", "reason=connections");
-        self.refuse(&conn, Refusal::Connections);
+        // The request is unread, so the reply cannot follow the program that sent it.
+        let client = Client {
+            conn: &conn,
+            name: "host-run",
+        };
+
+        self.refuse(client, Refusal::Connections);
     }
 
     fn spawn_failed(&self, e: &io::Error) {
@@ -339,8 +388,19 @@ impl Server for Broker {
     }
 }
 
+fn send(conn: &UnixStream, tag: u8, text: &str, code: i32) {
+    let data = [
+        frame(tag, text.as_bytes()),
+        frame(EXIT, &code.to_be_bytes()),
+    ]
+    .concat();
+
+    // A client that has left needs no reply.
+    let _ = (&*conn).write_all(&data);
+}
+
 pub(crate) fn frame(tag: u8, payload: &[u8]) -> Vec<u8> {
-    let len = u32::try_from(payload.len()).expect("payloads are at most 64 KiB");
+    let len = u32::try_from(payload.len()).expect("payloads are far below 4 GiB");
 
     [&[tag][..], &len.to_be_bytes(), payload].concat()
 }

@@ -10,6 +10,7 @@ use host_service::{gone, json_string};
 use super::checks::Launch;
 use crate::files::{append, user_dir};
 use crate::launcher::{Launcher, repo_slug};
+use crate::picker::printable;
 use crate::record::Inherited;
 use crate::resolve::Repo;
 use crate::trust::{folder_trust, record_trust};
@@ -266,6 +267,8 @@ fn launch_text(
         ""
     };
 
+    let jobs = jobs_text(&repos);
+
     format!(
         "Meta orchestrator {label} asks to start {n} child session{s}.\n\
          Each runs unattended in auto mode with {gpu}no host-run. Unless the\n\
@@ -273,6 +276,7 @@ fn launch_text(
          \n\
          {new}\
          {shared}\
+         {jobs}\
          Each child can read every other repository of the task, untracked\n\
          files included:\n\
          {named}\n\
@@ -281,6 +285,28 @@ fn launch_text(
         task = name.unwrap_or(task),
         gpu = if gpu { "the GPU and " } else { "" },
         s = if n == 1 { "" } else { "s" },
+    )
+}
+
+fn jobs_text(repos: &[&Launch]) -> String {
+    let jobs: String = repos
+        .iter()
+        .flat_map(|launch| {
+            launch
+                .jobs
+                .iter()
+                .map(|job| format!("  {}: {}\n", launch.repo.path, printable(&job.name)))
+        })
+        .collect();
+
+    if jobs.is_empty() {
+        return jobs;
+    }
+
+    format!(
+        "These jobs run on beside the sessions, and each can change the files\n\
+         of its repository:\n\
+         {jobs}\n"
     )
 }
 

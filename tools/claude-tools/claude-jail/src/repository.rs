@@ -1,7 +1,6 @@
 //! The entries of a repository that the jail may not change.
 
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -56,17 +55,8 @@ fn pinned(path: PathBuf, common: &str, old: Option<&str>) -> (PathBuf, File) {
 // directory down to one is its own mount, so the jail cannot replace it with its own directory.
 pub(crate) fn git_entries(repo: &Path) -> Vec<(PathBuf, File, Access)> {
     let git = repo.join(".git");
-    let meta = match git.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Vec::new(),
-        meta => meta
-            .ok()
-            .filter(|meta| host_service::is_repository(repo, meta))
-            .unwrap_or_else(|| {
-                fatal(&format!(
-                    "{git:?} is not a repository: it needs a HEAD and your ownership, or must be \
-                     a gitdir file; repair or remove it."
-                ))
-            }),
+    let Some(meta) = git_meta(repo) else {
+        return Vec::new();
     };
     let read_only = |(path, file): (PathBuf, File)| (path, file, Access::ReadOnly);
     let writable = |(path, file): (PathBuf, File)| (path, file, Access::Writable);
@@ -111,26 +101,33 @@ pub(crate) fn git_entries(repo: &Path) -> Vec<(PathBuf, File, Access)> {
     entries
 }
 
-/// The name `claude-attach` lists the session in `root` under: its base name, and below
-/// another repository that of the outermost one before it.
-///
-/// A jail can create any `.git` below its own root, so what `root` itself holds does not count, and
-/// neither does a repository in between.
-pub(crate) fn session_name(root: &Path, home: &Path) -> OsString {
-    root.ancestors()
-        .skip(1)
-        .take_while(|dir| *dir != home && dir.starts_with(home))
-        .filter(|dir| {
-            dir.join(".git")
-                .symlink_metadata()
-                .is_ok_and(|meta| meta.is_dir())
-        })
-        .last()
-        .and_then(Path::file_name)
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join(root.file_name().unwrap_or_default())
-        .into()
+/// The whole `.git` of `repo`, for a jail that may change none of it.
+pub(crate) fn whole_git(repo: &Path) -> Option<(PathBuf, File)> {
+    let kind = if git_meta(repo)?.is_dir() {
+        Kind::Dir
+    } else {
+        Kind::File
+    };
+
+    Some(guard(repo.join(".git"), kind))
+}
+
+fn git_meta(repo: &Path) -> Option<Metadata> {
+    let git = repo.join(".git");
+
+    match git.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        meta => Some(
+            meta.ok()
+                .filter(|meta| host_service::is_repository(repo, meta))
+                .unwrap_or_else(|| {
+                    fatal(&format!(
+                        "{git:?} is not a repository: it needs a HEAD and your ownership, or must \
+                         be a gitdir file; repair or remove it."
+                    ))
+                }),
+        ),
+    }
 }
 
 // Symlinks are listed too, so that guard refuses them.

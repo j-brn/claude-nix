@@ -1,4 +1,5 @@
 .local/state/claude-task
+.local/state/claude-job
 .cache
 .claude
 .claude.json

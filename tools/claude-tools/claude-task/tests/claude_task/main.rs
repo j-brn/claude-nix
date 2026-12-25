@@ -4,6 +4,7 @@
 //! with a fake `claude` launcher and systemd-cat and a fresh `HOME`.
 
 mod attach;
+mod attach_jobs;
 mod attach_list;
 mod attach_terminal;
 mod checks;
@@ -12,6 +13,7 @@ mod clear;
 mod discovery;
 mod fixture;
 mod launch;
+mod launch_beside_job;
 mod line;
 mod list;
 mod name;

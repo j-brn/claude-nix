@@ -362,6 +362,8 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "nix",
+ "serde",
+ "serde_json",
  "signal-hook",
  "test-support",
 ]

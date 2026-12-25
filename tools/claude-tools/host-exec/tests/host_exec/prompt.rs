@@ -402,13 +402,11 @@ fn a_command_nobody_is_attached_for_does_not_run_and_is_no_denial() {
     );
     assert!(!b.root.join("marker").exists());
     assert!(b.zenity.prompts().is_empty());
-    assert_eq!(
-        b.log.lines(),
-        [format!(
-            "{UNIT} no-terminal cwd=\"{}\" cmd=\"touch marker\" reason=\"{REASON}\"",
-            b.root()
-        )]
-    );
+    assert!(b.log.last_log(&format!(
+        "{UNIT} no-terminal cwd=\"{}\" cmd=\"touch marker\" reason=\"{REASON}\"",
+        b.root()
+    )));
+    assert_eq!(b.log.lines().len(), 1);
 }
 
 #[test]

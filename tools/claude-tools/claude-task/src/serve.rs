@@ -142,13 +142,16 @@ impl Launcher {
     fn new(args: Serve) -> Result<Self, String> {
         check_task(&args.task)?;
 
+        let home = env_dir("HOME")?;
+
         Ok(Self {
             run: args.runtime_dir.join(&args.task),
             task: args.task,
             discovery: args.repos.is_empty(),
             repos: Mutex::new(repositories(args.repos)?),
             root: task_root(&args.task_root)?,
-            claude_json: env_dir("HOME")?.join(".claude.json"),
+            claude_json: home.join(".claude.json"),
+            home,
             projects: canonical(&args.projects_dir)?,
             tmux: args.tmux.clone(),
             child_tmux_conf: args.child_tmux_conf,
