@@ -250,14 +250,14 @@ fn panel_row(line: &str) -> Option<PanelRow> {
             (Some(5), vec![("", format!("{spine}  ")), (DIM, text)])
         }
         "D-" | "Dl" => (
-            Some(5),
-            vec![
-                ("", branch.into()),
-                (
-                    YELLOW,
-                    format!("! decision-{} open", rest.parse::<u16>().ok()?),
+            Some(3),
+            vec![(
+                "",
+                format!(
+                    "{branch}decision-{} waits for meta",
+                    rest.parse::<u16>().ok()?
                 ),
-            ],
+            )],
         ),
         "S-" => (None, Vec::new()),
         "Sc" => (None, vec![("", "│".into())]),
@@ -489,7 +489,7 @@ mod tests {
                 "├─ ● resize  Resize handling",
                 "│  ⎿ engineer  Build the hook",
                 "├─ ○ docs  README, meta.md",
-                "└─ ! decision-2 open",
+                "└─ decision-2 waits for meta",
                 "",
                 "● app  waiting",
                 "│  ⎿ editor  job 1",
@@ -522,7 +522,7 @@ mod tests {
                 format!("{ORANGE}●{RESET} lib  working{RESET}"),
                 format!("├─ {GREEN}✓{RESET} {DIM}done: A-1{RESET}"),
                 format!("   {DIM}⎿ editor  job{RESET}"),
-                format!("└─ {YELLOW}! decision-2 open{RESET}"),
+                format!("└─ decision-2 waits for meta{RESET}"),
                 format!("└─ {DIM}…{RESET}"),
                 format!("{DIM}{PANEL_HINT}{RESET}"),
             ]
@@ -665,7 +665,7 @@ mod tests {
             ("Nc|task-1218-1302\n", 6, "│ "),
             ("P-|working|resize|Resize handling\n", 10, "├─ ● "),
             ("Ac|engineer|Build the hook\n", 10, "│  ⎿ "),
-            ("Dl|65535\n", 10, "└─ ! "),
+            ("Dl|65535\n", 10, "└─ "),
         ] {
             let rows: Vec<String> = (0..60)
                 .map(|step| visible(&panel_rows_at(text, width, 1, false, step)[0]))
