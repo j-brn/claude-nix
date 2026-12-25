@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{env, fs, io, str};
 
-use host_service::{task, wait};
+use host_service::{task, wait, without_ld};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::geteuid;
@@ -23,6 +24,8 @@ use crate::locks::{pane_lock, pane_wait_lock, prompt_dir, session_wait_lock};
 pub(super) const TMUX_TIMEOUT: Duration = Duration::from_secs(5);
 const CAPTURE_LIMIT: usize = 1024 * 1024;
 const DISPLAY_LIMIT: u64 = 4096;
+// The variables that make the dynamic linker load other code.
+const LOADER_ENV: [&str; 3] = ["LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"];
 // A control mode client has no terminal to show a prompt on.
 pub(super) const CLIENT_FILTER: &str = "#{!:#{client_control_mode}}";
 pub(super) const CLIENT_FORMAT: &str =
@@ -85,9 +88,34 @@ impl Terminal {
     pub(super) fn command(&self) -> Command {
         let mut command = Command::new(&self.tmux);
 
+        // The working directory of a host helper is the repository, which a jail can write to.
+        without_ld(&mut command).current_dir("/");
+
         if let Some(socket) = &self.socket {
             command.arg("-S").arg(socket);
         }
+
+        command
+    }
+
+    /// The start of a command that prints the id of a new session, which runs what the caller adds.
+    pub(super) fn new_session(&self) -> Command {
+        let mut command = self.command();
+
+        command.args(["-N", "new-session", "-d", "-P", "-F", "#{session_id}"]);
+
+        let names = env::vars_os().map(|(name, _)| name).filter(|name| {
+            name.as_bytes().starts_with(b"LD_") && !LOADER_ENV.iter().any(|known| name == known)
+        });
+
+        // Empty, since the server adds its own value to an absent one. The first ones always, since
+        // another launch may have started the server, with names this process does not have.
+        for mut name in LOADER_ENV.map(OsString::from).into_iter().chain(names) {
+            name.push("=");
+            command.arg("-e").arg(name);
+        }
+
+        command.arg("--");
 
         command
     }
@@ -364,7 +392,7 @@ mod tests {
 
     use nix::sys::stat::Mode;
     use nix::unistd::mkfifo;
-    use test_support::{Tmux, Zenity, wait_until};
+    use test_support::{Tmux, WAIT, Zenity, bash, wait_until};
 
     use super::*;
     use crate::answer::Answer;
@@ -583,6 +611,79 @@ mod tests {
     }
 
     #[test]
+    fn tmux_starts_in_the_root_without_a_library_path() {
+        let (mut prompt, _tmux, _z, _) = setup("clean-tmux", 5);
+        let terminal = prompt.terminal.as_mut().unwrap();
+
+        terminal.tmux = bash();
+
+        let output = terminal
+            .command()
+            .args(["-c", "echo \"$PWD ${LD_LIBRARY_PATH-unset}\""])
+            .output()
+            .unwrap();
+
+        assert_eq!(str::from_utf8(&output.stdout), Ok("/ unset\n"));
+    }
+
+    #[test]
+    fn a_program_in_a_new_session_does_not_get_the_servers_libraries() {
+        let (mut prompt, _tmux, z, socket) = setup("library-path", 5);
+        let shown = z.path().with_file_name("shown");
+        let socket = socket.parent().unwrap().with_file_name("real.sock");
+        let terminal = prompt.terminal.as_mut().unwrap();
+
+        terminal.tmux = "tmux".into();
+        terminal.socket = Some(socket.clone());
+
+        let started = Command::new("tmux")
+            .arg("-S")
+            .arg(&socket)
+            .args([
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "--",
+                "sleep",
+                "1000",
+            ])
+            .env_remove("TMUX")
+            .env("LD_LIBRARY_PATH", "/none")
+            // Not in this process, and ignored with a message, since there is no such file.
+            .env("LD_PRELOAD", "/none")
+            .status()
+            .unwrap();
+        let shows = |command: &mut Command, text: &str| {
+            let _ = fs::remove_file(&shown);
+            let ran = command
+                .arg(bash())
+                .args([
+                    "-c",
+                    "echo \"[${LD_LIBRARY_PATH-unset} ${LD_PRELOAD-unset}]\" > \"$0\"",
+                ])
+                .arg(&shown)
+                .output()
+                .unwrap();
+
+            ran.status.success()
+                && wait_until(
+                    || fs::read_to_string(&shown).is_ok_and(|now| now == text),
+                    WAIT,
+                )
+        };
+        let servers = shows(
+            terminal.command().args(["new-session", "-d", "--"]),
+            "[/none /none]\n",
+        );
+        let emptied = shows(&mut terminal.new_session(), "[ ]\n");
+
+        terminal.command().arg("kill-server").status().unwrap();
+        assert!(started.success() && env::var_os("LD_PRELOAD").is_none());
+        assert!(servers && emptied, "{servers} {emptied}");
+    }
+
+    #[test]
     fn terminal_moves_the_most_recently_active_client() {
         let (prompt, tmux, _, _) = setup("latest", 5);
 
@@ -773,6 +874,12 @@ mod tests {
                         "-P",
                         "-F",
                         "#{session_id}",
+                        "-e",
+                        "LD_LIBRARY_PATH=",
+                        "-e",
+                        "LD_PRELOAD=",
+                        "-e",
+                        "LD_AUDIT=",
                         "--",
                         exe.to_str().unwrap(),
                         "prompt",

@@ -6,7 +6,7 @@ use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use host_service::wait;
+use host_service::{wait, without_ld};
 
 use crate::answer::Answer;
 use crate::limits::{OUTPUT_LIMIT, seconds_left};
@@ -201,8 +201,17 @@ impl Prompt {
         Instant::now() + Duration::from_secs(self.timeout.into())
     }
 
-    fn confirm(&self, options: &[&str], text: &str, deadline: Instant) -> Answer {
+    // The working directory of a host helper is the repository, which a jail can write to.
+    fn zenity(&self) -> Command {
         let mut command = Command::new(&self.zenity);
+
+        without_ld(&mut command).current_dir("/");
+
+        command
+    }
+
+    fn confirm(&self, options: &[&str], text: &str, deadline: Instant) -> Answer {
+        let mut command = self.zenity();
 
         command
             // zenity exits on an argument its locale cannot decode, and `MARK` is not ASCII.
@@ -234,7 +243,7 @@ impl Prompt {
         rows: &[[&str; 3]],
         deadline: Instant,
     ) -> Option<Vec<bool>> {
-        let mut command = Command::new(&self.zenity);
+        let mut command = self.zenity();
 
         command
             .args(["--list", "--checklist", "--separator=|", "--print-column=2"])
@@ -312,7 +321,11 @@ pub(crate) mod tests {
 
         // SAFETY: the Once holds every test that uses this helper until the write ends, and no other
         // test in this binary reads the environment, so nothing reads it concurrently.
-        DISPLAY.call_once(|| unsafe { env::set_var("DISPLAY", ":test") });
+        DISPLAY.call_once(|| unsafe {
+            env::set_var("DISPLAY", ":test");
+            // Which no program that a prompt starts may get.
+            env::set_var("LD_LIBRARY_PATH", "/none");
+        });
 
         let base = env::current_exe()
             .unwrap()
@@ -335,6 +348,25 @@ pub(crate) mod tests {
             (least..=timeout).contains(&left),
             "{left} not in {least}..={timeout}"
         );
+    }
+
+    #[test]
+    fn zenity_starts_in_the_root_without_a_library_path() {
+        let z = zenity("clean");
+        let shown = z.path().with_file_name("shown");
+        let prompt = Prompt::new(z.path(), 5);
+
+        z.set(
+            "hook",
+            &format!(
+                "echo \"$PWD ${{LD_LIBRARY_PATH-unset}}\" >> '{}'",
+                shown.display()
+            ),
+        );
+
+        assert_eq!(prompt.ask(&[], "run?", &|| true), Answer::Allowed);
+        assert!(prompt.pick(&[], "start?", &ROWS, &|| true).is_ok());
+        assert_eq!(fs::read_to_string(shown).unwrap(), "/ unset\n/ unset\n");
     }
 
     #[test]

@@ -193,8 +193,7 @@ impl Shown<'_> {
         let listener = UnixListener::bind(self.socket).ok()?;
         let (status, out) = wait(
             self.terminal
-                .command()
-                .args(["-N", "new-session", "-d", "-P", "-F", "#{session_id}", "--"])
+                .new_session()
                 .arg(&exe)
                 .arg(PROMPT_ARG)
                 .arg(self.socket),
@@ -743,6 +742,12 @@ mod tests {
                     "-P",
                     "-F",
                     "#{session_id}",
+                    "-e",
+                    "LD_LIBRARY_PATH=",
+                    "-e",
+                    "LD_PRELOAD=",
+                    "-e",
+                    "LD_AUDIT=",
                     "--",
                     exe.to_str().unwrap(),
                     "prompt",
