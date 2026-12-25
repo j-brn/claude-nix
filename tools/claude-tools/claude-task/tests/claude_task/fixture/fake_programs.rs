@@ -37,7 +37,7 @@ if [[ $3 == set-buffer || $3 == delete-buffer || $3 == send-keys ]]; then exit 0
 if [[ $1 == display-message ]]; then exec cat '@base@/display'; fi
 if [[ $1 == split-window ]]; then
   if [[ -e '@base@/task-set' ]]; then echo yes; else echo no; fi > '@base@/split-task-set'
-  echo %9; exit 0
+  exit 0
 fi
 if [[ $1 == list-panes ]]; then exec cat '@base@/panes'; fi
 if [[ $3 == list-clients ]]; then exec cat '@base@/clients'; fi

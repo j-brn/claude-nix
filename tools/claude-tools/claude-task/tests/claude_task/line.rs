@@ -427,7 +427,7 @@ fn a_line_sessions_host_prompt_is_keyed_by_its_session() {
     ));
     drop(held);
 
-    fs::write(l.file("panes"), "0 %7 40 100\n1 %8 40 200\n").unwrap();
+    fs::write(l.file("panes"), "0 0 40 100\n1 0 40 200\n").unwrap();
     fs::write(l.file("clients"), "200 app+api\n").unwrap();
 
     let strip = [

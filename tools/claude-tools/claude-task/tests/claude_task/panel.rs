@@ -95,8 +95,8 @@ fn the_panel_draws_every_session_with_its_packages_agents_and_decisions() {
     let age = serde_json::from_str::<Value>(&reply).unwrap()["status"][0]["age"].clone();
     assert_eq!(reply, status_reply(&age));
 
-    // A panel pane of 8 rows keeps one for its hint, folds the done packages and cuts the rest.
-    fs::write(l.file("panes"), "0 %7 40 100\n0 %9 8 150\n").unwrap();
+    // A panel pane of 8 rows, beside a host shell, keeps one for its hint, folds the done packages and cuts the rest.
+    fs::write(l.file("panes"), "0 0 40 100\n0 0 30 120\n0 1 8 150\n").unwrap();
     assert!(
         l.shows_panel(
             "Hv||||meta\nAc|scout|Locate strip code\nSc\nH-|prompt|1|3|app\n\
@@ -107,7 +107,7 @@ fn the_panel_draws_every_session_with_its_packages_agents_and_decisions() {
     );
 
     // The view of a session marks it, and an exited session's agents are not shown.
-    fs::write(l.file("panes"), "0 %7 40 100\n1 %8 40 200\n").unwrap();
+    fs::write(l.file("panes"), "0 0 40 100\n1 0 40 200\n").unwrap();
     fs::write(l.file("clients"), "200 app\n").unwrap();
     fs::remove_file(l.file("live.app")).unwrap();
     assert!(
@@ -370,24 +370,33 @@ fn start_opens_the_panel_beside_the_claude_pane_only_in_a_wide_terminal() {
                 [
                     "split-window",
                     "-h",
+                    "-f",
                     "-d",
                     "-l",
                     size,
                     "-t",
                     "%7",
-                    "-P",
-                    "-F",
-                    "#{pane_id}",
                     "--",
                     &exe,
                     "panel",
                     "--tmux",
                     &tmux,
                     GENERATED,
+                    ";",
+                    "select-pane",
+                    "-d",
+                    "-t",
+                    ":0.{right}",
+                    ";",
+                    "set-option",
+                    "-F",
+                    "-t",
+                    ":0.{right}",
+                    "@panel",
+                    "#{pane_id}",
                 ]
                 .map(String::from)
                 .to_vec(),
-                ["select-pane", "-d", "-t", "%9"].map(String::from).to_vec(),
             ]
         );
         assert_eq!(fx.read("split-task-set"), "no\n", "{columns:?}");
@@ -433,7 +442,7 @@ fn still_runs(child: &mut Child) -> bool {
 }
 
 #[test]
-fn panel_cuts_its_file_to_the_pane_and_ends_when_the_claude_pane_is_gone() {
+fn panel_cuts_its_file_to_the_pane_and_ends_when_the_session_does_not_name_it() {
     let fx = Home::new();
 
     fx.task(GENERATED);
@@ -445,7 +454,7 @@ fn panel_cuts_its_file_to_the_pane_and_ends_when_the_claude_pane_is_gone() {
         b"N-|abcdefghijkl\nN-|x\x1b[31my\xc3\xa9z\tq\r\nN-|third\nN-|fourth\n",
     )
     .unwrap();
-    fs::write(fx.file("display"), "2 12 3\n").unwrap();
+    fs::write(fx.file("display"), "1 12 3\n").unwrap();
 
     let mut child = panel(&fx);
     let screen = "\x1b[H\x1b[J  \x1b[2mabcdefghij\x1b[0m\r\n  \x1b[2mx[31myzq\x1b[0m\r\n\
@@ -470,10 +479,10 @@ fn panel_cuts_its_file_to_the_pane_and_ends_when_the_claude_pane_is_gone() {
             "-p",
             "-t",
             "%9",
-            "#{window_panes} #{pane_width} #{pane_height}"
+            "#{==:#{pane_id},#{@panel}} #{pane_width} #{pane_height}"
         ]));
-    // The Claude pane exited, so the panel is the window's only pane.
-    fs::write(fx.file("display"), "1 6 3\n").unwrap();
+    // The session names no panel or another one.
+    fs::write(fx.file("display"), "0 6 3\n").unwrap();
     assert!(wait_child(&mut child).success());
 
     let out = fx.read("panel-out");
@@ -493,7 +502,7 @@ fn panel_survives_a_missing_file_and_marks_a_stale_one() {
     let file = panel_file(&fx);
 
     fs::remove_dir(file.parent().unwrap()).unwrap();
-    fs::write(fx.file("display"), "2 10 4\n").unwrap();
+    fs::write(fx.file("display"), "1 10 4\n").unwrap();
 
     let mut child = panel(&fx);
     let hint = "\x1b[2mF10 hide \x1b[0m…\x1b[0m";
@@ -545,7 +554,7 @@ fn panel_ends_when_the_launcher_that_wrote_its_file_is_gone() {
 
     fx.task(GENERATED);
     fs::write(&file, "N-|earlier launcher\n").unwrap();
-    fs::write(fx.file("display"), "2 20 1\n").unwrap();
+    fs::write(fx.file("display"), "1 20 1\n").unwrap();
 
     let started = Instant::now();
 

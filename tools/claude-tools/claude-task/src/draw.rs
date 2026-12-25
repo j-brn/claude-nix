@@ -24,7 +24,7 @@ const DRAW_CHANNEL: &str = "claude-task-draw";
 
 impl Launcher {
     /// What the meta session's view window, its window 1, shows, and the height of the panel
-    /// pane, the pane of window 0 beside the Claude pane `pane`, when there is one.
+    /// pane, which `@panel` names in the session of the Claude pane `pane`, when there is one.
     fn viewed(&self, pane: &OsStr) -> (Viewed, Option<usize>) {
         let output = |command: &mut Command| tmux_output(command, MAX_TMUX_OUTPUT);
         let Some(panes) = output(
@@ -33,7 +33,7 @@ impl Launcher {
                 .arg(pane)
                 .args([
                     "-F",
-                    "#{window_index} #{pane_id} #{pane_height} #{?pane_dead,,#{pane_pid}}",
+                    "#{window_index} #{==:#{pane_id},#{@panel}} #{pane_height} #{?pane_dead,,#{pane_pid}}",
                 ]),
         ) else {
             return (Viewed::Unknown, None);
@@ -43,7 +43,7 @@ impl Launcher {
             .map(|line| line.split(' ').collect())
             .collect();
         let height = panes.iter().find_map(|fields| match fields[..] {
-            ["0", id, height, _] if *id != *pane => height.parse().ok(),
+            ["0", "1", height, _] => height.parse().ok(),
             _ => None,
         });
 

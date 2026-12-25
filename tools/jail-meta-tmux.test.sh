@@ -43,8 +43,10 @@ t has-session -t =app+api || fail "has-session found no =app+api"
 [[ $(t show-options -gv default-shell) == "$FALSE" ]] || fail "default-shell is not $FALSE"
 main=$(t display-message -p -t =app+api: '#{pane_id}')
 
-side=$(t split-window -h -d -l 36 -P -F '#{pane_id}' -t =app+api: -- "$ROOT/rec" side 'arg one' 'arg;two')
-t select-pane -d -t "$side"
+# As the start does, from inside Claude's pane.
+TMUX=$SOCK,0,0 TMUX_PANE=$main tmux split-window -h -f -d -l 36 -t "$main" -- "$ROOT/rec" side 'arg one' 'arg;two' \
+  ';' select-pane -d -t ':0.{right}' ';' set-option -F -t ':0.{right}' @panel '#{pane_id}'
+side=$(t show-options -v -t =app+api: @panel)
 wait_for test -e "$ROOT/side.args" || fail "split-window did not run the program"
 [[ $(<"$ROOT/side.args") == '<side><arg one><arg;two>' ]] || fail "split-window arguments: $(<"$ROOT/side.args")"
 [[ $(t display-message -p -t "$side" '#{pane_input_off} #{pane_width}') == '1 36' ]] || fail "side pane: $(t display-message -p -t "$side" '#{pane_input_off} #{pane_width}')"
@@ -70,6 +72,7 @@ wait_for test -e "$ROOT/win.args" || fail "new-window did not run the program"
 cat >"$ROOT/view" <<EOF2
 #!$BASH
 printf '<%s>' "\$@" >"$ROOT/\$1.args"
+[[ \$5 != child ]] || exec env -u TMUX tmux -S "$ROOT/child" attach-session -t =child:
 exec sleep 1000
 EOF2
 chmod +x -- "$ROOT/view"
@@ -228,16 +231,19 @@ f10 '1 1 0 63 0 0 1 36'
 still '1 1 0 63 0 0 1 36' "F10 in a narrow window"
 cols 110; at 110 '1 1 0 110'
 
+# Only the panel's id counts, not which pane takes no input.
 t select-pane -d -t =app+api:0
-cols 130; still '1 1 1 130' "a resize split a lone pane with its input off"
-t send-keys -K -c "$client" F10 || fail "F10 failed"
-still '1 1 1 130' "F10 on a lone pane with its input off"
+cols 130; at 130 '1 1 1 90 0 0 1 39'
+f10 '1 1 1 130'
 t select-pane -e -t =app+api:0
 f10 '1 1 0 90 0 0 1 39'
 
 t set-option -u -t =app+api: @task
 cols 115; sleep 1
 [[ $(panes) == '1 1 0 '*' 0 0 1 '* ]] || fail "the hook acted without @task: $(panes)"
+t send-keys -K -c "$client" F10 || fail "F10 failed"
+sleep 1
+[[ $(panes) == '1 1 0 '*' 0 0 1 '* ]] || fail "F10 acted without @task: $(panes)"
 t set-option -t =app+api: @task task-1
 cols 141; at 141 '1 1 0 98 0 0 1 42'
 
@@ -253,6 +259,133 @@ cols 180; still '1 1 0 110' "a resize while the view is current changed window 0
 f12 ''; windows 0; at 180 '1 1 0 125 0 0 1 54'
 wait_for test -s "$ROOT/panel.args" || fail "the hook did not start the panel on the return to window 0"
 
+# The host shell of window 0 and the one of a child in the view. Each records its input.
+for shell in shell child-shell; do
+  printf '#!%s\nexec cat >%q\n' "$BASH" "$ROOT/$shell.keys" >"$ROOT/$shell"
+  chmod +x -- "$ROOT/$shell"
+done
+t set-option -g default-shell "$ROOT/shell"
+c -f "$CONF" set-option -g default-shell "$ROOT/child-shell" ';' new-session -d -s child -- "$ROOT/rec" child \
+  ';' set-option -F @claude-pane '#{pane_id}' ';' set-option mouse on
+# Per pane of window 0: whose it is, whether it is active, whether the window is zoomed.
+whose="#{?@host-shell,shell,#{?#{==:#{pane_id},$main},claude,panel}} #{pane_active}#{window_zoomed_flag}"
+shells() { t list-panes -t =app+api:0 -F "$whose" | paste -sd ' '; }
+places() { t list-panes -t =app+api:0 -F "$whose #{pane_left} #{pane_width}x#{pane_height}" | paste -sd ' '; }
+has_shells() { [[ $(shells) == "$1" ]]; }
+shells_are() { wait_for has_shells "$1" || fail "panes after $2: $(shells), expected $1"; }
+f() { printf '\e[%d~' $((11 + $1)) >&3; shells_are "$2" "F$1 $3"; }
+typed() { printf '%s\r' "$1" >&3; wait_for grep -qx "$1" "$ROOT/$2.keys" || fail "typed key missed $2: $1"; }
+ends() { kill -- "$(t list-panes -t =app+api:0 -F "$whose #{pane_pid}" | sed -n "s/^$1 .* //p")"; }
+one_view() { [[ $(t list-panes -t =app+api:1 | wc -l) == 1 ]] || fail "$1 split the view"; }
+childs() { c list-panes -t =child: -F '#{?@host-shell,shell,claude} #{pane_active}' | paste -sd ' '; }
+has_childs() { [[ $(childs) == "$1" ]]; }
+childs_are() { wait_for has_childs "$1" || fail "the child's panes after $2: $(childs), expected $1"; }
+prompt_over() {
+  t new-session -d -s prompt -- sleep 1000
+  t switch-client -c "$client" -t =prompt:
+  printf '\e[20~' >&3
+  sleep 1
+  [[ $(t list-panes -s -t =prompt: | wc -l) == 1 ]] || fail "F9 acted in a prompt"
+  t switch-client -c "$client" -t =app+api:
+  t kill-session -t =prompt
+}
+
+# The shell is below Claude and the panel beside both, whichever came first.
+f 9 'claude 00 shell 10 panel 00' 'beside the panel'
+beside=$(places)
+[[ $beside =~ ^'claude 00 0 125x'[0-9]+' shell 10 0 125x'[0-9]+' panel 00 126 54x39'$ ]] || fail "places: $beside"
+typed one shell
+f 10 'claude 00 shell 10' 'with the shell open'
+f 10 'claude 00 shell 10 panel 00' 'with the shell open'
+[[ $(places) == "$beside" ]] || fail "places after F10: $(places), expected $beside"
+f 9 'claude 10 shell 00 panel 00' 'in the shell'
+typed two main
+f 9 'claude 00 shell 10 panel 00' 'in Claude'
+
+click 150 5
+sleep 1
+shells_are 'claude 00 shell 10 panel 00' 'a click on the panel'
+click 5 5
+shells_are 'claude 10 shell 00 panel 00' 'a click on Claude'
+click 5 35
+shells_are 'claude 00 shell 10 panel 00' 'a click on the shell'
+printf '\e[<64;5;5M' >&3
+wait_for in_mode "$main" 1 || fail "the wheel over Claude did not scroll it"
+shells_are 'claude 00 shell 10 panel 00' 'the wheel over Claude'
+drag 1 5 9 5
+shells_are 'claude 10 shell 00 panel 00' 'a drag in Claude'
+release 9 5
+wait_for in_mode "$main" 0 || fail "the release in Claude did not leave copy-mode"
+f 9 'claude 00 shell 10 panel 00' 'in Claude'
+
+prompt_over
+shells_are 'claude 00 shell 10 panel 00' 'a prompt'
+typed three shell
+
+# F10 in a narrow window shows the panel beside both panes, F9 fills the window again.
+cols 210; shells_are 'claude 00 shell 10 panel 00' 'a resize to 210'
+[[ $(places) == *' panel 00 150 60x39' ]] || fail "places at 210 columns: $(places)"
+cols 110; shells_are 'claude 00 shell 10' 'a resize to 110'
+cols 90; shells_are 'claude 00 shell 10' 'a resize to 90'
+f 9 'claude 11 shell 01' 'in a narrow window'
+f 9 'claude 01 shell 11' 'in a narrow window'
+f 10 'claude 00 shell 10 panel 00' 'in a zoomed window'
+f 9 'claude 11 shell 01 panel 01' 'beside a panel in a narrow window'
+f 10 'claude 10 shell 00 panel 00' 'with the panel behind a zoomed pane'
+f 10 'claude 11 shell 01' 'in a narrow window with the panel shown'
+f 9 'claude 01 shell 11' 'after F10 closed the panel'
+cols 130; sleep 1; shells_are 'claude 01 shell 11' 'a resize to 130 with the panel hidden'
+f 10 'claude 00 shell 10 panel 00' 'in a wide zoomed window'
+cols 95; shells_are 'claude 01 shell 11' 'a resize to 95'
+cols 130; shells_are 'claude 00 shell 10 panel 00' 'a resize back to 130'
+cols 90; shells_are 'claude 01 shell 11' 'a resize to 90'
+f 10 'claude 00 shell 10 panel 00' 'in a zoomed window'
+f 9 'claude 11 shell 01 panel 01' 'in Claude'
+cols 95; shells_are 'claude 11 shell 01' 'a resize to 95 with the panel behind a zoomed pane'
+f 10 'claude 10 shell 00 panel 00' 'in a zoomed window'
+f 9 'claude 01 shell 11 panel 01' 'in the shell'
+cols 150; shells_are 'claude 00 shell 10 panel 00' 'a resize to 150 with the panel behind a zoomed pane'
+[[ $(places) == *' panel 00 105 45x39' ]] || fail "places at 150 columns: $(places)"
+
+ends panel; shells_are 'claude 00 shell 10' "the panel's exit"
+f 10 'claude 00 shell 10 panel 00' 'after the exit of the panel'
+ends panel; shells_are 'claude 00 shell 10' "the panel's exit"
+cols 180; shells_are 'claude 00 shell 10 panel 00' "a resize after the panel's exit"
+ends panel; shells_are 'claude 00 shell 10' "the panel's exit"
+# In one call both look for a panel before either has opened one.
+t resize-window -t =app+api:0 -x 170 ';' send-keys -K -c "$client" F10
+sleep 1
+shells_are 'claude 00 shell 10 panel 00' 'F10 and a resize at once'
+t set-option -wu -t =app+api:0 window-size
+
+# In the view the keys and the mouse belong to the child. F12 with a second pane there once crashed the server.
+f12 child; viewed child
+view_attached() { [[ $(c list-clients | wc -l) == 1 ]]; }
+wait_for view_attached || fail "the view did not attach to the child"
+printf '\e[20~' >&3
+childs_are 'claude 0 shell 1' 'F9 in the view'
+one_view F9
+typed four child-shell
+prompt_over
+typed five child-shell
+[[ $(t display-message -p -t =app+api: '#{window_index}') == 1 ]] || fail "the prompt closed the view"
+click 5 5
+childs_are 'claude 1 shell 0' 'a click in the view'
+printf '\e[20~' >&3
+childs_are 'claude 0 shell 1' 'F9 in the view'
+f12 child; viewed child; windows '0 1'; one_view F12
+wait_for view_attached || fail "the view did not attach to the child again"
+shells_are 'claude 00 shell 10 panel 00' 'F9 in the view'
+
+# Both end while the view is the current window.
+ends panel; shells_are 'claude 00 shell 10' "the panel's exit behind the view"
+[[ $(t show-options -wv -t =app+api:0 pane-border-status) == top ]] || fail "the line above the shell went with the panel"
+ends shell; shells_are 'claude 10' "the shell's exit behind the view"
+no_line() { [[ -z $(t show-options -wv -t =app+api:0 pane-border-status) ]]; }
+wait_for no_line || fail "the line stayed after the shell's exit behind the view"
+f11; windows 0
+f 10 'claude 10 panel 00' 'after both exits'
+
 # Whether a key binding can run between the hook's commands is not known, so F10 is pressed
 # around resizes and the result at rest must be one Claude pane and at most one panel.
 for n in 150 125 170 119 160; do
@@ -265,10 +398,13 @@ for n in 150 125 170 119 160; do
   [[ $(panes) =~ ^'1 1 0 '[0-9]+(' 0 0 1 '[0-9]+)?$ ]] || fail "panes after F10 around a resize to $n: $(panes)"
 done
 
+printf '\e[20~' >&3
+opened() { [[ $(shells) == *' shell 10'* ]]; }
+wait_for opened || fail "F9 did not open a shell: $(shells)"
 f12 app; viewed app
 kill -- "$(t display-message -p -t "$main" '#{pane_pid}')"
 gone() { ! t has-session -t =app+api 2>/dev/null; }
-wait_for gone || fail "Claude's exit with the panel and the view open did not end the session"
+wait_for gone || fail "Claude's exit with the shell and the view open did not end the session"
 t has-session -t =app || fail "the server is gone after Claude's exit ended the meta session"
 
 # The client has moved to app but kept the meta table, which drops the next key; a switch
@@ -304,7 +440,6 @@ printf 'off\r' >&3
 wait_for grep -qx off "$ROOT/other.keys" || fail "a key typed with the mouse off missed the pane: $(cat -v -- "$ROOT/other.keys")"
 
 # The view closes with the last client of the server, which here leaves from another session.
-c -f "$CONF" new-session -d -s child -- sleep 1000
 t new-session -d -s meta -- sleep 1000
 t new-window -d -t =meta:1 -- env -u TMUX tmux -S "$ROOT/child" attach-session -t =child:
 t set-option -w -t =meta:1 remain-on-exit on

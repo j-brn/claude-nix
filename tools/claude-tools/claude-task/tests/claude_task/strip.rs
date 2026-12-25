@@ -169,7 +169,7 @@ fn the_strip_names_the_child_the_view_shows() {
         .env("TMUX_PANE", "%7")
         .env("CLAUDE_JAIL_TMUX", "1");
     // The meta orchestrator's pane and the view window's pane.
-    fs::write(fx.short.join("panes"), "0 %7 40 100\n1 %8 40 200\n").unwrap();
+    fs::write(fx.short.join("panes"), "0 0 40 100\n1 0 40 200\n").unwrap();
 
     let l = Launcher::run(fx, command, TASK);
     let clients = |text: &str| fs::write(l.file("clients"), text).unwrap();
@@ -202,7 +202,7 @@ fn the_strip_names_the_child_the_view_shows() {
     assert!(shows("meta | app exited | lib_rs exited"));
     clients("200 lib_rs\n");
     assert!(shows("meta | app exited | > lib_rs exited"));
-    fs::write(l.file("panes"), "0 %7 40 100\n1 %8 40 \n").unwrap();
+    fs::write(l.file("panes"), "0 0 40 100\n1 0 40 \n").unwrap();
     assert!(shows("meta | app exited | lib_rs exited"));
     assert_eq!(
         call_log(&l.file("view-calls")).last().unwrap()[0],
@@ -210,7 +210,7 @@ fn the_strip_names_the_child_the_view_shows() {
     );
 
     // Without window 1 the task server is not asked, however many panes window 0 has.
-    fs::write(l.file("panes"), "0 %7 40 100\n0 %9 30 150\n").unwrap();
+    fs::write(l.file("panes"), "0 0 40 100\n0 1 30 150\n").unwrap();
     assert!(shows("> meta | app exited | lib_rs exited"));
     assert_eq!(
         call_log(&l.file("view-calls")).last().unwrap()[0],
@@ -227,7 +227,7 @@ fn the_strip_names_the_child_the_view_shows() {
                 "-t",
                 "%7",
                 "-F",
-                "#{window_index} #{pane_id} #{pane_height} #{?pane_dead,,#{pane_pid}}"
+                "#{window_index} #{==:#{pane_id},#{@panel}} #{pane_height} #{?pane_dead,,#{pane_pid}}"
             ]
             .map(String::from)
             .to_vec()

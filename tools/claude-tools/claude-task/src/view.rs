@@ -72,8 +72,8 @@ pub(crate) fn view(args: View) -> Result<(), String> {
     Err(format!("{}: {error}", args.tmux.display()))
 }
 
-// The panel ends once it is alone in its window or the launcher is gone, since nothing writes its
-// text any more.
+// The panel ends once `@panel` does not name its pane, or once the launcher is gone, since nothing
+// writes its text any more.
 pub(crate) fn show_panel(args: Panel) -> Result<(), String> {
     check_task(&args.task)?;
 
@@ -110,7 +110,7 @@ pub(crate) fn show_panel(args: Panel) -> Result<(), String> {
             read = Some(running.as_secs());
 
             let Some((_, pane_width, pane_height)) =
-                pane_size(&args.tmux, &pane).filter(|&(panes, _, _)| panes > 1)
+                pane_size(&args.tmux, &pane).filter(|&(named, _, _)| named == 1)
             else {
                 break;
             };
@@ -171,7 +171,7 @@ fn pane_size(tmux: &Path, pane: &OsStr) -> Option<(usize, usize, usize)> {
         Command::new(tmux)
             .args(["display-message", "-p", "-t"])
             .arg(pane)
-            .arg("#{window_panes} #{pane_width} #{pane_height}"),
+            .arg("#{==:#{pane_id},#{@panel}} #{pane_width} #{pane_height}"),
         64,
     )?;
     let mut numbers = out.split_whitespace().map(|number| number.parse().ok());

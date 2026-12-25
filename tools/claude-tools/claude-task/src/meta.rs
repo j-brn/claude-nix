@@ -101,7 +101,8 @@ pub(crate) fn show_task(config: &Config, exe: &Path, id: &str) {
 }
 
 // Opened only where Claude keeps enough columns, at the width jail-meta-tmux.conf resizes it to.
-// -d leaves the Claude pane active, and the panel pane takes no input, so keys reach Claude.
+// -d leaves the Claude pane active, and the panel pane takes no input, so keys reach Claude. The
+// call that opens the pane also names it in `@panel`, so F10 and a resize find it at once.
 fn open_panel(tmux: &Path, pane: &OsStr, exe: &Path, id: &str) {
     let output = |command: &mut Command| tmux_output(command, 64).map(|out| out.trim().to_owned());
     let Some(width) = output(
@@ -116,19 +117,20 @@ fn open_panel(tmux: &Path, pane: &OsStr, exe: &Path, id: &str) {
     };
     let size = (width.saturating_mul(30) / 100).clamp(36, 60).to_string();
 
-    if let Some(panel) = output(
+    output(
         Command::new(tmux)
-            .args(["split-window", "-h", "-d", "-l", &size, "-t"])
+            .args(["split-window", "-h", "-f", "-d", "-l", &size, "-t"])
             .arg(pane)
-            .args(["-P", "-F", "#{pane_id}", "--"])
+            .arg("--")
             .arg(exe)
             .arg("panel")
             .arg("--tmux")
             .arg(tmux)
-            .arg(id),
-    ) {
-        output(Command::new(tmux).args(["select-pane", "-d", "-t", &panel]));
-    }
+            .arg(id)
+            .args([";", "select-pane", "-d", "-t", ":0.{right}"])
+            .args([";", "set-option", "-F", "-t", ":0.{right}"])
+            .args(["@panel", "#{pane_id}"]),
+    );
 }
 
 /// The session that runs the meta orchestrator of a created task.

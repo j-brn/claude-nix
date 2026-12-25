@@ -56,7 +56,7 @@ impl Fixture {
         }
 
         // The meta session's Claude pane, with no view window.
-        fs::write(short.join("panes"), "0 %7 40 100\n").unwrap();
+        fs::write(short.join("panes"), "0 0 40 100\n").unwrap();
 
         for (name, script) in [("tmux", FAKE_TMUX), ("systemctl", FAKE_SYSTEMCTL)] {
             let script = script
