@@ -19,12 +19,26 @@ Keep your user and its groups out of `nix.settings.trusted-users`, since the jai
 
 - `claude`: starts Claude Code in the jail.
 - `claude-meta [<task> [<repo>...]]`: starts a task across several repositories; `--from <handoff>` plans from a handoff, `--list` lists tasks, `--clear` deletes finished ones (needs `claude.task.enable`, which the profile sets).
-- `claude-attach <task> [<session>]`: attaches to a task's child session, or lists them (needs `claude.task.enable`).
-- `claude-gateway login|key|usage`: signs the model gateway in to claude.ai, creates its client key without a login, or prints account limits.
+- `claude-attach [<word>]`, `claude-attach <task> <session>`: lists the running sessions, also over SSH, and attaches to the number you enter. `<word>`, the start of a repository or task name, or a task id or socket pid, narrows the list, and a single match attaches at once. `prompt` marks a session where a host prompt waits; `working` and `idle` are guesses.
+- `claude-gateway login [claude|codex|antigravity|kimi|kimi-ai|xai]`: signs the model gateway in to a provider, `claude` by default.
+- `claude-gateway usage`: prints account limits and the usage resets of Claude accounts.
+- `claude-gateway reset <account> [<grant>]`: uses up one usage reset for good, after you confirm it in a terminal. `<account>` is the account name `usage` shows, or an email that only one account has.
+- `claude-gateway key`: creates the gateway's client key without a login.
 - `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees and unused cargo output under `<dir>`; a timer also runs it hourly on `claude.projectsDir`.
-- `host-run '<command>'`: inside the jail, runs a command on the host after you approve it.
+- `host-run --reason '<what it does and what for>' '<command>'`: inside the jail, runs a command on the host after you approve it; the reason is 10 to 120 printable ASCII characters.
 - `ssh`, `scp`, `sftp`, `rsync`: inside the jail, log in as any user to a host in `claude.jail.knownHosts`. You approve each login, and a hook asks the session for a reason in `CLAUDE_SSH_REASON`.
 - `graphify`: queries a graph of the repository, which the profile builds in `graphify-out/` in the background at session start; git ignores it only where `programs.git.enable` is on.
+
+## Sessions
+
+A `claude` or `claude-meta` started in a terminal runs in a private tmux.
+
+- F8, a closed window or a lost connection leaves the session running, with Claude and its host services, until Claude exits. This includes a `claude-meta` still at its first question. To survive an SSH logout, logind's `KillUserProcesses` must be off, as it is by default on NixOS; linger alone is not enough.
+- F9 opens a host shell, which is not jailed, below Claude, and then switches between the two; `exit` closes it, and so does the end of Claude. It starts in the launch directory with your shell configuration, so opening it can already run code the jail left there ([SECURITY.md](SECURITY.md)). If that directory was moved or replaced by a symlink, the shell starts in your home directory and says so. Under 100 columns one of them fills the window. A click selects a pane.
+- In `claude-meta`, F10 shows or hides the task panel, F12 steps through the child sessions and F11 returns. F9 in a child's view opens that child's shell.
+- A host prompt shows in an attached terminal and moves to the one that attached last. With none attached it waits, within `claude.jail.promptTimeout`.
+
+With `CLAUDE_PROMPT=dialog` or `claude.jail.promptMode = "dialog"`, or when stdin, stdout or stderr is not a terminal, a `claude` or `claude-meta` gets no tmux of its own: it ends with its terminal, is not listed and has no F8 or F9. Child sessions always run in the task's tmux.
 
 ## Launch variables
 

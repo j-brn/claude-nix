@@ -127,8 +127,11 @@ Answer in English unless the user writes in another language; then answer in tha
   start my unlock program, and the first such command waits for the keys, up to the prompt
   timeout, and then for the prompt. Both waits add up and can exceed @callTimeout@ s: give that first
   command the full 600 s, and when it is still cut off, run it again after I have unlocked. After a
-  timeout, later commands fail at once until I have unlocked; give such a command time instead of
-  retrying it at once. Give any command that may raise a prompt on the host, such as
+  timeout, later commands fail at once until I have unlocked. A plain agent failure is my no, a
+  timeout, or no terminal that could answer in time, and you cannot tell which: do not repeat the
+  login or signature on your own, say what failed and wait for my word; a subagent or an
+  unattended run reports or parks it.
+  Give any command that may raise a prompt on the host, such as
   a commit that signs, a push or a login, a Bash timeout of at least @callTimeout@ s: the default
   of 120 s can be too short while the prompt is still open. Containers get no agent socket. For image builds use
   `docker build --ssh default --secret id=known_hosts,src=$CLAUDE_SSH_KNOWN_HOSTS` with

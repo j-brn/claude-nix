@@ -98,7 +98,7 @@ The sandbox section says when to call `host-run`; this is what a call does.
 - The call is `host-run --reason '<what it does and what for>' '<command>'`. The prompt shows the
   reason below the command, so say what the command does and what it solves. The reason is required:
   printable ASCII, one line, 10 to 120 characters, no space at either end and no two in a row.
-- Every `host-run` call opens a prompt for me (@promptTimeout@ s, default No; a call while a prompt is
+- Every `host-run` call opens a prompt for me (@promptTimeout@ s, default No when unanswered; a call while a prompt is
   open is refused). The command runs as my user, with sudo as root and no password, in the environment of
   the shell that launched the session, without variables and `PATH` entries that point into paths
   the jail can write, and in the Bash cwd, which must exist on the host, inside the project, and

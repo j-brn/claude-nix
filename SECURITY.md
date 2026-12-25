@@ -38,6 +38,7 @@ The jail narrows what a session can write. It does not control everything a host
 ## Git
 
 - Host `git status`, `diff` or `commit` in a repository the jail wrote to can still run jail code, through nested repositories or submodules.
+- A read-only mount in a running jail is lost when a host program replaces the mounted file, as host `git config`, `git remote add` and `git push -u` do with `.git/config`. That jail can then write the file until it is restarted.
 - `.git/modules`, and worktrees, nested repositories and submodules created during a session, are not guarded.
 - A `core.hooksPath` or `include.path` that points into a jail-writable path is not guarded.
 - Repositories below a launch directory that is not itself a repository are not guarded.
@@ -52,9 +53,10 @@ The jail narrows what a session can write. It does not control everything a host
 - It can write `~/.claude-mem`, plugin data and other sessions' project memory, and all jails share `~/.cache/claude-jail`.
 - `~/.claude/handoffs` is shared and writable, so one session can leave a handoff that the next session in another repository follows.
 - A hard link or symlink that already exists in a read-only directory stays as it is.
+- A host program other than activation that replaces `~/.claude/settings.json` or `CLAUDE.md`, or Home Manager removing a directory whose last entry was dropped, removes the mount. So does activation, with a warning, when the file has a second hard link. Keys a jail added to `settings.json` survive activations.
 - `~/.claude.json` can change between the launcher's MCP server check and Claude Code reading it.
 - Host tools run jail-written content with your rights, for example direnv's cached files and cargo or rust-analyzer build scripts.
-- `crane-cargo` and its `cargo` wrapper reuse plans and bases recorded in `crane-cargo/records/` in the cache directory (`$XDG_CACHE_HOME`, else `~/.cache`). Unless `XDG_CACHE_HOME` is set, jails share them and the host's `cargo` does not read them. A session can plant a plan that makes another jail's `cargo run` start its program, or `cargo test` report a false pass. The host's records are exposed if that variable names a host directory the jail binds writable at the same path. `cargo run --evaluate --base none` ignores recorded plans and bases. Sessions can write most of the git directory and so influence host calls in other ways.
+- `crane-cargo` and its `cargo` wrapper reuse plans and bases recorded in `crane-cargo/records/` in the cache directory (`$XDG_CACHE_HOME`, else `~/.cache`). Jails share them when `XDG_CACHE_HOME` is unset or names a directory several jails bind. When it is unset, the host's `cargo` does not read them. A session can plant a plan that makes another jail's `cargo run` start its program, or `cargo test` report a false pass. The host's records are exposed if that variable names a host directory the jail binds writable at the same path. `cargo run --evaluate --base none` ignores recorded plans and bases. Sessions can write most of the git directory and so influence host calls in other ways.
 - `agent-sweep` runs git in every repository below its directory, and git runs the filters a repository configures. They cannot write below that directory. The timer's service also closes off the network and the rest of the home directory. A manual run does not: a planted filter can then read your whole home directory, write to it outside the swept directory and use the network.
 - A session can keep `agent-sweep` from working, for example with a git filter that leaves processes behind or fills shared memory. That costs disk space, not data.
 - The jail reaches the Nix daemon as your user. When `nix.settings.trusted-users` names your user or one of its groups, for example `@wheel`, a session can make the daemon run a script as root, outside the jail.
@@ -66,13 +68,26 @@ The jail narrows what a session can write. It does not control everything a host
 - The SSH reason and subagent Bash guards are guardrails only. Scripts, `bash -c`, aliases, full paths, most wrappers, a heredoc fed to `bash`, `"$(ssh …)"` and unusual quoting get past them.
 - The guards match only listed commands, so `git rebase`, `git cherry-pick`, `git revert`, `git tag -s` and `nix copy --to ssh://` pass. Guards on edits do not see writes made through Bash.
 - Read-only agents such as `scout` have `Bash`. The Bash guard stops common commits, pushes and deploys, but only their instructions keep them from writing files.
-- The reason an SSH prompt shows is written by the session and is not checked.
 
 ## Host prompts
 
 - An approved `host-run` command runs with your full rights and can tamper with later prompts.
 - The host command broker drops variables such as `KUBECONFIG` that name jail-writable paths, which in a discovery task include the whole projects directory. An approved command can then hit its default target.
 - Terminals that reorder right-to-left text can show a command differently from what runs. Deny it if unsure.
+- The reason an SSH or `host-run` prompt shows is written by the session and is not checked.
+- Rows of a `host-run` prompt that start with `»` are quoted text, such as the command, directory and reason.
+- A terminal prompt starts with Allow selected, so Enter approves it once no key has arrived for a second. A prompt also takes over the terminal while you type in the F9 shell, so look at the screen before Enter.
+- The session's screen that a prompt can show is the one from when the prompt appeared.
+- A terminal that attaches to a `claude-meta` session, sends Enter and disconnects within some tens of milliseconds can still answer a prompt open in a child's view (F12).
+
+## Sessions and the host shell
+
+- A session outlives its terminals and keeps its SSH agent filter, host command broker and network until Claude exits.
+- The F9 shell has your rights and starts in a directory the jail can write, or in your home directory when that one was moved or replaced by a symlink. Your shell configuration runs there before you type anything. A prompt such as starship runs `git status`, which runs a filter command from a `.git` that the jail made in the subdirectory the session was launched in. direnv, once you allowed the `.envrc`, loads files under `.direnv` that the jail can write.
+- The shell and what runs in it end when Claude exits, which the jail can cause at any time, so run nothing there that must not be interrupted.
+- Text you copy from Claude's pane into the shell runs with your rights.
+- While no shell is open, Claude's pane has no label, so Claude can draw a shell and its label too. Trust a shell only after you pressed F9 and see both labels.
+- The jail's tmux has `escape-time 0`, so on a slow link a function key that arrives in parts can be typed as text into the active pane, also the host shell. An outer tmux of yours with `escape-time 0` can cause the same.
 
 ## Cross-repository tasks
 
@@ -84,11 +99,14 @@ The jail narrows what a session can write. It does not control everything a host
 - A repository's main and line sessions can all write the whole repository. Only instructions keep a line session in its own worktree.
 - Sessions of one repository share Claude Code's per-directory state and memory.
 - A `.git` or bare repository the meta orchestrator creates in the task directory can run code in an approved host command there.
-- Task status, the panel and `--list` show what jails wrote, so they can be wrong. `--clear` trusts it to decide which tasks are finished.
+- Task status, the panel, `--list` and `claude-attach` show what jails wrote, so they can be wrong. `--clear` trusts it to decide which tasks are finished.
 
 ## Model routing
 
 - With `claude.gateway.default` on, every session without `CLAUDE_GATEWAY=0` gets the gateway's key file and shares the gateway's accounts.
-- The gateway does not keep providers apart, so a Hetzner session can still name a Claude model and reach Anthropic, and the reverse.
+- The gateway does not keep providers apart. Any session with its key can use every signed-in account by model name, so a Hetzner session can reach Anthropic, and the reverse. Codex is also reachable through routes that take no model name, which send the session's data to that provider.
+- Claude model names go only to Claude accounts, with two exceptions: `claude-fable-5-dd-<reversed id>` is decoded to the model it encodes, and Codex's realtime route accepts any name that contains `realtime-preview`.
+- `claude-gateway reset` runs on the host only, but every jail, also of a gateway or Hetzner session, can read the org login's token in `~/.claude/.credentials.json` and could call the same endpoint. The usage and reset endpoints are undocumented and can change.
+- `claude-gateway login` prints the provider tool's output without filtering control characters.
 - Under the Hetzner preset a small model judges auto mode permissions, through an undocumented variable that an update may drop.
 - A session started without the jail launcher gets no preset variables, so no pinned models or routes.
