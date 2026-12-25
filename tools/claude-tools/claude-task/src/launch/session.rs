@@ -63,7 +63,8 @@ impl Launcher {
             .arg("-f")
             .arg(&self.child_tmux_conf)
             .args(["new-session", "-d", "-s", &session, "-x", "200", "-y", "50"])
-            .args(["-e", "CLAUDE_JAIL_TMUX=1"])
+            .args(["-e", "CLAUDE_JAIL_TMUX=1", "-e"])
+            .arg(host_service::launch_dir(Path::new(&launch.repo.path)))
             .arg("-e")
             .arg(display)
             .args(["-e", &format!("CLAUDE_PROMPT_ORIGIN={session}")])
@@ -82,7 +83,7 @@ impl Launcher {
                 "mouse",
                 "on",
             ])
-            // The host shell starts here. new-session -c would expand formats in the path.
+            // new-session -c would expand formats in the path.
             .current_dir(&launch.repo.path)
             .env_remove("CLAUDE_JAIL_TMUX")
             .stdin(Stdio::null())

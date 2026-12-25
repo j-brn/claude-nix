@@ -109,13 +109,11 @@ pub(crate) fn show_panel(args: Panel) -> Result<(), String> {
         if read != Some(running.as_secs()) {
             read = Some(running.as_secs());
 
-            let Some((_, pane_width, pane_height)) =
-                pane_size(&args.tmux, &pane).filter(|&(named, _, _)| named == 1)
-            else {
+            let Some(size) = pane_size(&args.tmux, &pane) else {
                 break;
             };
 
-            (width, height) = (pane_width, pane_height);
+            (width, height) = size;
             text = panel_text(&file);
 
             let modified = text.as_ref().map(|(_, modified)| *modified);
@@ -166,7 +164,8 @@ fn probes_lock(written: bool, running: Duration) -> bool {
     written || running >= PANEL_PROBE_AFTER
 }
 
-fn pane_size(tmux: &Path, pane: &OsStr) -> Option<(usize, usize, usize)> {
+// None when `@panel` does not name `pane`.
+fn pane_size(tmux: &Path, pane: &OsStr) -> Option<(usize, usize)> {
     let out = tmux_output(
         Command::new(tmux)
             .args(["display-message", "-p", "-t"])
@@ -174,9 +173,9 @@ fn pane_size(tmux: &Path, pane: &OsStr) -> Option<(usize, usize, usize)> {
             .arg("#{==:#{pane_id},#{@panel}} #{pane_width} #{pane_height}"),
         64,
     )?;
-    let mut numbers = out.split_whitespace().map(|number| number.parse().ok());
+    let (width, height) = out.trim_end().strip_prefix("1 ")?.split_once(' ')?;
 
-    Some((numbers.next()??, numbers.next()??, numbers.next()??))
+    Some((width.parse().ok()?, height.parse().ok()?))
 }
 
 // A resize can leave the pane's cells cut or moved, so a new size draws even the same text.

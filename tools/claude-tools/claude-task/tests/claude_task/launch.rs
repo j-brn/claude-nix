@@ -87,7 +87,10 @@ fn valid_launch_starts_two_children() {
     let run = l.fx.run.join(TASK);
     assert_eq!(
         l.tmux_calls(),
-        [new_session(&run, "app"), new_session(&run, "lib_rs")]
+        [
+            new_session(&run, "app", &app),
+            new_session(&run, "lib_rs", &lib)
+        ]
     );
     assert_eq!(
         ["cwd.app", "cwd.lib_rs"].map(|name| fs::read_to_string(l.file(name)).unwrap()),

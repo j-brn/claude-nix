@@ -1,6 +1,6 @@
-use std::fs;
 use std::fs::DirBuilder;
 use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::{env, fs};
 
 use serde_json::{Value, json};
 
@@ -124,6 +124,8 @@ fn start_on_a_terminal_runs_again_in_a_private_tmux() {
             "new-session",
             "-e",
             "CLAUDE_JAIL_TMUX=1",
+            "-e",
+            &format!("CLAUDE_JAIL_DIR={}", env::current_dir().unwrap().display()),
             "--",
             &exe,
             "start",
@@ -165,14 +167,9 @@ fn start_on_a_terminal_runs_again_in_a_private_tmux() {
             "@tmux",
             &tmux,
         ];
-        let expected: Vec<String> = [&head[..], &from, &tail]
-            .concat()
-            .iter()
-            .map(|arg| arg.to_string())
-            .collect();
 
         assert_eq!((code, shown.as_str()), (Some(0), ""), "{from:?}");
-        assert_eq!(tmux_calls(&fx.short), [expected]);
+        assert_eq!(tmux_calls(&fx.short), [[&head[..], &from, &tail].concat()]);
         fs::remove_file(fx.file("tmux-calls")).unwrap();
     }
     assert_eq!(root_entries(&fx.run), ["claude-tmux"]);

@@ -1,14 +1,14 @@
 use std::fs::{DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 use std::{fs, thread};
 
 use serde_json::json;
 use test_support::{WAIT, bash, install_executable, wait_until};
 
-use crate::fixture::{Fixture, Launcher, TASK, call_log, hold_prompt, reply, text};
+use crate::attach_terminal::Server;
+use crate::fixture::{Fixture, Launcher, TASK, call_log, hold_prompt, reply};
 
 const IDLE: &str = "Done.\n╭──────────────╮\n│ >            │\n╰──────────────╯\n";
 
@@ -200,9 +200,13 @@ fn a_nudge_needs_a_working_package_old_files_no_open_decision_and_no_stop() {
     assert_eq!(l.nudge("app"), nudge_refused("app", "pane in copy mode"));
 
     fs::remove_file(l.file("copy-mode.app")).unwrap();
+    fs::write(l.file("fail.pane_in_mode"), "").unwrap();
+    assert_eq!(l.nudge("app"), nudge_refused("app", "pane in copy mode"));
+
+    // Without an answer to the lookup of Claude's pane there is no pane to ask about.
     fs::write(l.file("fail.display-message"), "").unwrap();
     assert_eq!(l.nudge("app"), nudge_refused("app", "not running"));
-    assert_eq!(l.task_calls(0), [mode_check("app")]);
+    assert_eq!(l.task_calls(0), [mode_check("app"), mode_check("app")]);
 }
 
 #[test]
@@ -346,33 +350,6 @@ fn a_still_child_at_its_prompt_is_nudged_once_and_only_when_the_text_landed() {
     assert!(l.log.lines().iter().all(|line| !line.contains("continue")));
 }
 
-/// A real tmux server that ends with the test.
-struct Server(PathBuf);
-
-impl Server {
-    fn tmux(&self, args: &[&str]) {
-        let output = Command::new("tmux")
-            .args(["-f", "/dev/null", "-S"])
-            .arg(&self.0)
-            .args(args)
-            .env_remove("TMUX")
-            .output()
-            .unwrap();
-
-        assert!(output.status.success(), "{}", text(&output.stderr));
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = Command::new("tmux")
-            .arg("-S")
-            .arg(&self.0)
-            .arg("kill-server")
-            .output();
-    }
-}
-
 #[test]
 fn a_nudge_reaches_claude_while_the_pane_beside_it_is_active() {
     let fx = Fixture::new();
@@ -388,28 +365,31 @@ fn a_nudge_reaches_claude_while_the_pane_beside_it_is_active() {
         .create(&run)
         .unwrap();
 
-    let server = Server(run.join("tmux.sock"));
     let l = Launcher::serve(fx, &["projects/app", "projects/lib.rs"]);
     let bash = bash().display().to_string();
     let typed = |name: &str| l.file(&format!("typed.{name}"));
     // The terminal echoes a paste behind the marker, as Claude's input box shows it.
     let prompt = |name: &str| format!("printf '> '; exec cat >'{}'", typed(name).display());
 
-    for session in ["app", "lib_rs"] {
-        l.stall(session);
-        server.tmux(&[
-            "new-session",
-            "-d",
-            "-s",
-            session,
-            "--",
-            &bash,
-            "-c",
-            &prompt(session),
-        ]);
-    }
+    l.stall("app");
+    l.stall("lib_rs");
 
-    // The other session is one from before the pane was marked.
+    let server = Server::start(
+        run.join("tmux.sock"),
+        &["-s", "app", "--", &bash, "-c", &prompt("app")],
+    );
+
+    // This session is one from before the pane was marked.
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "lib_rs",
+        "--",
+        &bash,
+        "-c",
+        &prompt("lib_rs"),
+    ]);
     server.tmux(&[
         "set-option",
         "-F",

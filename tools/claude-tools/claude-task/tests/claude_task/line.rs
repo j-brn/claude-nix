@@ -49,7 +49,7 @@ fn two_sessions_of_one_repository_start_with_their_own_paths() {
     );
     assert_eq!(
         l.tmux_calls(),
-        [new_session(&run, "app"), new_session(&run, "app+api")]
+        ["app", "app+api"].map(|session| new_session(&run, session, &app))
     );
     assert_eq!(
         l.used().as_deref(),

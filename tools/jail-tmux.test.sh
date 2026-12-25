@@ -5,7 +5,7 @@
 set -euo pipefail
 
 CONF=$(realpath -- "$1")
-ROOT=$(mktemp -d)
+ROOT=$(realpath -- "$(mktemp -d)")
 SOCK=$ROOT/sock
 readonly CONF ROOT SOCK
 t() { tmux -u -S "$SOCK" "$@"; }
@@ -112,11 +112,13 @@ for lost in client terminal; do
 done
 
 # The launch directory's name holds what tmux and a shell would expand.
-dir="$ROOT/a 'b\"; #{pid} #[x #(touch ran) \$(touch ran)"
+dir="$ROOT/a 'b\"; #{pid} #[x #(touch ran) \$(touch ran)"$'\n\\;'
 mkdir -p -- "$dir"
+ln -s -- "$dir" "$ROOT/link"
 mkfifo -- "$ROOT/print"
-# Claude's stand-in records its input and prints what the fifo gets.
+# Claude's stand-in works in another directory, records its input and prints what the fifo gets.
 cat >"$ROOT/claude" <<EOF
+cd /
 stty raw -echo
 exec 4<&0
 cat <&4 >>"$ROOT/claude.keys" &
@@ -135,6 +137,7 @@ resize() {
   wait_for size "$1" "$2" || fail "the client is not $1 by $2"
 }
 border() { t show-options -wv -t =claude: pane-border-status; }
+label() { t display-message -p -t "=claude:0.$1" "$(t show-options -gwv pane-border-format)"; }
 marks() { grep -aoF 'host shell, not jailed' "$ROOT/client.log" | wc -l; }
 marked_since() { (($(marks) > $1)); }
 got() { [[ $(cat -v -- "$ROOT/$1.keys") == "$2" ]]; }
@@ -144,10 +147,12 @@ mouse() { press "\e[<$2;$3;$(($(t list-panes -t =claude:0 -F "#{?@host-shell,she
 click() { mouse "$1" 0 3 M; mouse "$1" 0 3 m; }
 drag() { mouse "$1" 0 1 M; mouse "$1" 32 3 M; mouse "$1" 32 6 M; mouse "$1" 0 6 m; }
 
+# Launched through a symlink of the user. The name's last character is escaped as the launchers do.
 (
-  cd -- "$dir"
+  launch_dir="CLAUDE_JAIL_DIR=${dir%;}\;"
+  cd -- "$ROOT/link"
   SHELL=$BASH TERM=xterm-256color exec script -qfec "tty >$ROOT/tty; stty cols 120 rows 40; umask 077; HOME=$ROOT exec tmux -u -S $SOCK -f $CONF \
-    new-session -s claude -e CLAUDE_JAIL_TMUX=1 -e CLAUDE_JAIL_ARGS=x -e CLAUDE_PROMPT_DISPLAY=x -e CLAUDE_PROMPT_ORIGIN=x -- \
+    new-session -s claude -e ${launch_dir@Q} -e CLAUDE_JAIL_TMUX=1 -e CLAUDE_JAIL_ARGS=x -e CLAUDE_PROMPT_DISPLAY=x -e CLAUDE_PROMPT_ORIGIN=x -- \
     $BASH $ROOT/claude ';' set-option -F @claude-pane '#{pane_id}' ';' set-option mouse on" /dev/null \
     <"$ROOT/in" >"$ROOT/client.log" 2>&1
 ) &
@@ -170,12 +175,15 @@ expect 'claude 100 shell 000' 'two presses of F9'
 f9 'claude 000 shell 100' 'in Claude'
 [[ $(border) == top ]] || fail "no line above the shell"
 wait_for marked_since 0 || fail "the shell is not marked"
-press "{ pwd; umask; echo \$-; env; } >$ROOT/env; touch $ROOT/ready\r"
+[[ $(label 0) == ' Claude, jailed ' && $(label 1) == '#['*']'' host shell, not jailed ' ]] || fail "labels in the shell: $(label 0)$(label 1)"
+grep -aqF 'Claude, jailed' "$ROOT/client.log" || fail "Claude's pane is not labelled"
+press "pwd >$ROOT/pwd; { umask; echo \$-; env; } >$ROOT/env; touch $ROOT/ready\r"
 wait_for test -e "$ROOT/ready" || fail "the shell runs no command"
-{ read -r pwd; read -r mask; read -r flags; } <"$ROOT/env"
-[[ $pwd == "$dir" ]] || fail "the shell started in $pwd"
+{ read -r mask; read -r flags; } <"$ROOT/env"
+[[ $(<"$ROOT/pwd") == "$dir" ]] || fail "the shell started in $(<"$ROOT/pwd")"
+[[ $(t capture-pane -p -t =claude:0.1) != *'launch directory'* ]] || fail "the launch directory counts as replaced"
 [[ $mask == 0022 && $flags == *i* ]] || fail "umask $mask and flags $flags in the shell"
-! grep -E '^(TMUX|TMUX_PANE|CLAUDE_JAIL_TMUX|CLAUDE_JAIL_ARGS|CLAUDE_PROMPT_DISPLAY|CLAUDE_PROMPT_ORIGIN)=' "$ROOT/env" || fail "the session's variables are in the shell"
+! grep -E '^(OLDPWD|TMUX|TMUX_PANE|CLAUDE_JAIL_DIR|CLAUDE_JAIL_TMUX|CLAUDE_JAIL_ARGS|CLAUDE_PROMPT_DISPLAY|CLAUDE_PROMPT_ORIGIN)=' "$ROOT/env" || fail "the session's variables are in the shell"
 [[ -z $(find "$ROOT" -name ran) ]] || fail "the directory's name ran as a command"
 
 # What Claude's pane asks for is answered there or not at all, and nothing is asked of the terminal, whose late
@@ -186,6 +194,7 @@ wait_for test -e "$ROOT/shell.keys" || fail "the shell runs no program"
 prints '\e[H\e[2Jclaude text\r\n\e[?1004h\e]4;1;?\e\\\e]52;c;?\e\\\e]10;?\e\\\e]11;?\e\\\e[>c\e[c'
 wait_for grep -qF $'\e[?1;2c' "$ROOT/claude.keys" || fail "no answer to a query: $(cat -v -- "$ROOT/claude.keys")"
 f9 'claude 100 shell 000' 'in the shell'
+[[ $(label 0) == '#['*']'' Claude, jailed ' && $(label 1) == ' host shell, not jailed ' ]] || fail "labels in Claude: $(label 0)$(label 1)"
 f9 'claude 000 shell 100' 'in Claude'
 press x
 wait_for got shell x || fail "the shell got $(cat -v -- "$ROOT/shell.keys"), expected x"
@@ -261,3 +270,49 @@ f9 'claude 010 shell 110' 'after an exit'
 exits claude
 ends "Claude's exit with a shell open"
 wait_for gone || fail "the shell kept the session after Claude's exit"
+
+# The shell starts in the launch directory only while that is the directory of the launch.
+export HOME=$ROOT SHELL=$BASH
+mkdir -- "$ROOT/repo" "$ROOT/other"
+cd -- "$ROOT/repo"
+launch new-session -s claude -e "CLAUDE_JAIL_DIR=$ROOT/repo" -- sleep 1000 "${MARK[@]}"
+cd /
+wait_for on claude || fail "no client attached: $(cat -- "$ROOT/client.log")"
+for place in root deleted swapped; do
+  want=$ROOT said=1
+  case $place in
+    root) want=$ROOT/repo said=0 ;;
+    deleted) rm -r -- "$ROOT/repo" ;;
+    swapped) ln -s -- "$ROOT/other" "$ROOT/repo" ;;
+  esac
+  rm -f -- "$ROOT/pwd" "$ROOT/ready"
+  f9 'claude 000 shell 100' "with the launch directory $place"
+  press "pwd >$ROOT/pwd; touch $ROOT/ready\r"
+  wait_for test -e "$ROOT/ready" || fail "the shell runs no command with the launch directory $place"
+  [[ $(<"$ROOT/pwd") == "$want" ]] || fail "with the launch directory $place the shell started in $(<"$ROOT/pwd")"
+  first=$(t capture-pane -p -t =claude:0.1 | sed -n 1p)
+  [[ $first == 'The launch directory is gone or was replaced; this shell starts in your home directory.' ]] && shown=1 || shown=0
+  [[ $shown == "$said" ]] || fail "with the launch directory $place the shell shows: $first"
+  press 'exit\r'
+  expect 'claude 100' "the shell's exit"
+done
+exits claude
+ends "Claude's exit"
+wait_for gone || fail "the shell kept the session after Claude's exit"
+
+# Claude's end in the middle of a paste gives none of it to the shell, which records its input.
+printf 'touch %q; exec cat >>%q\n' "$ROOT/ready" "$ROOT/pasted" >"$ROOT/.bashrc"
+for run in {1..30}; do
+  rm -f -- "$ROOT/ready"
+  launch new-session -s claude -- "$BASH" -c 'stty raw -echo; read -rN 1' "${MARK[@]}"
+  wait_for on claude || fail "no client attached: $(cat -- "$ROOT/client.log")"
+  f9 'claude 000 shell 100' 'that opens a shell'
+  wait_for test -e "$ROOT/ready" || fail "the shell did not start"
+  f9 'claude 100 shell 000' 'in the shell'
+  ((run % 2)) || press '\e[200~'
+  for line in {1..400}; do press "echo pasted line $line\r"; done
+  ends "Claude's exit during a paste"
+  wait_for gone || fail "the shell kept the session after Claude's exit during a paste"
+  timeout 0.1 cat <&3 >/dev/null || true
+  [[ ! -s $ROOT/pasted ]] || fail "in run $run the shell got $(wc -c <"$ROOT/pasted") pasted bytes"
+done

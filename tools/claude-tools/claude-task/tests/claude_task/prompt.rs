@@ -122,9 +122,15 @@ fn a_launcher_in_a_private_tmux_asks_there_and_starts_children_without_the_marke
         assert_eq!(calls[..asks], vec![ask; asks]);
         assert_eq!(calls[asks][4], "new-session");
         assert_eq!(
-            calls[asks][start - 2 - routing.len()..start],
+            calls[asks][start - 4 - routing.len()..start],
             [
-                ["-e".into(), "CLAUDE_JAIL_TMUX=1".into()].as_slice(),
+                [
+                    "-e".into(),
+                    "CLAUDE_JAIL_TMUX=1".into(),
+                    "-e".into(),
+                    format!("CLAUDE_JAIL_DIR={app}"),
+                ]
+                .as_slice(),
                 &routing
             ]
             .concat()

@@ -27,7 +27,7 @@ mkfifo -- "$ROOT/in"
 exec 3<>"$ROOT/in"
 # With false as default-shell, a pane command run through a shell would not start the program.
 TERM=xterm-256color script -qfec "stty cols 120 rows 40; exec tmux -u -S $SOCK -f $CONF \
-  set-option -g default-shell $FALSE ';' new-session -d -s app+api -- $ROOT/rec main ';' \
+  set-option -g default-shell $FALSE ';' new-session -d -s app+api -e 'CLAUDE_JAIL_DIR=$(pwd -P)' -- $ROOT/rec main ';' \
   set-option -F -t =app+api: @claude-pane '#{pane_id}' ';' \
   set-option -t =app+api: mouse on ';' set-option -t =app+api: key-table meta ';' attach-session -t =app+api:" /dev/null \
   <"$ROOT/in" >"$ROOT/client.log" 2>&1 &
@@ -265,7 +265,7 @@ for shell in shell child-shell; do
   chmod +x -- "$ROOT/$shell"
 done
 t set-option -g default-shell "$ROOT/shell"
-c -f "$CONF" set-option -g default-shell "$ROOT/child-shell" ';' new-session -d -s child -- "$ROOT/rec" child \
+c -f "$CONF" set-option -g default-shell "$ROOT/child-shell" ';' new-session -d -s child -e "CLAUDE_JAIL_DIR=$(pwd -P)" -- "$ROOT/rec" child \
   ';' set-option -F @claude-pane '#{pane_id}' ';' set-option mouse on
 # Per pane of window 0: whose it is, whether it is active, whether the window is zoomed.
 whose="#{?@host-shell,shell,#{?#{==:#{pane_id},$main},claude,panel}} #{pane_active}#{window_zoomed_flag}"
@@ -295,12 +295,18 @@ f 9 'claude 00 shell 10 panel 00' 'beside the panel'
 beside=$(places)
 [[ $beside =~ ^'claude 00 0 125x'[0-9]+' shell 10 0 125x'[0-9]+' panel 00 126 54x39'$ ]] || fail "places: $beside"
 typed one shell
+[[ $(t capture-pane -p -t '=app+api:0.{bottom-left}') != *'launch directory'* ]] || fail "the launch directory counts as replaced"
 f 10 'claude 00 shell 10' 'with the shell open'
 f 10 'claude 00 shell 10 panel 00' 'with the shell open'
 [[ $(places) == "$beside" ]] || fail "places after F10: $(places), expected $beside"
 f 9 'claude 10 shell 00 panel 00' 'in the shell'
 typed two main
 f 9 'claude 00 shell 10 panel 00' 'in Claude'
+f 9 'claude 10 shell 00 panel 00' 'in the shell'
+t copy-mode -t "$main"
+f 9 'claude 00 shell 10 panel 00' 'in copy mode'
+in_mode "$main" 1 || fail "F9 left copy mode"
+t send-keys -X -t "$main" cancel
 
 click 150 5
 sleep 1
@@ -366,6 +372,7 @@ printf '\e[20~' >&3
 childs_are 'claude 0 shell 1' 'F9 in the view'
 one_view F9
 typed four child-shell
+[[ $(c capture-pane -p -t =child:) != *'launch directory'* ]] || fail "the child's launch directory counts as replaced"
 prompt_over
 typed five child-shell
 [[ $(t display-message -p -t =app+api: '#{window_index}') == 1 ]] || fail "the prompt closed the view"
@@ -373,6 +380,17 @@ click 5 5
 childs_are 'claude 1 shell 0' 'a click in the view'
 printf '\e[20~' >&3
 childs_are 'claude 0 shell 1' 'F9 in the view'
+
+# A prompt that ends by itself leaves its key table with the client.
+t new-session -d -s prompt -- sleep 1000
+t switch-client -c "$client" -t =prompt:
+kill -- "$(t display-message -p -t =prompt: '#{pane_pid}')"
+wait_for attached || fail "the client did not return from the prompt"
+[[ $(t display-message -p -c "$client" '#{client_key_table} #{window_index}') == 'root 1' ]] \
+  || fail "after the prompt: $(t display-message -p -c "$client" '#{client_key_table} #{window_index}')"
+printf '\e[20~' >&3
+childs_are 'claude 1 shell 0' 'F9 in the view after a prompt ended'
+one_view 'F9 after a prompt ended'
 f12 child; viewed child; windows '0 1'; one_view F12
 wait_for view_attached || fail "the view did not attach to the child again"
 shells_are 'claude 00 shell 10 panel 00' 'F9 in the view'
@@ -409,7 +427,10 @@ t has-session -t =app || fail "the server is gone after Claude's exit ended the 
 
 # The client has moved to app but kept the meta table, which drops the next key; a switch
 # resets the table.
-[[ $(t list-clients -F '#{session_name}') == app ]] || fail "the client did not move to app"
+[[ $(t list-clients -F '#{session_name} #{client_key_table}') == 'app meta' ]] || fail "the client did not move to app: $(t list-clients)"
+printf '\e[20~' >&3
+sleep 1
+[[ $(t list-panes -s -t =app: | wc -l) == 1 ]] || fail "F9 opened a shell in a session without Claude"
 t new-session -d -s root -- "$ROOT/rec" root
 t set-option -t =root: mouse on
 t switch-client -c "$client" -t =root:

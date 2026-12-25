@@ -1,8 +1,9 @@
 //! The private tmux session in which a host prompt can take over the terminal.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
 use std::io::IsTerminal;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -57,8 +58,8 @@ pub fn wraps(prompt: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Fails when that directory is not private to this user or a running server has the socket of
-/// `pid`.
+/// Fails when that directory is not private to this user, a running server has the socket of
+/// `pid`, or the current directory is gone.
 pub fn private_tmux(
     tmux: impl AsRef<OsStr>,
     conf: &str,
@@ -76,14 +77,33 @@ pub fn private_tmux(
 
     sweep(&dir, pid)?;
 
+    let cwd = env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     let mut command = Command::new(tmux);
 
     command
         .args(["-u", "-S"])
         .arg(dir.join(format!("{pid}.sock")))
-        .args(["-f", conf, "new-session", "-e", "CLAUDE_JAIL_TMUX=1"]);
+        .args(["-f", conf, "new-session", "-e", "CLAUDE_JAIL_TMUX=1", "-e"])
+        .arg(launch_dir(&cwd));
 
     Ok(command)
+}
+
+/// The value of `new-session -e` that names the canonical launch directory `dir` to the host
+/// shell of the session.
+pub fn launch_dir(dir: &Path) -> OsString {
+    let mut value = OsString::from("CLAUDE_JAIL_DIR=");
+
+    // tmux takes an unescaped ; at the end of an argument for a command separator.
+    match dir.as_os_str().as_bytes().strip_suffix(b";") {
+        Some(rest) => {
+            value.push(OsStr::from_bytes(rest));
+            value.push("\\;");
+        }
+        None => value.push(dir),
+    }
+
+    value
 }
 
 /// Whether `dir` is a directory of this user that only it can access, creating it when missing.
@@ -181,8 +201,21 @@ mod tests {
                 "new-session",
                 "-e",
                 "CLAUDE_JAIL_TMUX=1",
+                "-e",
+                &format!("CLAUDE_JAIL_DIR={}", env::current_dir().unwrap().display()),
             ]
         );
+    }
+
+    #[test]
+    fn launch_dir_escapes_only_a_final_semicolon() {
+        for (dir, value) in [
+            ("/a;b #{pid}", "CLAUDE_JAIL_DIR=/a;b #{pid}"),
+            ("/a;", "CLAUDE_JAIL_DIR=/a\\;"),
+            ("/a\\;", "CLAUDE_JAIL_DIR=/a\\\\;"),
+        ] {
+            assert_eq!(launch_dir(Path::new(dir)), value);
+        }
     }
 
     #[test]

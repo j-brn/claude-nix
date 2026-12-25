@@ -27,6 +27,7 @@ if [[ $1 == -S && -e "@base@/fail.$3" ]]; then exit 1; fi
 if [[ $7 == *@claude-pane* ]]; then s=${6#=}; echo "%${s%:}"; exit 0; fi
 # A child's pane shows the file `screen.<session>`; a paste turns `pasted.<session>` into it.
 if [[ $3 == capture-pane ]]; then cat "@base@/screen.${6#%}" 2> /dev/null; exit 0; fi
+if [[ $3 == display-message && -e '@base@/fail.pane_in_mode' ]]; then exit 1; fi
 if [[ $3 == display-message ]]; then [[ -e "@base@/copy-mode.${6#%}" ]] && echo 1 || echo 0; exit 0; fi
 if [[ $3 == paste-buffer ]]; then
   s=${9#%}
@@ -84,7 +85,7 @@ pub(crate) fn call_log(log: &Path) -> Vec<Vec<String>> {
 }
 
 /// The tmux call that starts `session` from its launch record in `run`.
-pub(crate) fn new_session(run: &Path, session: &str) -> Vec<String> {
+pub(crate) fn new_session(run: &Path, session: &str, repo: &str) -> Vec<String> {
     [
         "-S",
         &run.join("tmux.sock").display().to_string(),
@@ -100,6 +101,8 @@ pub(crate) fn new_session(run: &Path, session: &str) -> Vec<String> {
         "50",
         "-e",
         "CLAUDE_JAIL_TMUX=1",
+        "-e",
+        &format!("CLAUDE_JAIL_DIR={repo}"),
         "-e",
         &format!("CLAUDE_PROMPT_DISPLAY={}", run.join("display").display()),
         "-e",

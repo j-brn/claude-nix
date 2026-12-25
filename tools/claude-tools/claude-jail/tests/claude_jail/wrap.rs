@@ -118,6 +118,8 @@ fn terminal_session_runs_again_in_a_private_tmux_server() {
             "-e".into(),
             "CLAUDE_JAIL_TMUX=1".into(),
             "-e".into(),
+            format!("CLAUDE_JAIL_DIR={}", f.cwd.display()),
+            "-e".into(),
             format!("CLAUDE_JAIL_ARGS={}", file.display()),
             "--".into(),
             fs::canonicalize(CLAUDE_JAIL).unwrap().display().to_string(),

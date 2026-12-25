@@ -13,10 +13,11 @@ use crate::fixture::{CLAUDE_TASK, Home, TASK, text, wait_child};
 const F8: &[u8] = b"\x1b[19~";
 const QUESTION: &str = "Number, or q to quit: ";
 
-struct Server(PathBuf);
+/// A real tmux server that ends with the test.
+pub(crate) struct Server(PathBuf);
 
 impl Server {
-    fn start(socket: PathBuf, args: &[&str]) -> Self {
+    pub(crate) fn start(socket: PathBuf, args: &[&str]) -> Self {
         let server = Self(socket);
 
         fs::create_dir_all(server.0.parent().unwrap()).unwrap();
@@ -44,7 +45,7 @@ impl Server {
         server
     }
 
-    fn tmux(&self, args: &[&str]) -> String {
+    pub(crate) fn tmux(&self, args: &[&str]) -> String {
         let output = Command::new("tmux")
             .args(["-u", "-S"])
             .arg(&self.0)
