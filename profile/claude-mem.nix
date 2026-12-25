@@ -3,7 +3,7 @@
 { pkgs, claude, gatewayPort }:
 let
   inherit (pkgs) lib;
-  version = "13.28.0";
+  inherit (pkgs.callPackage ../pkgs/claude-mem-src.nix { }) version src;
 
   # claude-mem swaps the gateway settings for the user's OAuth token, so the observer drops every handed
   # provider and token and restores the gateway if the session has a key. An invalid key file is fatal.
@@ -27,13 +27,6 @@ let
       fi
       exec ${lib.getExe claude} "$@"
     '';
-  };
-
-  src = pkgs.fetchFromGitHub {
-    owner = "thedotmack";
-    repo = "claude-mem";
-    tag = "v${version}";
-    hash = "sha256-+8qVMzjXYTy3AwguFyKk3DsIN97hYtHHaoaqjKAYiVQ=";
   };
 
   # Integrity from plugin/bun.lock.

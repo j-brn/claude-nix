@@ -142,6 +142,7 @@ in {
   impeccable = import ../profile/impeccable.nix { inherit inputs pkgs; };
   claude-mem-marketplace = claudeMem.marketplace;
   claude-mem-tree-sitter-libs = claudeMem.grammarLibs;
+  claude-mem-sync-hub = pkgs.callPackage ./claude-mem-sync-hub { };
 
   # nixpkgs has no axe-core; ux-reviewer loads this file into each page, so the audit needs no network.
   axe-core = pkgs.runCommand "axe.min.js" {
