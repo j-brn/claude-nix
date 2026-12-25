@@ -12,7 +12,7 @@ mod tmux;
 pub mod task;
 
 pub use arguments::absolute;
-pub use ascii::{json_string, printable};
+pub use ascii::{json_string, printable, wrap_words};
 pub use frame::{DECLINED, EXIT, NOT_RUN, STDERR, STDOUT};
 pub use held_path::{is_repository, open_held, open_regular};
 pub use process::{close_inherited, wait};

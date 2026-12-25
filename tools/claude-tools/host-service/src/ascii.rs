@@ -7,6 +7,29 @@ pub fn printable(text: &[u8]) -> bool {
     text.iter().all(|b| (b' '..=b'~').contains(b))
 }
 
+/// `text` in rows of at most `width` characters, broken at spaces and inside a word only when it
+/// is wider than a row.
+pub fn wrap_words(text: &str, width: usize) -> String {
+    let mut rows: Vec<Vec<char>> = Vec::new();
+
+    for word in text.split(' ') {
+        let word: Vec<char> = word.chars().collect();
+
+        match rows.last_mut() {
+            Some(row) if row.len() + 1 + word.len() <= width => {
+                row.push(' ');
+                row.extend(word);
+            }
+            _ => rows.extend(word.chunks(width).map(<[char]>::to_vec)),
+        }
+    }
+
+    rows.iter()
+        .map(String::from_iter)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `text` as a JSON string with everything outside printable ASCII escaped, so a
 /// log line stays one line of plain text.
 pub fn json_string(text: &str) -> String {

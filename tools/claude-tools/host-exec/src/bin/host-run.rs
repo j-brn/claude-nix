@@ -13,7 +13,7 @@ use nix::sys::signal::{SigHandler, Signal, signal};
 #[derive(Parser)]
 struct Cli {
     /// What the command does and what for, in 10 to 120 characters; the prompt shows it.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     reason: Option<OsString>,
     /// Shell string to run on the host.
     #[arg(allow_hyphen_values = true)]

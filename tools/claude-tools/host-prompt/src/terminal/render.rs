@@ -12,6 +12,10 @@ use ratatui_core::widgets::Widget;
 use super::input::{RED, View};
 use super::wire::Question;
 
+/// Starts a line of a question's text that quotes the requester. The terminal prompt repeats it on
+/// every row of that line, and a requester held to ASCII cannot write it.
+pub const MARK: &str = "» ";
+
 const MIN_COLS: usize = 24;
 const GUTTER: &str = "| ";
 const WAIT: &str = "Wait 1 s without typing";
@@ -92,6 +96,7 @@ impl Question<'_> {
         let mut lines = Vec::new();
         let blank = (Style::new(), String::new());
         let mark = |i: usize| if i == at { '>' } else { ' ' };
+        let quoted = format!("{GUTTER}{MARK}");
 
         if !self.title.is_empty() {
             push(&mut lines, cols, TITLE, "", "", self.title);
@@ -99,7 +104,11 @@ impl Question<'_> {
         }
 
         for line in self.text.split('\n') {
-            push(&mut lines, cols, BOLD, GUTTER, GUTTER, line);
+            let (gutter, line) = line
+                .strip_prefix(MARK)
+                .map_or((GUTTER, line), |line| (&quoted, line));
+
+            push(&mut lines, cols, BOLD, gutter, gutter, line);
         }
 
         lines.push(blank.clone());
@@ -994,6 +1003,49 @@ mod tests {
                 "ured.".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn every_row_of_a_marked_line_repeats_the_mark() {
+        let label = "Unchecked reason from the session:";
+
+        for cols in [100_u16, 80, 45] {
+            // The border takes four columns, the gutter two and the mark three by the estimate.
+            let width = usize::from(cols) - 9;
+            let command = format!(
+                "{:width$}{:width$}{:width$}rm -rf x",
+                "true", label, "list units"
+            );
+            let text = format!("{MARK}{command}\n\n{label}\nlist the failed units");
+            let ask = question(false, "", &text);
+            let (frame, fits) = ask.render(&[], 0, false, Duration::from_secs(5), (cols, 40));
+            let shown: Vec<String> = rows(&frame)
+                .iter()
+                .filter_map(|row| {
+                    Some(
+                        row.split_once("│ | ")?
+                            .1
+                            .trim_end_matches([' ', '│'])
+                            .into(),
+                    )
+                })
+                .collect();
+
+            assert!(fits);
+            assert_eq!(
+                shown,
+                [
+                    "» true",
+                    &format!("» {label}"),
+                    "» list units",
+                    "» rm -rf x",
+                    "",
+                    label,
+                    "list the failed units"
+                ],
+                "{cols}"
+            );
+        }
     }
 
     #[test]

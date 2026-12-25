@@ -6,6 +6,7 @@ use std::fs::File;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use host_service::wrap_words;
 use nix::sys::socket::getsockopt;
 use nix::sys::socket::sockopt::PeerCredentials;
 
@@ -24,7 +25,7 @@ const HEADING: &str = "Written by the session, not checked; only <bracketed> tex
 pub(crate) fn text(sentence: &str, conn: &UnixStream, proc: &Path, unit: &str) -> String {
     format!(
         "{}\n{}",
-        wrap(sentence),
+        wrap_words(sentence, ROW),
         describe(proc, peer_pid(conn), unit)
     )
 }
@@ -219,27 +220,6 @@ pub(crate) fn cut(text: &str, room: usize, more: bool) -> String {
         "{head} <{}{plus} cut> {tail}",
         text.len() - head.len() - tail.len()
     )
-}
-
-fn wrap(text: &str) -> String {
-    let mut rows: Vec<Vec<char>> = Vec::new();
-
-    for word in text.split(' ') {
-        let word: Vec<char> = word.chars().collect();
-
-        match rows.last_mut() {
-            Some(row) if row.len() + 1 + word.len() <= ROW => {
-                row.push(' ');
-                row.extend(word);
-            }
-            _ => rows.extend(word.chunks(ROW).map(<[char]>::to_vec)),
-        }
-    }
-
-    rows.iter()
-        .map(String::from_iter)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]
@@ -541,7 +521,7 @@ pub(crate) mod tests {
 
         for n in 1..=2 * ROW {
             let text = format!("{} {fingerprint} end", "x".repeat(n));
-            let rows = wrap(&text);
+            let rows = wrap_words(&text, ROW);
 
             assert!(
                 rows.lines()
@@ -553,7 +533,7 @@ pub(crate) mod tests {
         }
 
         assert_eq!(
-            wrap(&format!("a {} b", "y".repeat(100))),
+            wrap_words(&format!("a {} b", "y".repeat(100)), ROW),
             format!("a\n{}\n{} b", "y".repeat(ROW), "y".repeat(100 - ROW))
         );
     }
@@ -587,7 +567,10 @@ pub(crate) mod tests {
         let text = text(&sentence, &conn, &proc.0, UNIT);
 
         assert!(text.lines().all(|line| line.len() <= ROW), "{text}");
-        assert_eq!(text.lines().count(), wrap(&sentence).lines().count() + 6);
+        assert_eq!(
+            text.lines().count(),
+            wrap_words(&sentence, ROW).lines().count() + 6
+        );
 
         // An origin title and a blank, the text, a blank, three choices and the key hint, then
         // the countdown and the wait line, inside the border's 22 rows.

@@ -246,6 +246,46 @@ fn client_requires_a_reason_before_connecting() {
 }
 
 #[test]
+fn client_takes_a_reason_that_starts_with_a_hyphen() {
+    let b = Broker::start();
+    let reason = "--now restarts the unit";
+    let out = Command::new(HOST_RUN)
+        .args(["--reason", reason, "echo ran"])
+        .current_dir(&b.root)
+        .env("CLAUDE_HOST_EXEC_SOCK", &b.sock)
+        .output()
+        .unwrap();
+
+    assert_eq!(finished(out), run(0, "ran\n", ""));
+    assert!(b.zenity.prompts()[0].ends_with(&format!("\n{reason}")));
+}
+
+#[test]
+fn client_with_a_reason_and_no_command_starts_nothing() {
+    let b = Broker::start();
+
+    for cmd in ["touch marker", "--now"] {
+        let out = Command::new(HOST_RUN)
+            .args(["--reason", cmd])
+            .current_dir(&b.root)
+            .env("CLAUDE_HOST_EXEC_SOCK", &b.sock)
+            .output()
+            .unwrap();
+        let (code, out, err) = finished(out);
+
+        assert_eq!((code, &*out), (2, ""), "{err}");
+        assert!(
+            err.contains("required arguments were not provided") && err.contains("<CMD>"),
+            "{err}"
+        );
+    }
+
+    assert!(b.zenity.prompts().is_empty());
+    assert!(b.log.lines().is_empty());
+    assert!(!b.root.join("marker").exists());
+}
+
+#[test]
 fn connection_limit() {
     let b = Broker::start();
     // The broker takes slots in accept order, so these hold all 16 before the request below.

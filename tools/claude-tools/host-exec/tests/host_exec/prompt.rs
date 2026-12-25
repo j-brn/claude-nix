@@ -13,6 +13,29 @@ use crate::fixture::{
 };
 
 const LABEL: &str = "\n\nUnchecked reason from the session:\n";
+const MARK: &str = "» ";
+const ROW: usize = 71;
+
+/// ASCII `text` as the prompt quotes it.
+fn quoted(text: &str) -> String {
+    text.as_bytes()
+        .chunks(ROW)
+        .map(|row| format!("{MARK}{}", str::from_utf8(row).unwrap()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn unquoted(block: &str) -> String {
+    block
+        .split('\n')
+        .map(|row| {
+            let text = row.strip_prefix(MARK).unwrap();
+
+            assert!(text.len() <= ROW, "{block}");
+            text
+        })
+        .collect()
+}
 
 #[test]
 fn allowed_streams_output_and_exit_code() {
@@ -29,20 +52,24 @@ fn allowed_streams_output_and_exit_code() {
 }
 
 #[test]
-fn prompt_passes_the_timeout_to_zenity() {
+fn prompt_passes_the_timeout_no_wrap_and_a_utf8_locale_to_zenity() {
     let b = Broker::start();
 
-    b.zenity
-        .set("hook", "printf '%s\\n' \"$@\" > \"${0%/*}/argv\"\n");
+    b.zenity.set(
+        "hook",
+        "printf '%s\\n' \"$@\" \"$LC_CTYPE\" > \"${0%/*}/argv\"\n",
+    );
     assert_eq!(b.host_run("true"), run(0, "", ""));
 
     let argv = fs::read_to_string(b.zenity.path().with_file_name("argv")).unwrap();
 
-    assert!(
-        argv.lines()
-            .any(|arg| arg == format!("--timeout={PROMPT_TIMEOUT}")),
-        "{argv}"
-    );
+    for want in [
+        &*format!("--timeout={PROMPT_TIMEOUT}"),
+        "--no-wrap",
+        "C.UTF-8",
+    ] {
+        assert!(argv.lines().any(|arg| arg == want), "{want}: {argv}");
+    }
 }
 
 #[test]
@@ -72,15 +99,15 @@ fn prompt_shows_resolved_cwd_and_runs_there() {
 
     assert_eq!(prompts.len(), 1);
     assert!(
-        prompts[0].starts_with(&format!("Claude jail {UNIT} asks to run on the host as ")),
+        prompts[0].starts_with(&format!("Claude jail {UNIT} asks to run on the host as")),
         "{}",
         prompts[0]
     );
-    // The broker wraps a long cwd, so compare without its line breaks.
     assert!(
-        prompts[0]
-            .replace('\n', "")
-            .ends_with(&format!("cwd: {real}pwd -P{LABEL}{REASON}").replace('\n', "")),
+        prompts[0].ends_with(&format!(
+            "\n\ncwd:\n{}\n\n» pwd -P{LABEL}{REASON}",
+            quoted(&real)
+        )),
         "{}",
         prompts[0]
     );
@@ -120,8 +147,39 @@ fn prompt_wraps_long_lines() {
     let (rest, _) = prompts[0].rsplit_once(LABEL).unwrap();
     let (_, block) = rest.rsplit_once("\n\n").unwrap();
 
-    assert!(block.split('\n').all(|line| line.len() <= 100), "{block}");
-    assert_eq!(block.replace('\n', ""), cmd);
+    assert_eq!(unquoted(block), cmd);
+}
+
+#[test]
+fn a_padded_command_cannot_forge_the_prompts_own_rows() {
+    let b = Broker::start();
+    let label = LABEL.trim();
+    let cmd = format!(
+        "{:ROW$}{:ROW$}{:ROW$}{:ROW$}; echo ran",
+        "true", "cwd:", label, "list the failed units"
+    );
+
+    assert_eq!(b.host_run(&cmd), run(0, "ran\n", ""));
+
+    let prompt = &b.zenity.prompts()[0];
+    let rows: Vec<&str> = prompt.lines().map(str::trim_end).collect();
+
+    assert!(
+        rows.ends_with(&[
+            "",
+            "» true",
+            "» cwd:",
+            &format!("» {label}"),
+            "» list the failed units",
+            "» ; echo ran",
+            "",
+            label,
+            REASON,
+        ]),
+        "{prompt}"
+    );
+    assert_eq!(rows.iter().filter(|row| **row == label).count(), 1);
+    assert_eq!(rows.iter().filter(|row| **row == "cwd:").count(), 1);
 }
 
 #[test]
@@ -149,7 +207,7 @@ fn longest_values_fit_the_request_and_the_reason_is_shown_last() {
     let (_, block) = rest.rsplit_once("\n\n").unwrap();
 
     assert_eq!(shown.replace('\n', ""), reason);
-    assert_eq!(block.replace('\n', ""), cmd);
+    assert_eq!(unquoted(block), cmd);
 }
 
 #[test]
@@ -163,16 +221,13 @@ fn prompt_lists_writable_roots_with_home_abbreviated() {
     let user = User::from_uid(getuid()).unwrap().unwrap().name;
 
     assert_eq!(
-        *prompt,
+        prompt.replace('\n', " "),
         format!(
             "Claude jail {UNIT} asks to run on the host as {user} (sudo = root, no password); \
-             the jail can write to: ~/root, ~/extra.\n\ncwd: {}\n\ntrue{LABEL}{REASON}",
-            b.root()
+             the jail can write to: ~/root, ~/extra.\n\ncwd:\n{}\n\n» true{LABEL}{REASON}",
+            quoted(&b.root())
         )
-    );
-    assert!(
-        prompt.contains("the jail can write to: ~/root, ~/extra."),
-        "{prompt}"
+        .replace('\n', " ")
     );
     assert!(!prompt.contains("orchestrator"), "{prompt}");
 }
@@ -186,7 +241,7 @@ fn meta_prompt_names_the_orchestrator_and_the_task() {
     assert_eq!(b.host_run("true").0, 0);
     b.zenity.set("answer", "1");
     assert_eq!(b.host_run("true"), run(125, "", DENIED));
-    let prompt = &b.zenity.prompts()[0];
+    let prompt = b.zenity.prompts()[0].replace('\n', " ");
 
     assert!(
         prompt.starts_with(&format!(
@@ -226,14 +281,19 @@ fn prompt_escapes_writable_roots_that_could_forge_lines() {
     let prompt = &b.zenity.prompts()[0];
     let (first, rest) = prompt.split_once("\n\n").unwrap();
 
-    assert!(!first.contains('\n'), "{prompt}");
+    assert!(!first.contains("\ncwd:"), "{prompt}");
     for name in FORGING_ROOTS {
         assert!(
-            first.contains(&json_string(&format!("~/{name}"))),
+            first
+                .replace('\n', " ")
+                .contains(&json_string(&format!("~/{name}"))),
             "{prompt}"
         );
     }
-    assert_eq!(rest, format!("cwd: {}\n\ntrue{LABEL}{REASON}", b.root()));
+    assert_eq!(
+        rest,
+        format!("cwd:\n{}\n\n» true{LABEL}{REASON}", quoted(&b.root()))
+    );
 }
 
 #[test]
@@ -244,7 +304,7 @@ fn meta_prompt_escapes_writable_roots() {
     });
 
     assert_eq!(b.host_run("true").0, 0);
-    let prompt = &b.zenity.prompts()[0];
+    let prompt = b.zenity.prompts()[0].replace('\n', " ");
 
     assert!(prompt.contains(&json_string("~/a, ~/b")), "{prompt}");
 }
@@ -288,7 +348,7 @@ fn terminal_prompt_allows_and_shows_the_command() {
     assert_eq!(result, run(0, "uuuuu\n", ""));
     assert!(b.zenity.prompts().is_empty());
     assert!(
-        question[4].ends_with(&format!("{cmd}{LABEL}{REASON}")),
+        question[4].ends_with(&format!("\n{}{LABEL}{REASON}", quoted(cmd))),
         "{question:?}"
     );
 }

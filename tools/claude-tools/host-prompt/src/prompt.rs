@@ -203,6 +203,8 @@ impl Prompt {
         let mut command = Command::new(&self.zenity);
 
         command
+            // zenity exits on an argument its locale cannot decode, and `MARK` is not ASCII.
+            .env("LC_CTYPE", "C.UTF-8")
             .args(["--question", "--no-markup", "--default-cancel"])
             .arg(format!("--timeout={}", seconds_left(deadline)))
             .args(options)

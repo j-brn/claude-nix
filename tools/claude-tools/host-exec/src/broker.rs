@@ -14,12 +14,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs, io};
 
-use host_prompt::{Answer, Prompt};
-use host_service::{EXIT, NOT_RUN, STDERR, Server, close_inherited, gone, json_string, printable};
+use host_prompt::{Answer, MARK, Prompt};
+use host_service::{
+    EXIT, NOT_RUN, STDERR, Server, close_inherited, gone, json_string, printable, wrap_words,
+};
 use nix::fcntl::OFlag;
 use nix::unistd::{User, fchdir, getuid, setsid};
 
-use crate::request::{Refusal, Request, parse, valid_reason, wrap};
+use crate::request::{Refusal, Request, WRAP, parse, valid_reason, wrap};
 use crate::writable::{Writable, realpath};
 
 const MAX_REQUEST: usize = 4096;
@@ -133,50 +135,52 @@ impl Broker {
             return self.invalid(&conn, Refusal::Length, &String::from_utf8_lossy(&line));
         }
 
-        let Request { cmd, cwd, reason } = match parse(&line) {
+        let request = match parse(&line) {
             Ok(request) => request,
             Err(refusal) => {
                 return self.invalid(&conn, refusal, &String::from_utf8_lossy(&line));
             }
         };
 
+        let Request { cmd, cwd, reason } = &request;
+
         if !printable(cmd.as_bytes()) || !printable(cwd.as_bytes()) {
-            return self.invalid(&conn, Refusal::ControlChar, &cmd);
+            return self.invalid(&conn, Refusal::ControlChar, cmd);
         }
 
         if cmd.is_empty() || cmd.len() > MAX_CMD {
-            return self.invalid(&conn, Refusal::Length, &cmd);
+            return self.invalid(&conn, Refusal::Length, cmd);
         }
 
-        if !valid_reason(&reason) {
-            return self.invalid(&conn, Refusal::Reason, &cmd);
+        if !valid_reason(reason) {
+            return self.invalid(&conn, Refusal::Reason, cmd);
         }
 
         if !cwd.starts_with('/') {
-            return self.invalid(&conn, Refusal::CwdOutside, &cmd);
+            return self.invalid(&conn, Refusal::CwdOutside, cmd);
         }
 
         let opened = OpenOptions::new()
             .read(true)
             .custom_flags((OFlag::O_PATH | OFlag::O_DIRECTORY).bits())
-            .open(&cwd);
+            .open(cwd);
         let Ok(dir) = opened else {
-            return self.invalid(&conn, Refusal::CwdMissing, &cmd);
+            return self.invalid(&conn, Refusal::CwdMissing, cmd);
         };
 
-        if let Some(child) = self.start(&conn, &cmd, &reason, &dir) {
-            self.stream(conn, child, cmd);
+        if let Some(child) = self.start(&conn, &request, &dir) {
+            self.stream(conn, child, request.cmd);
         }
     }
 
-    fn start(&self, conn: &UnixStream, cmd: &str, reason: &str, dir: &File) -> Option<Child> {
-        let real = self.check_cwd(conn, cmd, dir)?;
+    fn start(&self, conn: &UnixStream, request: &Request, dir: &File) -> Option<Child> {
+        let real = self.check_cwd(conn, &request.cmd, dir)?;
 
-        if !self.confirm(conn, cmd, reason, &real) {
+        if !self.confirm(conn, request, &real) {
             return None;
         }
 
-        self.run_bash(conn, cmd, dir)
+        self.run_bash(conn, &request.cmd, dir)
     }
 
     fn check_cwd(&self, conn: &UnixStream, cmd: &str, dir: &File) -> Option<String> {
@@ -212,10 +216,9 @@ impl Broker {
         Some(real.to_owned())
     }
 
-    fn confirm(&self, conn: &UnixStream, cmd: &str, reason: &str, real: &str) -> bool {
-        // cmd, cwd and reason hold no newlines, so every line break is the broker's wrap;
-        // --no-markup shows the text as is, backslashes included. The reason comes last, so
-        // it cannot pass for the cwd or the command.
+    fn confirm(&self, conn: &UnixStream, request: &Request, real: &str) -> bool {
+        // The jail's values are printable ASCII, so only the broker writes a line break or MARK,
+        // and --no-wrap keeps zenity from adding a row of the command or the cwd without it.
         let (who, writers) = match &self.meta {
             Some(id) => (
                 format!("{}, the meta orchestrator of task {id},", self.unit),
@@ -223,18 +226,21 @@ impl Broker {
             ),
             None => (self.unit.clone(), "the jail"),
         };
-        let text = format!(
+        let sentence = format!(
             "Claude jail {who} asks to run on the host as {} (sudo = root, no password); \
-             {writers} can write to: {}.\n\ncwd: {}\n\n{}\n\n\
-             Unchecked reason from the session:\n{}",
+             {writers} can write to: {}.",
             self.user,
-            self.writable.describe(),
-            wrap(real),
-            wrap(cmd),
-            wrap(reason)
+            self.writable.describe()
+        );
+        let text = format!(
+            "{}\n\ncwd:\n{}\n\n{}\n\nUnchecked reason from the session:\n{}",
+            wrap_words(&sentence, WRAP),
+            wrap(real, MARK),
+            wrap(&request.cmd, MARK),
+            wrap(&request.reason, "")
         );
         let decision = match self.prompt.ask(
-            &["--title=Claude host command", "--width=760"],
+            &["--title=Claude host command", "--width=760", "--no-wrap"],
             &text,
             &|| !gone(conn),
         ) {
@@ -256,8 +262,8 @@ impl Broker {
             &format!(
                 "{meta}cwd={} cmd={} reason={}",
                 json_string(real),
-                json_string(cmd),
-                json_string(reason)
+                json_string(&request.cmd),
+                json_string(&request.reason)
             ),
         );
 

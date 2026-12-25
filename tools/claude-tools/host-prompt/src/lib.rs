@@ -7,4 +7,4 @@ mod terminal;
 
 pub use answer::Answer;
 pub use prompt::Prompt;
-pub use terminal::prompt_subcommand;
+pub use terminal::{MARK, prompt_subcommand};

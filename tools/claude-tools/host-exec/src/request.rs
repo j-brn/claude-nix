@@ -3,7 +3,8 @@
 use host_service::printable;
 use serde::Deserialize;
 
-const WRAP: usize = 100;
+// With the mark, the widest row the terminal prompt shows whole at 80 columns.
+pub(crate) const WRAP: usize = 71;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Refusal {
@@ -84,10 +85,10 @@ pub(crate) fn valid_reason(reason: &str) -> bool {
         && !reason.contains("  ")
 }
 
-pub(crate) fn wrap(text: &str) -> String {
+pub(crate) fn wrap(text: &str, mark: &str) -> String {
     text.as_bytes()
         .chunks(WRAP)
-        .map(String::from_utf8_lossy)
+        .map(|row| format!("{mark}{}", String::from_utf8_lossy(row)))
         .collect::<Vec<_>>()
         .join("\n")
 }
