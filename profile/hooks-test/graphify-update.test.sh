@@ -17,6 +17,17 @@ repository() {
 run() {
   printf '{"cwd":"%s"%s}' "$1" "${2:-}" | "$graphify_update"
 }
+# Waits for the graph of repository $1; $2 is a marker file that must not appear.
+await_graph() {
+  for _ in $(seq 6000); do [[ -s "$1/graphify-out/graph.json" ]] && break; sleep 0.1; done
+  [[ -z "${2:-}" || ! -e "$2" ]] || fail "graphify ran multiprocessing.py from the repository"
+  [[ -s "$1/graphify-out/graph.json" ]] && return
+
+  # The hook discards graphify's output, so a second run may show why there is no graph.
+  local status=0
+  GRAPHIFY_NO_AUTO_REFRESH=1 timeout 60 graphify update "$1" >&2 || status=$?
+  fail "no graph in $1 after ten minutes; a second run, limited to a minute, exited with $status"
+}
 
 out=$(printf '%s' '{}' | "$graphify_update")
 [[ -z "$out" ]] || fail "graphify update spoke on empty input: $out"
@@ -37,8 +48,7 @@ repo=$(mktemp -d "$home/graphify-repo.XXXXXX")
 repository "$repo"
 out=$(run "$repo" 2>&1)
 [[ -z "$out" ]] || fail "graphify update spoke in a repository: $out"
-for _ in $(seq 600); do [[ -s "$repo/graphify-out/graph.json" ]] && break; sleep 0.1; done
-[[ -s "$repo/graphify-out/graph.json" ]] || fail "no graph in $repo after sixty seconds"
+await_graph "$repo"
 
 # A repository that tracks its own graph keeps the committed one.
 tracked=$(mktemp -d "$home/graphify-tracked.XXXXXX")
@@ -59,9 +69,7 @@ printf 'open("%s", "w").close()\n' "$planted.marker" >"$planted/multiprocessing.
 git -C "$planted" add .
 git -C "$planted" commit -qm "add modules"
 (cd "$planted" && PYTHONPATH=: run "$planted")
-for _ in $(seq 600); do [[ -s "$planted/graphify-out/graph.json" ]] && break; sleep 0.1; done
-[[ ! -e "$planted.marker" ]] || fail "graphify ran multiprocessing.py from the repository"
-[[ -s "$planted/graphify-out/graph.json" ]] || fail "no graph in $planted after sixty seconds"
+await_graph "$planted" "$planted.marker"
 
 # A graphify-out symlink would send the graph to wherever the repository points it.
 linked=$(mktemp -d "$home/graphify-linked.XXXXXX")

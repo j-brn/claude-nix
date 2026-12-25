@@ -227,7 +227,7 @@ in {
       claude-subagent-statusline.source = ../profile/hooks/subagent-statusline.sh;
       claude-write-scratch-guard.source = ../profile/hooks/write-scratch-guard.sh;
     };
-    nativeBuildInputs = [ pkgs.git pkgs.jq pkgs.util-linux ];
+    nativeBuildInputs = [ pkgs.git pkgs.jq pkgs.util-linux graphify ];
     postBuild = ''
       for test in ${../profile/hooks-test}/*.test.sh; do
         ${pkgs.bash}/bin/bash "$test" "$out/bin"
