@@ -70,10 +70,11 @@ pub(crate) const TASK_INPUTS: [&str; 10] = [
     "CLAUDE_BIND_RO",
     "CLAUDE_BIND_RW",
 ];
-pub(crate) const UNSET_ENV: [&str; 6] = [
+pub(crate) const UNSET_ENV: [&str; 7] = [
     "TMUX",
     "TMUX_PANE",
     "CLAUDE_JAIL_TMUX",
+    "CLAUDE_JAIL_DIR",
     "CLAUDE_JAIL_ARGS",
     "CLAUDE_PROMPT_DISPLAY",
     "CLAUDE_PROMPT_ORIGIN",

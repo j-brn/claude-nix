@@ -352,7 +352,7 @@ fn command_text_cannot_claim_the_meta_orchestrator() {
 #[test]
 fn terminal_prompt_allows_and_shows_the_command() {
     let b = Broker::start_in_terminal(true);
-    let cmd = "echo ${TMUX-u}${TMUX_PANE-u}${CLAUDE_JAIL_TMUX-u}${CLAUDE_PROMPT_DISPLAY-u}${CLAUDE_PROMPT_ORIGIN-u}";
+    let cmd = "echo ${TMUX-u}${TMUX_PANE-u}${CLAUDE_JAIL_TMUX-u}${CLAUDE_JAIL_DIR-u}${CLAUDE_PROMPT_DISPLAY-u}${CLAUDE_PROMPT_ORIGIN-u}";
 
     let (result, question) = thread::scope(|s| {
         let result = s.spawn(|| b.host_run(cmd));
@@ -361,7 +361,7 @@ fn terminal_prompt_allows_and_shows_the_command() {
         (result.join().unwrap(), question)
     });
 
-    assert_eq!(result, run(0, "uuuuu\n", ""));
+    assert_eq!(result, run(0, "uuuuuu\n", ""));
     assert!(b.zenity.prompts().is_empty());
     assert!(
         question[4].ends_with(&format!("\n{}{LABEL}{MARK}{REASON}", quoted(cmd))),

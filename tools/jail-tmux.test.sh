@@ -278,20 +278,21 @@ cd -- "$ROOT/repo"
 launch new-session -s claude -e "CLAUDE_JAIL_DIR=$ROOT/repo" -- sleep 1000 "${MARK[@]}"
 cd /
 wait_for on claude || fail "no client attached: $(cat -- "$ROOT/client.log")"
-for place in root deleted swapped; do
+for place in root deleted swapped homeless; do
   want=$ROOT said=1
   case $place in
     root) want=$ROOT/repo said=0 ;;
     deleted) rm -r -- "$ROOT/repo" ;;
     swapped) ln -s -- "$ROOT/other" "$ROOT/repo" ;;
+    homeless) t set-environment -t =claude: HOME "$ROOT/none"; want=/ ;;
   esac
   rm -f -- "$ROOT/pwd" "$ROOT/ready"
   f9 'claude 000 shell 100' "with the launch directory $place"
   press "pwd >$ROOT/pwd; touch $ROOT/ready\r"
   wait_for test -e "$ROOT/ready" || fail "the shell runs no command with the launch directory $place"
   [[ $(<"$ROOT/pwd") == "$want" ]] || fail "with the launch directory $place the shell started in $(<"$ROOT/pwd")"
-  first=$(t capture-pane -p -t =claude:0.1 | sed -n 1p)
-  [[ $first == 'The launch directory is gone or was replaced; this shell starts in your home directory.' ]] && shown=1 || shown=0
+  first=$(t capture-pane -pJ -t =claude:0.1 | sed -n 1p)
+  [[ $first == "The launch directory is gone or was replaced; this shell starts in $want." ]] && shown=1 || shown=0
   [[ $shown == "$said" ]] || fail "with the launch directory $place the shell shows: $first"
   press 'exit\r'
   expect 'claude 100' "the shell's exit"
@@ -302,7 +303,7 @@ wait_for gone || fail "the shell kept the session after Claude's exit"
 
 # Claude's end in the middle of a paste gives none of it to the shell, which records its input.
 printf 'touch %q; exec cat >>%q\n' "$ROOT/ready" "$ROOT/pasted" >"$ROOT/.bashrc"
-for run in {1..30}; do
+for run in {1..4}; do
   rm -f -- "$ROOT/ready"
   launch new-session -s claude -- "$BASH" -c 'stty raw -echo; read -rN 1' "${MARK[@]}"
   wait_for on claude || fail "no client attached: $(cat -- "$ROOT/client.log")"

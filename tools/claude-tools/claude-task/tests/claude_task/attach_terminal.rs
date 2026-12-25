@@ -4,6 +4,8 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use test_support::{WAIT, bash, wait_until};
@@ -69,6 +71,17 @@ impl Server {
         )
     }
 
+    fn runs(&self) -> bool {
+        Command::new("tmux")
+            .arg("-NS")
+            .arg(&self.0)
+            .arg("list-sessions")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
     /// Waits until the clients of this server are on `sessions`.
     fn has_clients(&self, sessions: &str) -> bool {
         wait_until(
@@ -97,6 +110,11 @@ pub(crate) struct Terminal {
 impl Terminal {
     /// Runs `attach` with `word`, or without one when it is empty.
     pub(crate) fn attach(fx: &Home, word: &str) -> Self {
+        Self::attach_before(fx, word, "true")
+    }
+
+    /// Runs `attach` with `words` and then the shell command `next` on the same terminal.
+    fn attach_before(fx: &Home, words: &str, next: &str) -> Self {
         let log = fx.file("terminal");
         let script = fx
             .command("attach")
@@ -110,7 +128,7 @@ impl Terminal {
             )
             .arg("-qfec")
             .arg(format!(
-                "stty cols 60 rows 30; exec '{CLAUDE_TASK}' attach '{}' {word}",
+                "stty cols 60 rows 30; '{CLAUDE_TASK}' attach '{}' {words} && {next}",
                 fx.file("config.json").display()
             ))
             .arg("/dev/null")
@@ -293,4 +311,72 @@ fn a_session_left_with_f8_returns_to_the_refreshed_list() {
     assert!(shown.iter().any(|row| row.starts_with("  2 app+api  ")));
     terminal.press(b"q\n");
     assert!(wait_child(&mut terminal.script).success());
+}
+
+#[test]
+fn a_paste_beyond_the_end_of_a_session_reaches_neither_the_list_nor_the_shell() {
+    // By the list, by the only hit, and by a child session's slug.
+    for (words, picks) in [("", true), ("app", false), (&*format!("{TASK} web"), false)] {
+        let fx = real_tmux();
+        let pasted = fx.file("pasted");
+        let ends = "stty raw -echo; printf '\\033]2;Ready\\007'; read -rN 1";
+        let shell = bash().display().to_string();
+        let ending = Server::start(
+            fx.run.join("claude-tmux/41.sock"),
+            &[
+                "-s",
+                "app",
+                "--",
+                &shell,
+                "-c",
+                ends,
+                ";",
+                "set-option",
+                "@claude-name",
+                "app",
+            ],
+        );
+        let staying = Server::start(
+            PathBuf::from(fx.sessions(TASK, &[], &["web"])),
+            &["-s", "web", "--", &shell, "-c", ends],
+        );
+        let (ending, other) = if words.contains(' ') {
+            (staying, ending)
+        } else {
+            (ending, staying)
+        };
+
+        assert!(ending.is_titled("Ready") && other.is_titled("Ready"));
+
+        let mut terminal =
+            Terminal::attach_before(&fx, words, &format!("exec cat >'{}'", pasted.display()));
+
+        if picks {
+            terminal.asked(1);
+            terminal.press(b"1\n");
+        }
+        assert!(ending.has_clients("$0"));
+
+        let mut ended = None;
+
+        while ended.is_none_or(|ended: Instant| ended.elapsed() < Duration::from_millis(700)) {
+            terminal.press(b"echo pasted\n\n");
+            thread::sleep(Duration::from_millis(5));
+
+            if ended.is_none() && !ending.runs() {
+                ended = Some(Instant::now());
+            }
+        }
+
+        if picks {
+            let shown = terminal.asked(2);
+
+            assert!(shown.contains("app: the session has ended"), "{shown}");
+            terminal.press(b"q\n");
+        }
+        assert!(wait_until(|| pasted.exists(), WAIT), "{words:?}");
+        drop(terminal.script.stdin.take());
+        assert!(wait_child(&mut terminal.script).success());
+        assert_eq!(fs::read_to_string(&pasted).unwrap(), "", "{words:?}");
+    }
 }

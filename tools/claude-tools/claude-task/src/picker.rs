@@ -1,21 +1,19 @@
 //! The numbered list of running sessions, from which the user picks one to attach to.
 
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::mem;
 use std::os::fd::AsFd;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
 
 use host_prompt::MARK;
 use host_service::{json_string, task};
-use nix::sys::termios::{FlushArg, tcflush};
 
 use crate::files::env_dir;
 use crate::sessions::{Session, matching, running};
-use crate::tmux::attach_command;
+use crate::tmux::{attach, attach_only};
 
 const MAX_SHOWN: usize = 48;
+
+type Found = (Vec<Session>, Vec<String>);
 
 /// Attaches to the one session `word` names, or lists the sessions it names, all without it, and
 /// attaches to those the user picks until they quit. Without a terminal on stdin it only lists.
@@ -31,12 +29,9 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
 
         (sessions, silent)
     };
-    let failed = |e: io::Error| format!("{}: {e}", tmux.display());
-    let terminal = |e: io::Error| format!("terminal: {e}");
     let interactive = io::stdin().is_terminal();
     let (mut sessions, mut silent) = find();
     let mut note = None;
-    let mut attached = false;
 
     if let Some(word) = word {
         match &sessions[..] {
@@ -44,7 +39,9 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
                 print!("{}", unanswered(&silent));
                 return Err(format!("no running session matches {}", json_string(word)));
             }
-            [session] if interactive => return Err(failed(attach(tmux, session).exec())),
+            [session] if interactive => {
+                return attach_only(tmux, &session.socket, &session.target());
+            }
             _ => {}
         }
     }
@@ -58,10 +55,6 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
         if let Some(note) = note.take() {
             println!("{note}");
         }
-        // Keys typed for a session that has just ended are no choice, nor a command for the shell.
-        if mem::take(&mut attached) {
-            tcflush(io::stdin(), FlushArg::TCIFLUSH).map_err(|e| terminal(e.into()))?;
-        }
         if sessions.is_empty() && silent.is_empty() {
             println!("No {}session is running.", word.map_or("", |_| "matching "));
         }
@@ -69,7 +62,7 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
             return Ok(());
         }
 
-        let choice = ask().map_err(terminal)?;
+        let choice = ask().map_err(|e| format!("terminal: {e}"))?;
 
         if matches!(choice.as_str(), "" | "q") {
             return Ok(());
@@ -85,26 +78,30 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
             continue;
         };
 
-        // Asked again, since a new server at the same socket gives its ids anew.
-        attached = session.runs(tmux);
-
-        let left = attached && attach(tmux, session).status().map_err(failed)?.success();
-        let (now, now_silent) = find();
-
-        note = if !now.iter().any(|now| now.is(session)) {
-            Some("the session has ended or does not answer.")
-        } else if !left {
-            Some("tmux could not attach to the session.")
-        } else {
-            None
-        }
-        .map(|note| format!("{}: {note}", printable(&session.name)));
-        (sessions, silent) = (now, now_silent);
+        ((sessions, silent), note) = visit(tmux, session, find)?;
     }
 }
 
-fn attach(tmux: &Path, session: &Session) -> Command {
-    attach_command(tmux, &session.socket, &format!("${}", session.id))
+// Attaches to `session` until it is left or ends, and returns what `find` finds then, with a note
+// when the session is gone or could not be attached to.
+fn visit(
+    tmux: &Path,
+    session: &Session,
+    find: impl Fn() -> Found,
+) -> Result<(Found, Option<String>), String> {
+    // Asked again, since a new server at the same socket gives its ids anew.
+    let left = session.runs(tmux) && attach(tmux, &session.socket, &session.target())?.success();
+    let found = find();
+    let note = if !found.0.iter().any(|now| now.is(session)) {
+        Some("the session has ended or does not answer.")
+    } else if !left {
+        Some("tmux could not attach to the session.")
+    } else {
+        None
+    }
+    .map(|note| format!("{}: {note}", short_name(&session.name, MAX_SHOWN)));
+
+    Ok((found, note))
 }
 
 // An end of the input reads as an empty line.
@@ -137,10 +134,36 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
+fn cut(text: &str, width: usize) -> String {
+    text.chars().take(width).collect()
+}
+
+// The worktree tells the sessions of a repository apart, so the repository is shortened first, with
+// a mark, so that it cannot pass for another one.
+fn short_name(name: &str, room: usize) -> String {
+    let room = room.min(MAX_SHOWN);
+    let shown = match name.rsplit_once('/') {
+        Some((repository, worktree)) => {
+            let worktree = printable(worktree);
+            let left = room.saturating_sub(worktree.len() + 1);
+
+            if repository.len() <= left {
+                format!("{}/{worktree}", printable(repository))
+            } else if left == 0 {
+                format!("/{worktree}")
+            } else {
+                format!("{}~/{worktree}", cut(&printable(repository), left - 1))
+            }
+        }
+        None => printable(name),
+    };
+
+    cut(&shown, room)
+}
+
 // A width of 0 is no terminal's.
 fn rows(sessions: &[Session], width: usize) -> String {
     let width = if width == 0 { usize::MAX } else { width };
-    let cut = |text: &str, width: usize| text.chars().take(width).collect::<String>();
     let mut lines = Vec::new();
     let mut above = None;
 
@@ -157,9 +180,6 @@ fn rows(sessions: &[Session], width: usize) -> String {
         above = session.task.as_ref();
 
         let head = format!("{}{number} ", if session.is_child() { "  " } else { "" });
-        let name = label
-            .filter(|_| !session.is_child())
-            .unwrap_or_else(|| printable(&session.name));
         let tail = format!(
             "  {}  {}",
             session.state,
@@ -170,8 +190,12 @@ fn rows(sessions: &[Session], width: usize) -> String {
             }
         );
         let room = width.saturating_sub(head.len() + tail.len());
+        let name = label.filter(|_| !session.is_child()).map_or_else(
+            || short_name(&session.name, room),
+            |label| cut(&label, room),
+        );
 
-        lines.push(format!("{head}{}{tail}", cut(&name, room)));
+        lines.push(format!("{head}{name}{tail}"));
 
         if !session.title.is_empty() {
             // `printable` lets no title hold the mark, so none can look like a row.
@@ -252,6 +276,26 @@ mod tests {
              task a-repository-with-a-long-\n\
             \x20 2 a-repos  idle 3m  detached\n\
              »   A title with many words in\n"
+        );
+    }
+
+    #[test]
+    fn the_repository_of_a_worktree_is_shortened_first() {
+        for (name, room, expected) in [
+            ("claude-nix/b", 12, "claude-nix/b"),
+            ("claude-nix/b", 11, "claude-n~/b"),
+            ("claude-nix/b", 3, "~/b"),
+            ("claude-nix/feature", 8, "/feature"),
+            ("claude-nix/feature", 4, "/fea"),
+            ("claude\n/b\u{7f}", 40, "claude?/b?"),
+            ("claude-nix", 6, "claude"),
+        ] {
+            assert_eq!(short_name(name, room), expected);
+        }
+
+        assert_eq!(
+            short_name(&format!("{}/b", "x".repeat(60)), usize::MAX),
+            format!("{}~/b", "x".repeat(45))
         );
     }
 

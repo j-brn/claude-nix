@@ -18,5 +18,6 @@ pub use held_path::{is_repository, open_held, open_regular};
 pub use process::{close_inherited, wait};
 pub use socket::{Server, accept, gone, listen, remove_socket, shutdown_signals, spawn};
 pub use tmux::{
-    CLAUDE_NAME, CLAUDE_PANE, TMUX_ENV, launch_dir, private_dir, private_tmux, prompt_mode, wraps,
+    CLAUDE_NAME, CLAUDE_PANE, TMUX_ENV, launch_dir, private_dir, private_tmux, prompt_mode,
+    tmux_word, wraps,
 };

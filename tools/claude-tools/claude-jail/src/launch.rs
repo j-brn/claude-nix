@@ -15,7 +15,6 @@ use crate::jail::Jail;
 use crate::mcp_servers::refuse_undeclared_mcp_servers;
 use crate::mounts::Mounts;
 use crate::preset::preset;
-use crate::repository::session_name;
 use crate::root::{git_root, refuse_symlinked_cwd, role_checks};
 use crate::services::{start_host_broker, start_ssh_filter};
 use crate::task_binds::{TaskBinds, meta_roots, task_env};
@@ -61,15 +60,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
     let pid = process::id();
     let args = match jail_args {
         Some(path) => read_args(&runtime, Path::new(&path)).unwrap_or_else(|e| fail(&e)),
-        None if wraps => wrap(
-            &config,
-            &runtime,
-            pid,
-            &exe,
-            config_path,
-            args,
-            &session_name(&git_root),
-        ),
+        None if wraps => wrap(&config, &runtime, &exe, config_path, args, &git_root, &home),
         None => args.to_vec(),
     };
     let tmux = (prompt == "terminal").then_some(config.tmux.as_str());

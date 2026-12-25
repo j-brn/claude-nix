@@ -270,6 +270,9 @@ fn a_word_that_names_one_session_attaches_to_it() {
         );
         assert_eq!(fx.read("attach-tmux"), "unset\n");
     }
+
+    fs::write(fx.file("attach-fail"), "").unwrap();
+    assert_eq!(picked(&fx, &["41"], "").0, Some(3));
 }
 
 #[test]

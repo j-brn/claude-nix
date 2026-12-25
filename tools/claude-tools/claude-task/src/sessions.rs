@@ -54,6 +54,11 @@ impl Session {
         self.pid.is_none()
     }
 
+    /// The session as a tmux target on its server.
+    pub(crate) fn target(&self) -> String {
+        format!("${}", self.id)
+    }
+
     /// Whether `other` is this session at another time.
     pub(crate) fn is(&self, other: &Self) -> bool {
         (&self.socket, &self.server, self.id) == (&other.socket, &other.server, other.id)

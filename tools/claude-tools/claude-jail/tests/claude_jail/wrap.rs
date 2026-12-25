@@ -20,6 +20,7 @@ fn inner_run_takes_the_arguments_from_the_file() {
     f.config["env"] = serde_json::json!({
         "JAIL_SET": "1",
         "CLAUDE_JAIL_TMUX": "1",
+        "CLAUDE_JAIL_DIR": "/",
         "CLAUDE_JAIL_ARGS": "x",
         "CLAUDE_PROMPT_ORIGIN": "x",
     });
@@ -58,7 +59,7 @@ fn inner_run_takes_the_arguments_from_the_file() {
         argv.windows(2).any(|pair| pair
             == [
                 "-p",
-                "UnsetEnvironment=TMUX TMUX_PANE CLAUDE_JAIL_TMUX \
+                "UnsetEnvironment=TMUX TMUX_PANE CLAUDE_JAIL_TMUX CLAUDE_JAIL_DIR \
                  CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN CLAUDE_JAIL_ARGS"
             ]),
         "{argv:?}"
@@ -148,7 +149,7 @@ fn terminal_session_runs_again_in_a_private_tmux_server() {
 }
 
 #[test]
-fn a_linked_worktree_is_named_below_its_repository() {
+fn a_root_below_a_repository_is_named_after_both() {
     let name = |f: &Launch| {
         let (_, shown, _) = f.run_on_terminal();
         let call = f.tmux.calls().pop().expect(&shown);
@@ -157,27 +158,40 @@ fn a_linked_worktree_is_named_below_its_repository() {
         call[option + 1].clone()
     };
     let mut f = Launch::new();
-    let git = f.repo.join(".git");
+    let other = f.home.join("other/.git/worktrees/one");
+    let inside = f.repo.join("lines/wt");
+    let outside = f.home.join("wt");
 
     // From a directory below the root.
     assert_eq!(name(&f), "repo");
 
-    f.cwd = f.home.join("wt");
-    fs::create_dir(&f.cwd).unwrap();
+    fs::create_dir_all(&other).unwrap();
 
-    for dir in ["worktrees/one", "modules/one"] {
-        fs::create_dir_all(git.join(dir)).unwrap();
+    for worktree in [&inside, &outside] {
+        fs::create_dir_all(worktree).unwrap();
+        // Names another repository, as a jail could write it.
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", other.display()),
+        )
+        .unwrap();
     }
 
-    for (dir, expected) in [
-        (format!("{}/worktrees/one", git.display()), "repo/wt"),
-        ("../repo/.git/worktrees/one".into(), "repo/wt"),
-        ("../repo/.git/modules/one".into(), "wt"),
-        ("../repo/.git/worktrees/gone".into(), "wt"),
-    ] {
-        fs::write(f.cwd.join(".git"), format!("gitdir: {dir}\n")).unwrap();
-        assert_eq!(name(&f), expected, "{dir}");
-    }
+    f.cwd = inside;
+    assert_eq!(name(&f), "repo/wt");
+    // A jail in the repository can create this one.
+    fs::create_dir(f.repo.join("lines/.git")).unwrap();
+    assert_eq!(name(&f), "repo/wt");
+    fs::create_dir(f.home.join(".git")).unwrap();
+    assert_eq!(name(&f), "repo/wt");
+    f.cwd = outside;
+    assert_eq!(name(&f), "wt");
+
+    // A repository of its own, named like another one.
+    f.cwd = f.repo.join("other");
+    fs::create_dir_all(f.cwd.join(".git")).unwrap();
+    fs::write(f.cwd.join(".git/HEAD"), "").unwrap();
+    assert_eq!(name(&f), "repo/other");
 }
 
 #[test]

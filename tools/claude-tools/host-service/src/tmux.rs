@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
 use std::io::IsTerminal;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -12,11 +12,12 @@ use std::{env, fs, io};
 
 use nix::unistd::geteuid;
 
-/// The variables that lead to the launcher's private tmux.
-pub const TMUX_ENV: [&str; 5] = [
+/// The variables of the launcher's private tmux session, most of which lead to its server.
+pub const TMUX_ENV: [&str; 6] = [
     "TMUX",
     "TMUX_PANE",
     "CLAUDE_JAIL_TMUX",
+    "CLAUDE_JAIL_DIR",
     "CLAUDE_PROMPT_DISPLAY",
     "CLAUDE_PROMPT_ORIGIN",
 ];
@@ -94,16 +95,20 @@ pub fn private_tmux(
 pub fn launch_dir(dir: &Path) -> OsString {
     let mut value = OsString::from("CLAUDE_JAIL_DIR=");
 
-    // tmux takes an unescaped ; at the end of an argument for a command separator.
-    match dir.as_os_str().as_bytes().strip_suffix(b";") {
-        Some(rest) => {
-            value.push(OsStr::from_bytes(rest));
-            value.push("\\;");
-        }
-        None => value.push(dir),
+    value.push(dir);
+    tmux_word(value)
+}
+
+/// `word` as an argument that tmux takes literally: it ends a command at an argument that ends in
+/// `;`, unless a backslash is before it.
+pub fn tmux_word(word: impl Into<OsString>) -> OsString {
+    let mut bytes = word.into().into_vec();
+
+    if bytes.last() == Some(&b';') {
+        bytes.insert(bytes.len() - 1, b'\\');
     }
 
-    value
+    OsString::from_vec(bytes)
 }
 
 /// Whether `dir` is a directory of this user that only it can access, creating it when missing.

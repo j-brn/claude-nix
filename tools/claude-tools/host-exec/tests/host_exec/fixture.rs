@@ -83,6 +83,7 @@ impl Broker {
         Self::spawn(&bash(), |base, command| {
             command
                 .env("CLAUDE_JAIL_TMUX", "1")
+                .env("CLAUDE_JAIL_DIR", "/srv")
                 .env("TMUX", "/tmux/test,1,0")
                 .env("TMUX_PANE", "%1")
                 .env("CLAUDE_PROMPT_DISPLAY", "/run/display")

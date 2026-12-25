@@ -1,10 +1,9 @@
 //! The entries of a repository that the jail may not change.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::exit::fatal;
@@ -112,37 +111,26 @@ pub(crate) fn git_entries(repo: &Path) -> Vec<(PathBuf, File, Access)> {
     entries
 }
 
-/// The name `claude-attach` lists the session in `repo` under: its base name, in a linked worktree
-/// below that of the main repository.
-pub(crate) fn session_name(repo: &Path) -> OsString {
-    main_repository(repo)
-        .as_deref()
+/// The name `claude-attach` lists the session in `root` under: its base name, and below
+/// another repository that of the outermost one before it.
+///
+/// A jail can create any `.git` below its own root, so what `root` itself holds does not count, and
+/// neither does a repository in between.
+pub(crate) fn session_name(root: &Path, home: &Path) -> OsString {
+    root.ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != home && dir.starts_with(home))
+        .filter(|dir| {
+            dir.join(".git")
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_dir())
+        })
+        .last()
         .and_then(Path::file_name)
         .map(PathBuf::from)
         .unwrap_or_default()
-        .join(repo.file_name().unwrap_or_default())
+        .join(root.file_name().unwrap_or_default())
         .into()
-}
-
-fn main_repository(worktree: &Path) -> Option<PathBuf> {
-    let mut link = Vec::new();
-
-    host_service::open_regular(&worktree.join(".git"))
-        .ok()?
-        .take(4096)
-        .read_to_end(&mut link)
-        .ok()?;
-
-    let git = link.strip_prefix(b"gitdir: ")?;
-    let git = OsStr::from_bytes(git.strip_suffix(b"\n").unwrap_or(git));
-    let git = fs::canonicalize(worktree.join(git)).ok()?;
-
-    // A submodule's directory lies in `.git/modules` instead.
-    git.parent()
-        .filter(|dir| dir.ends_with(".git/worktrees"))?
-        .ancestors()
-        .nth(2)
-        .map(Path::to_path_buf)
 }
 
 // Symlinks are listed too, so that guard refuses them.

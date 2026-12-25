@@ -1,6 +1,5 @@
 //! The user's way to attach to a running session.
 
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -11,7 +10,7 @@ use crate::files::env_dir;
 use crate::picker::pick;
 use crate::request::check_task;
 use crate::resolve::resolve_task;
-use crate::tmux::{attach_command, task_socket};
+use crate::tmux::{attach_only, task_socket};
 
 #[derive(Args)]
 pub(crate) struct Attach {
@@ -53,7 +52,5 @@ pub(crate) fn attach(args: Attach) -> Result<(), String> {
         println!("Task: {label}");
     }
 
-    let error = attach_command(&config.tmux, &sock, &format!("={slug}")).exec();
-
-    Err(format!("{}: {error}", config.tmux.display()))
+    attach_only(&config.tmux, &sock, &format!("={slug}"))
 }

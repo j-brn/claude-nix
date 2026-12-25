@@ -526,7 +526,7 @@ mod tests {
         "-p",
         "ProtectControlGroups=yes",
         "-p",
-        "UnsetEnvironment=TMUX TMUX_PANE CLAUDE_JAIL_TMUX \
+        "UnsetEnvironment=TMUX TMUX_PANE CLAUDE_JAIL_TMUX CLAUDE_JAIL_DIR \
          CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN CLAUDE_JAIL_ARGS",
         "-p",
         "BindPaths=/home/u/repo /home/u/.cache/claude-jail:/home/u/.cache \

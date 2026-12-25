@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -11,17 +11,19 @@ use std::process;
 
 use crate::config::Config;
 use crate::exit::{fail, fatal};
+use crate::repository::session_name;
 
 // The arguments travel in a file, so tmux's command parser never sees them.
 pub(crate) fn wrap(
     config: &Config,
     runtime: &Path,
-    pid: u32,
     exe: &Path,
     config_path: &Path,
     args: &[OsString],
-    name: &OsStr,
+    git_root: &Path,
+    home: &Path,
 ) -> ! {
+    let pid = process::id();
     let mut command = host_service::private_tmux(&config.tmux, &config.tmux_conf, runtime, pid)
         .unwrap_or_else(|e| fatal(&e));
     let file = runtime.join("claude-tmux").join(format!("{pid}.args"));
@@ -43,24 +45,13 @@ pub(crate) fn wrap(
         .args([";", "set-option", "-F"])
         .args(host_service::CLAUDE_PANE)
         .args([";", "set-option", host_service::CLAUDE_NAME])
-        .arg(tmux_word(name))
+        .arg(host_service::tmux_word(session_name(git_root, home)))
         .args([";", "set-option", "mouse", "on"])
         .exec();
 
     let _ = fs::remove_file(&file);
     eprintln!("claude-jail: {}: {e}", config.tmux);
     process::exit(127);
-}
-
-// tmux ends a command at an argument that ends in `;`, unless a backslash is before it.
-fn tmux_word(word: &OsStr) -> OsString {
-    let mut bytes = word.as_bytes().to_vec();
-
-    if bytes.last() == Some(&b';') {
-        bytes.insert(bytes.len() - 1, b'\\');
-    }
-
-    OsString::from_vec(bytes)
 }
 
 fn write_args(file: &Path, args: &[OsString]) -> io::Result<()> {
@@ -108,7 +99,32 @@ mod tests {
     use super::*;
     use std::env;
     use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
     use std::process::Command;
+
+    /// A directory with the socket of a tmux server, both gone when the test ends.
+    struct ServerDir(PathBuf);
+
+    impl ServerDir {
+        fn tmux(&self) -> Command {
+            let mut command = Command::new("tmux");
+
+            command
+                .arg("-uS")
+                .arg(self.0.join("sock"))
+                .args(["-f", "/dev/null"])
+                .env_remove("TMUX");
+
+            command
+        }
+    }
+
+    impl Drop for ServerDir {
+        fn drop(&mut self) {
+            let _ = self.tmux().arg("kill-server").output();
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn arguments_file_round_trips_and_is_private() {
@@ -153,16 +169,9 @@ mod tests {
 
     #[test]
     fn a_name_reaches_its_option_unharmed() {
-        let dir = env::temp_dir().join(format!("claude-jail-name-{}", process::id()));
+        let dir = ServerDir(env::temp_dir().join(format!("claude-jail-name-{}", process::id())));
         let tmux = |args: &[&OsStr]| {
-            let output = Command::new("tmux")
-                .arg("-uS")
-                .arg(dir.join("sock"))
-                .args(["-f", "/dev/null"])
-                .args(args)
-                .env_remove("TMUX")
-                .output()
-                .unwrap();
+            let output = dir.tmux().args(args).output().unwrap();
 
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout).unwrap()
@@ -177,8 +186,8 @@ mod tests {
             "a\nb",
         ];
 
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir.0);
+        fs::create_dir(&dir.0).unwrap();
 
         let shown = names.map(|name| {
             let shown = tmux(&[
@@ -190,7 +199,7 @@ mod tests {
                 ";".as_ref(),
                 "set-option".as_ref(),
                 host_service::CLAUDE_NAME.as_ref(),
-                &tmux_word(name.as_ref()),
+                &host_service::tmux_word(name),
                 ";".as_ref(),
                 "show-options".as_ref(),
                 "-v".as_ref(),
@@ -201,7 +210,6 @@ mod tests {
             shown
         });
 
-        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(shown, names.map(|name| format!("{name}\n")));
     }
 
