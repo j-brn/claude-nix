@@ -4,7 +4,8 @@ Usage: fake-upstream.py <port-file> <log-file>
        fake-upstream.py --dump-stream <model>
 Binds a free 127.0.0.1 port, writes it to <port-file>, and appends every request
 (method, path, headers, body) as one JSON line to <log-file>. --dump-stream prints
-the SSE stream it answers a streaming request for <model> with.
+the SSE stream it answers a streaming request for <model> with. While <log-file>.fail
+exists, every request is answered with 429.
 """
 
 import json
@@ -71,7 +72,9 @@ class Handler(BaseHTTPRequestHandler):
             }) + "\n")
         route = self.path.split("?")[0]
         body = json.loads(raw or b"{}")
-        if route == "/v1/messages/count_tokens":
+        if Path(f"{LOG}.fail").exists():
+            self.send(429, "application/json", b'{"type":"error","error":{"type":"rate_limit_error","message":"limit"}}')
+        elif route == "/v1/messages/count_tokens":
             self.send(200, "application/json", json.dumps({"input_tokens": 42}).encode())
         elif route == "/v1/messages" and body.get("stream"):
             self.send(200, "text/event-stream", sse(body["model"]).encode())

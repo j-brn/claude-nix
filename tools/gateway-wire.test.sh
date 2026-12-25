@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline wire checks for cli-proxy-api routing to a fake Anthropic-format upstream, with no claude.ai account.
+# Offline wire checks for cli-proxy-api routing to a fake Anthropic-format upstream, with a fake Antigravity account and no claude.ai account.
 # The config comes from gateway.sh itself, so this checks the production config.
 set -euo pipefail
 
@@ -40,6 +40,8 @@ printf '%s\n' "$TOKEN" >"$CLAUDE_GATEWAY_HETZNER_KEY_FILE"
 bash "$GATEWAY" key
 KEY=$(<"$HOME/.local/state/claude-gateway/api-key")
 readonly KEY
+jq -n --arg url "http://127.0.0.1:$upstream_port" '{type: "antigravity", email: "a@example.com", access_token: "antigravity-token",
+  refresh_token: "x", project_id: "p", expired: "2099-01-01T00:00:00Z", base_url: $url}' >"$HOME/.local/state/claude-gateway/auth/antigravity-a@example.com.json"
 bash "$GATEWAY" start >"$ROOT/gateway.log" 2>&1 &
 pids+=($!)
 gw() {
@@ -59,8 +61,10 @@ request() {
   jq -nc --arg model "$1" --argjson stream "$2" \
     '{model: $model, max_tokens: 64, stream: $stream, messages: [{role: "user", content: "Hi"}]}'
 }
-last() { tail -n 1 -- "$ROOT/requests.jsonl"; }
-count() { wc -l <"$ROOT/requests.jsonl"; }
+# The gateway asks an Antigravity account for its models by itself.
+requests() { jq -c 'select(.path != "/v1internal:fetchAvailableModels")' "$ROOT/requests.jsonl"; }
+last() { requests | tail -n 1; }
+count() { requests | wc -l; }
 
 out=$(gw /v1/messages -d "$(request zai-org/GLM-5.3 false)") || fail "non-streaming request failed"
 [[ $(count) == 1 ]] || fail "non-streaming request did not reach the upstream once"
@@ -122,4 +126,50 @@ code=$(gw /v1/messages -o "$ROOT/claude.out" -w '%{http_code}' -d "$(request cla
 [[ $(count) == "$before" ]] || fail "claude-sonnet-5-5 reached the upstream"
 [[ $code =~ ^[45] ]] || fail "claude-sonnet-5-5 answered $code: $(<"$ROOT/claude.out")"
 printf 'claude-sonnet-5-5: HTTP %s %s\n' "$code" "$(<"$ROOT/claude.out")"
+
+listed() { gw /v1/models | jq -r ".data[].id"; }
+antigravity_requests() { requests | grep -c "Bearer antigravity-token" || true; }
+
+# Antigravity serves claude-sonnet-4-6 too, but Claude names go only to Claude accounts.
+# The Anthropic-format list shows its other models under their plain names, not disguised as claude-fable-5-dd-<reversed>.
+# The gateway still takes the disguised form, so that is asked for as well.
+out=$(listed)
+antigravity_model=$(grep -m 1 "^gemini-" <<<"$out") || fail "no Antigravity model is listed under its plain name: $out"
+! grep -q "^claude-" <<<"$out" || fail "names starting with claude- are listed without a Claude account: $out"
+gw /v1/messages -o /dev/null -d "$(request "$antigravity_model" false)" || true
+[[ $(antigravity_requests) != 0 ]] || fail "the Antigravity account does not reach the upstream"
+before=$(antigravity_requests)
+code=$(gw /v1/messages -o /dev/null -w "%{http_code}" -d "$(request claude-sonnet-4-6 false)") || true
+[[ $code =~ ^[45] ]] || fail "claude-sonnet-4-6 without a Claude account answered $code"
+
+# The running gateway reloads its config by itself.
+cat >>"$HOME/.local/state/claude-gateway/config.yaml" <<EOF
+  - api-key: "claude-account"
+    base-url: "http://127.0.0.1:$upstream_port"
+    models:
+      - name: "claude-sonnet-4-6"
+EOF
+for _ in {1..100}; do
+  ! listed | grep -qx claude-sonnet-4-6 || break
+  sleep 0.1
+done
+[[ $(listed | grep claude-) == claude-sonnet-4-6 ]] || fail "Claude models beside a Claude account: $(listed)"
+
+for stream in false true; do
+  gw /v1/messages -o /dev/null -d "$(request claude-sonnet-4-6 "$stream")" || fail "claude-sonnet-4-6 request failed"
+  [[ $(jq -r .headers.authorization <<<"$(last)") == "Bearer claude-account" ]] || fail "claude-sonnet-4-6 did not reach the Claude account"
+done
+: >"$ROOT/requests.jsonl.fail"
+sent=$(count)
+
+for path in /v1/messages /v1/messages/count_tokens; do
+  for model in claude-sonnet-4-6 claude-fable-5-dd-6-4-tennos-edualc; do
+    for stream in false true; do
+      code=$(gw "$path" -o /dev/null -w "%{http_code}" -d "$(request "$model" "$stream")") || true
+      [[ $code =~ ^[45] ]] || fail "$model answered $code on $path after its Claude account failed"
+    done
+  done
+done
+[[ $(count) != "$sent" ]] || fail "the failing Claude account was not asked"
+[[ $(antigravity_requests) == "$before" ]] || fail "claude-sonnet-4-6 reached Antigravity"
 echo "gateway wire checks passed"

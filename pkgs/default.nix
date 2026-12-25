@@ -4,7 +4,7 @@
   inputs,
   net,
   claude-tools ? (import ./rust.nix { inherit pkgs inputs; }).claude-tools,
-  # The CLI claude-mem's observer runs; the profile passes claude.package, whose default this is.
+  # The CLI claude-mem's observer runs, and the version claude-gateway names to Claude; the profile passes claude.package, whose default this is.
   claude-code ? import ./claude-code.nix { inherit pkgs inputs; },
   # The orchestrator prompt names it; the module passes claude.jail.promptTimeout, whose default this is.
   promptTimeout ? (import ../lib/prompt-timeout.nix).default,
@@ -60,6 +60,10 @@ let
         --replace-fail 'managementasset.EnsureLatestManagementHTML(context.Background(), managementasset.StaticDir(s.configFilePath), cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository)' 'false'
       substituteInPlace internal/auth/claude/oauth_server.go \
         --replace-fail 'fmt.Sprintf(":%d", s.port)' 'fmt.Sprintf("127.0.0.1:%d", s.port)'
+      substituteInPlace internal/auth/codex/oauth_server.go \
+        --replace-fail 'fmt.Sprintf(":%d", s.port)' 'fmt.Sprintf("127.0.0.1:%d", s.port)'
+      substituteInPlace sdk/auth/antigravity.go \
+        --replace-fail 'fmt.Sprintf(":%d", port)' 'fmt.Sprintf("127.0.0.1:%d", port)'
       substituteInPlace internal/api/handlers/management/auth_files_oauth_callback.go \
         --replace-fail 'fmt.Sprintf("0.0.0.0:%d", port)' 'fmt.Sprintf("127.0.0.1:%d", port)'
       substituteInPlace internal/runtime/executor/claude_executor_tokens.go \
@@ -78,8 +82,9 @@ let
 
   gatewayScript = pkgs.writeShellApplication {
     name = "claude-gateway";
-    runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.jq cliproxyapi ];
+    runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.jq pkgs.systemd pkgs.util-linux cliproxyapi ];
     runtimeEnv = {
+      CLAUDE_GATEWAY_CLAUDE_VERSION = claude-code.version;
       CLAUDE_GATEWAY_PORT = toString net.gatewayPort;
       CLAUDE_GATEWAY_HETZNER_URL = hetzner.baseUrl;
       CLAUDE_GATEWAY_HETZNER_MODELS = toString (builtins.attrNames hetzner.models);
@@ -262,7 +267,7 @@ in {
     ln -s -- ${claude-tools}/bin/claude-git-ssh "$out/bin/claude-git-ssh"
   '';
 
-  claude-gateway = pkgs.runCommand "claude-gateway-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
+  claude-gateway = pkgs.runCommand "claude-gateway-checked" { nativeBuildInputs = [ pkgs.jq pkgs.util-linux ]; } ''
     ${pkgs.bash}/bin/bash ${../tools/gateway.test.sh} ${../tools/gateway.sh}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe gatewayScript} "$out/bin/"
