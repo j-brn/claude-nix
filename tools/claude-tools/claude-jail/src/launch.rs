@@ -4,9 +4,10 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::{env, fs, process};
+use std::process::{Command, Stdio};
+use std::{env, fs, io, process};
 
-use host_service::task;
+use host_service::{job, task, without_ld};
 
 use crate::config::{Config, fetch_mode, host_exec_mode, prompt_mode, ssh_mode, task_role};
 use crate::exit::{fail, fatal};
@@ -15,11 +16,12 @@ use crate::jail::Jail;
 use crate::job::name_running;
 use crate::mcp_servers::refuse_undeclared_mcp_servers;
 use crate::mounts::Mounts;
+use crate::net::{is_alive, parse_pid};
 use crate::preset::preset;
-use crate::root::{git_root, refuse_symlinked_cwd, role_checks};
+use crate::root::{git_root, holds, refuse_symlinked_cwd, role_checks};
 use crate::services::{start_host_broker, start_ssh_filter};
 use crate::task_binds::{TaskBinds, meta_roots, task_env};
-use crate::wrap::{read_args, wrap};
+use crate::wrap::{read_args, wrap, write_private};
 
 pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
     let config: Config =
@@ -65,7 +67,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         None => args.to_vec(),
     };
     let tmux = (prompt == "terminal").then_some(config.tmux.as_str());
-    let unit = format!("claude-jail-{pid}");
+    let unit = format!("{}{pid}", job::SESSION_PREFIX);
     let mut jail = Jail {
         config: &config,
         config_path: config_path.to_path_buf(),
@@ -99,7 +101,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         tmux,
         meta_roots.as_deref(),
     );
-    run(&config, &jail, &args, &git_root);
+    run(&config, &jail, &args, &git_root, &runtime);
 }
 
 fn start_services(
@@ -150,6 +152,86 @@ fn start_services(
     }
 }
 
+// agent-sweep reads the record, and sweeps nothing while a session without one runs.
+fn record_session(config: &Config, runtime: &Path, unit: &str, git_root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = runtime.join(job::SESSIONS);
+
+    if !host_service::private_dir(&dir) {
+        fatal(&format!(
+            "{dir:?} is not a directory of yours that only you can access; fix it, then launch \
+             again."
+        ));
+    }
+
+    if holds(git_root, &dir) || holds(&dir, git_root) {
+        fatal(&format!(
+            "refusing to launch from {git_root:?}, since it is, contains or lies below the \
+             directory of the session records {dir:?}."
+        ));
+    }
+
+    if let Err(e) = remove_ended(config, &dir) {
+        fatal(&format!(
+            "cannot remove old session records in {dir:?}: {e}."
+        ));
+    }
+
+    // The unit of a killed launcher can outlive it, and its pid can come back.
+    if !is_inactive(config, unit) {
+        fatal(&format!(
+            "cannot tell that {unit}.service is inactive, so an earlier session may still run in \
+             it; launch again."
+        ));
+    }
+
+    let file = dir.join(format!("{unit}.service"));
+    let new = file.with_extension("tmp");
+
+    // An earlier launcher with this pid may have left it; the write below reports any other failure.
+    let _ = fs::remove_file(&new);
+
+    if let Err(e) =
+        write_private(&new, git_root.as_os_str().as_bytes()).and_then(|()| fs::rename(&new, &file))
+    {
+        fatal(&format!("cannot write the session record {file:?}: {e}."));
+    }
+}
+
+fn remove_ended(config: &Config, dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(unit) = path.file_stem().and_then(OsStr::to_str) else {
+            continue;
+        };
+        let pid = unit.strip_prefix(job::SESSION_PREFIX).and_then(parse_pid);
+
+        if pid.is_none_or(is_alive) || !is_inactive(config, unit) {
+            continue;
+        }
+
+        // Another launch may have removed it first.
+        if let Err(e) = fs::remove_file(&path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+    }
+
+    Ok(())
+}
+
+// systemd also calls a unit inactive that it does not know.
+fn is_inactive(config: &Config, unit: &str) -> bool {
+    without_ld(&mut Command::new(&config.systemctl))
+        .args(["--user", "show", "-P", "ActiveState"])
+        .arg(format!("{unit}.service"))
+        .stderr(Stdio::inherit())
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout == b"inactive\n")
+}
+
 pub(crate) fn require_egress(config: &Config) {
     for unit in ["claude-egress", "claude-onlink"] {
         if !config.systemctl(&["is-active", "--quiet", unit]) {
@@ -169,7 +251,9 @@ pub(crate) fn runtime_dir() -> PathBuf {
     PathBuf::from(runtime)
 }
 
-fn run(config: &Config, jail: &Jail, args: &[OsString], git_root: &Path) -> ! {
+fn run(config: &Config, jail: &Jail, args: &[OsString], git_root: &Path, runtime: &Path) -> ! {
+    record_session(config, runtime, &jail.unit, git_root);
+
     let mut run = jail.systemd_run(args).spawn().unwrap_or_else(|e| {
         eprintln!("claude-jail: {}: {e}", config.systemd_run);
         process::exit(127);

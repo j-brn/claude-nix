@@ -133,7 +133,8 @@ pub(crate) fn git(root: &Path, dir: &Path) -> Command {
 }
 
 /// Makes `command` run with a memory limit in its own user and mount namespace, where `root` is
-/// read-only apart from the directories in `holes` below it, and the job records are hidden.
+/// read-only apart from the directories in `holes` below it, and the records of jobs and sessions
+/// are hidden.
 pub(crate) fn confined(command: &mut Command, root: &Path, holes: &[&Path]) {
     let maps = [
         (c"/proc/self/setgroups", "deny".to_owned()),
@@ -150,10 +151,12 @@ pub(crate) fn confined(command: &mut Command, root: &Path, holes: &[&Path]) {
         })
         .collect();
 
-    let home = env::var_os("HOME").expect("main checked that HOME is an absolute path");
-    let records = Path::new(&home).join(job::ROOT);
-    let records = CString::new(records.into_os_string().into_vec())
-        .expect("an environment variable holds no NUL");
+    let records = [("HOME", job::ROOT), ("XDG_RUNTIME_DIR", job::SESSIONS)].map(|(name, dir)| {
+        let base = env::var_os(name).expect("main checked that it is an absolute path");
+
+        CString::new(Path::new(&base).join(dir).into_os_string().into_vec())
+            .expect("an environment variable holds no NUL")
+    });
 
     command.current_dir(root);
 
@@ -165,7 +168,7 @@ pub(crate) fn confined(command: &mut Command, root: &Path, holes: &[&Path]) {
 
 // Runs between fork and exec, so it makes syscalls only. The worker is not dumpable; the child
 // turns dumpable, which writing its maps needs, only once it holds no writable view of root.
-fn enter(maps: &[(&CStr, String)], records: &CStr, holes: &[CString]) -> nix::Result<()> {
+fn enter(maps: &[(&CStr, String)], records: &[CString], holes: &[CString]) -> nix::Result<()> {
     setrlimit(
         Resource::RLIMIT_DATA,
         MAX_CHILD_DATA_BYTES,
@@ -186,7 +189,11 @@ fn enter(maps: &[(&CStr, String)], records: &CStr, holes: &[CString]) -> nix::Re
     set_read_only(&top, true)?;
     move_mount(&top, AT_FDCWD)?;
     chdir(c"/")?;
-    hide(records)?;
+
+    for dir in records {
+        hide(dir)?;
+    }
+
     set_dumpable(true)?;
 
     for (path, map) in maps {

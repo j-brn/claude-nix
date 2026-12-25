@@ -104,8 +104,8 @@ let
     '';
   };
 
-  # Only this scan sees host /proc and the running jobs; the worker runs repo-controlled git and
-  # cargo code, so it gets its own PID namespace.
+  # Only this scan sees host /proc and the running jobs and sessions; the worker runs
+  # repo-controlled git and cargo code, so it gets its own PID namespace.
   agentSweep = pkgs.writeShellApplication {
     name = "agent-sweep";
     runtimeInputs = [
@@ -121,7 +121,8 @@ let
         find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\0' 2>/dev/null || rc=$?
 
         # find fails routinely on vanished or foreign pids; only a signal death means a cut-off scan.
-        if ((rc < 128)) && ${claude-tools}/bin/agent-sweep-jobs "$manager" "$HOME"; then
+        if ((rc < 128)) && ${claude-tools}/bin/agent-sweep-jobs "$manager" "$HOME" \
+          "''${XDG_RUNTIME_DIR:?}/claude-session"; then
           printf 'agent-sweep: scan complete\0'
         fi
       } | unshare --user --map-current-user --pid --fork --kill-child --mount-proc \

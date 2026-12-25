@@ -38,6 +38,9 @@ case "$*" in
   "is-active --quiet "*) [ ! -e "@base@/down-$3" ] ;;
   "--user start claude-gateway") [ ! -e '@base@/down-start' ] ;;
   "--user show -P MainPID "*) cat '@base@/main.pid' 2>/dev/null || echo 0 ;;
+  "--user show -P ActiveState "*)
+    case "$5" in $(cat '@base@/active-units' 2>/dev/null)) echo active ;; *) echo inactive ;; esac
+    [ ! -e '@base@/down-show' ] ;;
   "--user show --timestamp=unix claude-job-"*) cat '@base@/states' ;;
 esac
 "#;
@@ -51,6 +54,7 @@ exec "$@"
 "#;
 const FAKE_SYSTEMD_RUN: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > '@base@/run.argv'
+cp "$XDG_RUNTIME_DIR"/claude-session/* '@base@/'
 [ -z "${LD_LIBRARY_PATH+set}" ] || echo "$*" >> '@base@/ld.log'
 if [ -e '@base@/hang' ]; then
   echo $$ > '@base@/run.pid'

@@ -102,6 +102,7 @@ impl Fixture {
         command
             .env("PATH", path)
             .env("HOME", self.base.join("home"))
+            .env("XDG_RUNTIME_DIR", self.base.join("run"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "test")

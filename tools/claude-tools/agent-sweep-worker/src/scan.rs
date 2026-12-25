@@ -12,7 +12,7 @@ const JOB: &[u8] = b"job:";
 pub(crate) struct Busy {
     /// What processes have open or work in.
     pub(crate) paths: Vec<PathBuf>,
-    /// The repositories of running jobs.
+    /// The repositories of running jobs and sessions.
     pub(crate) jobs: Vec<PathBuf>,
 }
 

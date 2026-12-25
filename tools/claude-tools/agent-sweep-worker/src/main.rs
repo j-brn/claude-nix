@@ -77,9 +77,11 @@ fn main() {
         process::exit(1);
     };
 
-    if !env::var_os("HOME").is_some_and(|home| Path::new(&home).is_absolute()) {
-        eprintln!("agent-sweep: HOME is not an absolute path, doing nothing");
-        process::exit(1);
+    for name in ["HOME", "XDG_RUNTIME_DIR"] {
+        if !env::var_os(name).is_some_and(|dir| Path::new(&dir).is_absolute()) {
+            eprintln!("agent-sweep: {name} is not an absolute path, doing nothing");
+            process::exit(1);
+        }
     }
 
     // Repo code in the probes runs as the same user and could otherwise reach the worker's

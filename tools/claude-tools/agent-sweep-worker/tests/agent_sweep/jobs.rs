@@ -1,5 +1,5 @@
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use host_service::job::{self, Record};
@@ -10,6 +10,7 @@ use crate::fixture::{
 
 const JOBS: &str = env!("CARGO_BIN_EXE_agent-sweep-jobs");
 const ID: &str = "1766620800-42";
+const SESSION: &str = "claude-jail-42.service";
 const RUNS: &str = "populated 1\nfrozen 0\n";
 const ENDED: &str = "populated 0\nfrozen 0\n";
 
@@ -18,7 +19,11 @@ fn slice(f: &Fixture) -> PathBuf {
 }
 
 fn unit(f: &Fixture, id: &str, events: &str) -> PathBuf {
-    let dir = slice(f).join(job::unit(id));
+    named_unit(f, &job::unit(id), events)
+}
+
+fn named_unit(f: &Fixture, name: &str, events: &str) -> PathBuf {
+    let dir = slice(f).join(name);
     let file = dir.join("cgroup.events");
 
     fs::create_dir_all(&dir).unwrap();
@@ -51,11 +56,23 @@ fn record(f: &Fixture, root: &str) -> PathBuf {
     file
 }
 
+fn session(f: &Fixture, root: &[u8]) -> PathBuf {
+    let dir = f.base.join("run").join(job::SESSIONS);
+    let file = dir.join(SESSION);
+
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&file, root).unwrap();
+    fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+
+    file
+}
+
 fn scan(f: &Fixture) -> Run {
     f.run(
         f.command(JOBS)
             .arg(f.base.join("cgroup"))
-            .arg(f.base.join("home")),
+            .arg(f.base.join("home"))
+            .arg(f.base.join("run").join(job::SESSIONS)),
         b"",
     )
 }
@@ -137,6 +154,67 @@ fn running_job_without_a_valid_record_is_an_error() {
 }
 
 #[test]
+fn session_counts_as_running_unless_its_cgroup_is_empty() {
+    let f = Fixture::without_namespaces();
+
+    session(&f, b"/a repo\n");
+
+    for events in [RUNS, "populated\n", ""] {
+        named_unit(&f, SESSION, events);
+        assert_jobs(&f, "job:/a repo\n\0", events);
+    }
+
+    let events = named_unit(&f, SESSION, ENDED);
+
+    assert_jobs(&f, "", ENDED);
+    fs::remove_dir_all(events.parent().unwrap()).unwrap();
+    assert_jobs(&f, "", "no cgroup");
+}
+
+#[test]
+fn running_session_without_a_valid_record_is_an_error() {
+    let f = Fixture::without_namespaces();
+    let message = format!("cannot tell which repository the running {SESSION} uses");
+    let longest = format!("/{}", "a".repeat(4095));
+
+    named_unit(&f, SESSION, RUNS);
+    assert_refused(&f, &message, "no record");
+
+    for root in ["", "repo", &format!("{longest}a")] {
+        session(&f, root.as_bytes());
+        assert_refused(&f, &message, root);
+    }
+
+    let file = session(&f, longest.as_bytes());
+
+    assert_jobs(&f, &format!("job:{longest}\0"), "longest path");
+    set_mode(std::slice::from_ref(&file), 0o644);
+    assert_refused(&f, &message, "record of others");
+    fs::rename(&file, f.base.join("moved")).unwrap();
+    symlink(f.base.join("moved"), &file).unwrap();
+    assert_refused(&f, &message, "symlink");
+
+    named_unit(&f, SESSION, ENDED);
+    assert_jobs(&f, "", "ended session");
+}
+
+#[test]
+fn other_running_unit_in_the_slice_is_an_error() {
+    let f = Fixture::without_namespaces();
+    let name = "other.service";
+
+    named_unit(&f, name, ENDED);
+    fs::write(slice(&f).join("cgroup.procs"), "").unwrap();
+    assert_jobs(&f, "", "ended unit and a file");
+    named_unit(&f, name, RUNS);
+    assert_refused(
+        &f,
+        "the running other.service uses: neither a job nor a session",
+        "running unit",
+    );
+}
+
+#[test]
 fn unreadable_cgroup_tree_is_an_error() {
     let f = Fixture::without_namespaces();
     let cgroup = f.base.join("cgroup");
@@ -208,13 +286,14 @@ fn job_in_a_linked_worktree_keeps_only_that_worktree() {
 }
 
 #[test]
-fn planted_filter_cannot_read_job_records() {
+fn planted_filter_cannot_read_records() {
     let Some(f) = Fixture::new() else {
         return;
     };
     let home = f.base.join("home");
     let seen = f.base.join("seen");
     let record = record(&f, "/repo");
+    let session = session(&f, b"/repo\n");
 
     idle_worktree(&f, &f.root.join("wt"));
     f.git(
@@ -223,8 +302,9 @@ fn planted_filter_cannot_read_job_records() {
             "config",
             "filter.x.clean",
             &format!(
-                "{{ echo ran; cat '{}'; }} >> '{}' 2>/dev/null; cat",
+                "{{ echo ran; cat '{}' '{}'; }} >> '{}' 2>/dev/null; cat",
                 record.display(),
+                session.display(),
                 seen.display()
             ),
         ],
@@ -242,18 +322,20 @@ fn planted_filter_cannot_read_job_records() {
 }
 
 #[test]
-fn home_that_is_not_absolute_stops_the_sweep() {
+fn base_directory_that_is_not_absolute_stops_the_sweep() {
     let f = Fixture::without_namespaces();
 
-    for home in [None, Some(""), Some("home")] {
-        let mut command = f.command(WORKER);
+    for name in ["HOME", "XDG_RUNTIME_DIR"] {
+        for dir in [None, Some(""), Some("home")] {
+            let mut command = f.command(WORKER);
 
-        command.envs(SETTINGS).arg(&f.root).env_remove("HOME");
-        command.envs(home.map(|home| ("HOME", home)));
+            command.envs(SETTINGS).arg(&f.root).env_remove(name);
+            command.envs(dir.map(|dir| (name, dir)));
 
-        let run = f.run(&mut command, b"/nonexistent\0agent-sweep: scan complete\0");
+            let run = f.run(&mut command, b"/nonexistent\0agent-sweep: scan complete\0");
 
-        assert_eq!(run.status.code(), Some(1), "{home:?}");
-        assert!(run.stderr.contains("HOME"), "{home:?}: {}", run.stderr);
+            assert_eq!(run.status.code(), Some(1), "{name} {dir:?}");
+            assert!(run.stderr.contains(name), "{dir:?}: {}", run.stderr);
+        }
     }
 }

@@ -16,6 +16,7 @@ mod net;
 mod preset;
 mod repository;
 mod root;
+mod session;
 mod task_binds;
 mod task_role;
 mod wrap;

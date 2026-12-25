@@ -239,7 +239,7 @@ in {
       type = types.addCheck (types.strMatching "/[^[:space:]\"'$`\\\\%:]*") (dir: !lib.hasSuffix "/" dir);
       default = "${config.home.homeDirectory}/Code";
       defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/Code"'';
-      description = "Directory holding the repositories, to which the IDE MCP filter and the agent-sweep timer are confined and from which, or from above which, no jail starts. A discovery task's meta orchestrator can read all of it. Give the real path: behind a symlink, the agent-sweep timer does not recognise the repository of a running job.";
+      description = "Directory holding the repositories, to which the IDE MCP filter and the agent-sweep timer are confined and from which, or from above which, no jail starts. A discovery task's meta orchestrator can read all of it. Give the real path: if it goes through a symlink, the agent-sweep timer does not recognise the repository of a running job or an open session.";
     };
 
     jail = {

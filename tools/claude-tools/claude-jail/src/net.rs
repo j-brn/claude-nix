@@ -263,7 +263,7 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn is_alive(pid: Pid) -> bool {
+pub(crate) fn is_alive(pid: Pid) -> bool {
     signal::kill(pid, None).is_ok()
 }
 

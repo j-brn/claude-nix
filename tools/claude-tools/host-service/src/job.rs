@@ -31,6 +31,13 @@ pub const SLICE: &str = "claude.slice";
 /// What the name of every job's unit starts with; the id follows.
 pub const UNIT_PREFIX: &str = "claude-job-";
 
+/// The directory of the records of all sessions, relative to `XDG_RUNTIME_DIR`. Each has a file
+/// named after its unit that holds the path of its repository, as raw bytes.
+pub const SESSIONS: &str = "claude-session";
+
+/// What the name of every session's unit starts with; the pid of its launcher follows.
+pub const SESSION_PREFIX: &str = "claude-jail-";
+
 /// The limit for [`states`] where the caller needs no shorter one.
 pub const STATES_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -79,21 +86,7 @@ impl Record {
             return Err(io::Error::other("not a job directory"));
         }
 
-        let file = open_regular(&dir.join(RECORD))?;
-        let meta = file.metadata()?;
-
-        if meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 {
-            return Err(io::Error::other("not a private file of this user"));
-        }
-
-        let mut text = Vec::new();
-
-        file.take(MAX_RECORD + 1).read_to_end(&mut text)?;
-
-        if text.len() as u64 > MAX_RECORD {
-            return Err(io::Error::other("record too large"));
-        }
-
+        let text = read_private(&dir.join(RECORD), MAX_RECORD)?;
         let record: Self = serde_json::from_slice(&text)?;
         let texts = [&record.root, &record.cwd, &record.cmd, &record.reason];
 
@@ -126,6 +119,30 @@ impl Record {
 
         short_time(end.saturating_sub(self.started))
     }
+}
+
+/// Reads the record `path` of a job or a session.
+///
+/// # Errors
+///
+/// Fails when `path` is not a private file of this user or is larger than `limit` bytes.
+pub fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let file = open_regular(path)?;
+    let meta = file.metadata()?;
+
+    if meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::other("not a private file of this user"));
+    }
+
+    let mut text = Vec::new();
+
+    file.take(limit + 1).read_to_end(&mut text)?;
+
+    if text.len() as u64 > limit {
+        return Err(io::Error::other("record too large"));
+    }
+
+    Ok(text)
 }
 
 /// Whether `id` is a job id: `<Unix seconds>-<pid of the broker>`. Only a checked id may become

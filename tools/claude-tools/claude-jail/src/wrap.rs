@@ -62,12 +62,17 @@ fn write_args(file: &Path, args: &[OsString]) -> io::Result<()> {
         .copied()
         .collect();
 
+    write_private(file, &bytes)
+}
+
+/// Writes `bytes` to the new file `file`, which only this user can read.
+pub(crate) fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(file)?
-        .write_all(&bytes)
+        .write_all(bytes)
 }
 
 pub(crate) fn read_args(runtime: &Path, path: &Path) -> Result<Vec<OsString>, String> {
