@@ -5,6 +5,7 @@ mod build_output;
 mod cargo_targets;
 mod checks;
 mod fixture;
+mod jobs;
 mod settings;
 mod tree;
 mod worktrees;

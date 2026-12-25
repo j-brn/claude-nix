@@ -57,6 +57,8 @@ in
           ProtectSystem = "strict";
           ProtectHome = "tmpfs";
           BindPaths = config.claude.projectsDir;
+          # The scan reads there which repository a running job uses.
+          BindReadOnlyPaths = "-%h/.local/state/claude-job";
           PrivateTmp = true;
           PrivateNetwork = true;
           # A host /dev would let a planted filter write input events through the user's groups.

@@ -24,7 +24,7 @@ Keep your user and its groups out of `nix.settings.trusted-users`, since the jai
 - `claude-gateway usage`: prints account limits and the usage resets of Claude accounts.
 - `claude-gateway reset <account> [<grant>]`: uses up one usage reset for good, after you confirm it in a terminal. `<account>` is the account name `usage` shows, or an email that only one account has.
 - `claude-gateway key`: creates the gateway's client key without a login.
-- `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees and unused cargo output under `<dir>`; a timer also runs it hourly on `claude.projectsDir`.
+- `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees and unused cargo output under `<dir>`; a timer also runs it hourly on `claude.projectsDir`. It leaves the repository of a running job alone ([Jobs](#jobs)).
 - `host-run --reason '<what it does and what for>' '<command>'`: inside the jail, runs a command on the host after you approve it; the reason is 10 to 120 printable ASCII characters.
 - `jail-job start --name <name> --reason '<what it does and what for>' '<command>'`, `jail-job list`, `jail-job logs <name> [-n N]`, `jail-job stop <name>`: inside the jail, runs work that outlives the session, such as a model training, after you approve `start` on the host ([Jobs](#jobs)).
 - `ssh`, `scp`, `sftp`, `rsync`: inside the jail, log in as any user to a host in `claude.jail.knownHosts`. You approve each login, and a hook asks the session for a reason in `CLAUDE_SSH_REASON`.
@@ -51,6 +51,7 @@ A job is a command in a jail of its own that keeps running after its session has
 - `list`, `logs` and `stop` cover the jobs of this repository, meaning of the directory the session's jail is rooted in, so a worktree counts separately; `stop` needs no prompt. `logs` prints the last 40 lines, at most 200 and 16 KiB. A name is free again once its job has ended, and then means the newest job of that name.
 - Meta and child sessions cannot use `jail-job`, and `CLAUDE_HOST_EXEC=off` turns it off. A child session can start in a repository where a job runs; the launch prompt names the job. A child launch is refused when a job starts while its launch prompt is open, and can be requested again.
 - When a session ends, it names the jobs of its repository that still run. Records and logs are in `~/.local/state/claude-job`; finished ones are kept for at least 14 days after the end systemd reports, or without that after the time of the log file, which the job itself can change. A log is not rotated. A repository that is, contains or lies below that directory is refused, also for sessions.
+- `agent-sweep` removes no build output and no worktree in the repository of a job that was running when the sweep began, including worktrees nested in it. A linked worktree outside the repository's directory is swept as usual. When the record of a running job cannot be read, or the user manager's cgroup is missing, `agent-sweep` sweeps nothing at all and says so. For the timer, that message is in the journal. If you rename the repository's directory while the job runs, `agent-sweep` no longer recognises it.
 - The journal has starts and stops under `claude-host-exec`, and network errors under `claude-jail-net`.
 
 ## Launch variables

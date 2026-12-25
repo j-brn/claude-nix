@@ -142,7 +142,7 @@ impl Jail<'_> {
             })
             .arg("--expand-environment=no")
             .arg(format!("--unit={}", self.unit))
-            .arg("--slice=claude.slice");
+            .arg(format!("--slice={}", host_service::job::SLICE));
         self.add_properties(&mut run);
         self.add_environment(&mut run);
         self.add_payload(&mut run, args);

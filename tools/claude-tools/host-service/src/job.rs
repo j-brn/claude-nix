@@ -25,6 +25,12 @@ pub const RECORD: &str = "record.json";
 /// The file in a job's directory that holds the output of its command, untrusted text.
 pub const LOG: &str = "log";
 
+/// The slice of the systemd user manager that holds the units of all jails, jobs included.
+pub const SLICE: &str = "claude.slice";
+
+/// What the name of every job's unit starts with; the id follows.
+pub const UNIT_PREFIX: &str = "claude-job-";
+
 /// The limit for [`states`] where the caller needs no shorter one.
 pub const STATES_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -147,12 +153,12 @@ pub fn dir(home: &Path, id: &str) -> PathBuf {
 
 /// The systemd user unit of the job `id`.
 pub fn unit(id: &str) -> String {
-    format!("claude-job-{id}.service")
+    format!("{UNIT_PREFIX}{id}.service")
 }
 
 /// The id of the job that the systemd unit `unit` runs, or `None` when it is no job's unit.
 pub fn unit_id(unit: &str) -> Option<&str> {
-    unit.strip_prefix("claude-job-")?
+    unit.strip_prefix(UNIT_PREFIX)?
         .strip_suffix(".service")
         .filter(|id| is_id(id.as_bytes()))
 }

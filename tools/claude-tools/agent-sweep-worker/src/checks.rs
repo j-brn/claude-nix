@@ -5,14 +5,15 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime};
-use std::{fs, io, mem, thread};
+use std::{env, fs, io, mem, thread};
 
+use host_service::job;
 use nix::NixPath;
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, FcntlArg, OFlag, OpenHow, ResolveFlag, fcntl, open, openat2};
@@ -132,7 +133,7 @@ pub(crate) fn git(root: &Path, dir: &Path) -> Command {
 }
 
 /// Makes `command` run with a memory limit in its own user and mount namespace, where `root` is
-/// read-only apart from the directories in `holes` below it.
+/// read-only apart from the directories in `holes` below it, and the job records are hidden.
 pub(crate) fn confined(command: &mut Command, root: &Path, holes: &[&Path]) {
     let maps = [
         (c"/proc/self/setgroups", "deny".to_owned()),
@@ -149,17 +150,22 @@ pub(crate) fn confined(command: &mut Command, root: &Path, holes: &[&Path]) {
         })
         .collect();
 
+    let home = env::var_os("HOME").expect("main checked that HOME is an absolute path");
+    let records = Path::new(&home).join(job::ROOT);
+    let records = CString::new(records.into_os_string().into_vec())
+        .expect("an environment variable holds no NUL");
+
     command.current_dir(root);
 
     // SAFETY: `enter` only makes syscalls on data built before the fork.
     unsafe {
-        command.pre_exec(move || Ok(enter(&maps, &holes)?));
+        command.pre_exec(move || Ok(enter(&maps, &records, &holes)?));
     }
 }
 
 // Runs between fork and exec, so it makes syscalls only. The worker is not dumpable; the child
 // turns dumpable, which writing its maps needs, only once it holds no writable view of root.
-fn enter(maps: &[(&CStr, String)], holes: &[CString]) -> nix::Result<()> {
+fn enter(maps: &[(&CStr, String)], records: &CStr, holes: &[CString]) -> nix::Result<()> {
     setrlimit(
         Resource::RLIMIT_DATA,
         MAX_CHILD_DATA_BYTES,
@@ -180,6 +186,7 @@ fn enter(maps: &[(&CStr, String)], holes: &[CString]) -> nix::Result<()> {
     set_read_only(&top, true)?;
     move_mount(&top, AT_FDCWD)?;
     chdir(c"/")?;
+    hide(records)?;
     set_dumpable(true)?;
 
     for (path, map) in maps {
@@ -214,6 +221,15 @@ fn enter(maps: &[(&CStr, String)], holes: &[CString]) -> nix::Result<()> {
     })?;
 
     Ok(())
+}
+
+fn hide(dir: &CStr) -> nix::Result<()> {
+    let flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
+
+    match mount(None::<&CStr>, dir, Some(c"tmpfs"), flags, None::<&CStr>) {
+        Err(Errno::ENOENT) => Ok(()),
+        mounted => mounted,
+    }
 }
 
 fn clone_tree(dir: BorrowedFd) -> nix::Result<OwnedFd> {

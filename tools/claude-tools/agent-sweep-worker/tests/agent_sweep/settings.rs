@@ -4,7 +4,7 @@ use crate::fixture::{
     Fixture, IDLE_SCAN, SCAN_DONE, SETTINGS, WORKER, cargo_profile_dir, no_userns_mounts,
 };
 
-const INCOMPLETE: &str = "agent-sweep: incomplete process scan on stdin, doing nothing\n";
+const INCOMPLETE: &str = "agent-sweep: incomplete scan on stdin, doing nothing\n";
 
 #[test]
 fn dry_run_changes_nothing() {
@@ -52,7 +52,12 @@ fn incomplete_scan_does_nothing() {
     cargo_profile_dir(&wt.join("target/debug"));
     f.backdate(&wt);
 
-    for scan in [&[][..], &["/nonexistent"], &[SCAN_DONE]] {
+    for scan in [
+        &[][..],
+        &["/nonexistent"],
+        &[SCAN_DONE],
+        &["job:/repo", SCAN_DONE],
+    ] {
         let run = f.sweep(&[root], scan);
 
         assert_eq!(run.status.code(), Some(1), "worker ran on scan {scan:?}");

@@ -10,6 +10,7 @@ use crate::build_output::{
     CARGO_HOUSEKEEPING, LockedProfiles, cargo_targets, profile_dirs, profile_removal_order,
 };
 use crate::checks::{can_remove, confined, has_git_below, is_artifact_dir, is_idle, is_owned, run};
+use crate::scan::Busy;
 use crate::tree::{human, measure, remove_in_order};
 use crate::worktrees::{Worktree, collect_worktrees, nested, node_modules};
 
@@ -18,7 +19,7 @@ const CARGO_SWEEP_TIME_LIMIT: Duration = Duration::from_secs(5 * 60);
 pub(crate) struct Sweep {
     pub(crate) root: PathBuf,
     pub(crate) dry_run: bool,
-    pub(crate) busy: Vec<PathBuf>,
+    pub(crate) busy: Busy,
     pub(crate) idle: Duration,
     pub(crate) cargo_days: u32,
     pub(crate) branches: Vec<String>,
@@ -155,9 +156,11 @@ impl Sweep {
             return true;
         };
 
-        self.busy.iter().any(|target| {
+        let Busy { paths, jobs } = &self.busy;
+
+        paths.iter().chain(jobs).any(|target| {
             target.starts_with(&real) && !nested.iter().any(|n| target.starts_with(n))
-        })
+        }) || jobs.iter().any(|root| real.starts_with(root))
     }
 
     fn strip_artifacts(&self, wt: &Path) -> io::Result<Vec<PathBuf>> {

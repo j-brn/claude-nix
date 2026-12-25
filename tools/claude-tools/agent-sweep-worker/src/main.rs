@@ -1,10 +1,10 @@
-//! Reclaims disk space from idle Claude worktrees under ROOT, using a process scan on stdin.
+//! Reclaims disk space from idle Claude worktrees under ROOT, using a scan on stdin.
 //! Every safety check fails closed: an error counts as "found" or "blocked", never as "safe".
 
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::PathBuf;
-use std::process;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{env, process};
 
 use clap::Parser;
 use clap::builder::{PathBufValueParser, TypedValueParser};
@@ -73,9 +73,14 @@ fn main() {
     let cli = Cli::parse();
 
     let Some(busy) = read_scan() else {
-        eprintln!("agent-sweep: incomplete process scan on stdin, doing nothing");
+        eprintln!("agent-sweep: incomplete scan on stdin, doing nothing");
         process::exit(1);
     };
+
+    if !env::var_os("HOME").is_some_and(|home| Path::new(&home).is_absolute()) {
+        eprintln!("agent-sweep: HOME is not an absolute path, doing nothing");
+        process::exit(1);
+    }
 
     // Repo code in the probes runs as the same user and could otherwise reach the worker's
     // writable root through /proc/<pid>/root, cwd or fd.
