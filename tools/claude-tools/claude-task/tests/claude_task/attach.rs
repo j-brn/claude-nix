@@ -18,7 +18,7 @@ fn attach_runs_tmux_on_the_task_socket() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(
         tmux_calls(&fx.short),
-        [["-N", "-S", &sock, "attach", "-t", "=lib_rs"].map(String::from)]
+        [["-uN", "-S", &sock, "attach", "-t", "=lib_rs"].map(String::from)]
     );
     assert_eq!(fx.read("attach-tmux"), "unset\n");
 }
@@ -98,7 +98,7 @@ fn attach_resolves_a_name_to_its_task() {
     );
     assert_eq!(
         tmux_calls(&fx.short),
-        vec![["-N", "-S", &sock, "attach", "-t", "=app"].map(String::from); 2]
+        vec![["-uN", "-S", &sock, "attach", "-t", "=app"].map(String::from); 2]
     );
 
     fs::remove_file(&sock).unwrap();
@@ -149,7 +149,7 @@ fn attach_and_list_take_a_session_slug() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(
         tmux_calls(&fx.short).last().unwrap(),
-        &["-N", "-S", &sock, "attach", "-t", "=app+api"].map(String::from)
+        &["-uN", "-S", &sock, "attach", "-t", "=app+api"].map(String::from)
     );
 
     for bad in ["app+", "+api", "app+API", "app+api+x"] {

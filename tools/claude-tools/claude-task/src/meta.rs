@@ -59,6 +59,7 @@ pub(crate) fn wrap(
             .args(tail)
             .args([";", "set-option", "-F"])
             .args(host_service::CLAUDE_PANE)
+            .args([";", "set-option", host_service::CLAUDE_NAME, "claude-meta"])
             // Only this session gets the launcher's strip and the view key, not the prompt
             // sessions beside it.
             .args([";", "set-option", "status", "on"])

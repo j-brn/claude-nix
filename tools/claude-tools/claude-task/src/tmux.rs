@@ -22,6 +22,20 @@ pub(crate) fn tmux_output(command: &mut Command, cap: usize) -> Option<String> {
     .map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
 }
 
+/// The command that attaches the terminal to the session `target` of the server at `sock`.
+pub(crate) fn attach_command(tmux: &Path, sock: &Path, target: &str) -> Command {
+    let mut command = Command::new(tmux);
+
+    // tmux refuses to nest while `TMUX` is set.
+    command
+        .args(["-uN", "-S"])
+        .arg(sock)
+        .args(["attach", "-t", target])
+        .env_remove("TMUX");
+
+    command
+}
+
 /// The socket of the tmux server of task `id`, under the user's runtime directory.
 pub(crate) fn task_socket(runtime: &Path, id: &str) -> PathBuf {
     run_socket(&run_dir(runtime, id))

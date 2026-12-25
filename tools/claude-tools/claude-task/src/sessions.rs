@@ -10,14 +10,17 @@ use host_service::task;
 
 use crate::files::{held, run_dir, run_root};
 use crate::list::{root_dirs, task_name};
+use crate::request::slug_form;
 use crate::tmux::{MAX_TMUX_OUTPUT, is_child, task_socket};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const WORKING: u64 = 5;
-// A title can hold any character but a line break, which tmux drops, so it ends its line, and every
-// line on a session comes before the first title, so a long one that fills the output hides none.
-const SESSION_FORMAT: &str = "S #{pid} #{session_id} #{session_attached} #{@claude-pane} #{@task} #{session_name} #{s/\n/?/:session_path}";
-const PANE_FORMAT: &str = "P #{session_id} #{pane_id} #{pane_last_output_time} #{pane_title}";
+const SESSION_FORMAT: &str = "S #{pid} #{session_id} #{session_attached} #{@claude-pane} #{@task} #{session_name} #{s/\n/?/:#{?#{!=:#{@claude-name},},#{@claude-name},#{b:session_path}}}";
+// A title can hold any character but a line break, which tmux drops, so it ends its line. It is cut
+// so that a long one cannot fill the output and hide other panes, and by a pattern, since `=48`
+// lets styles and characters without a width through.
+const PANE_FORMAT: &str =
+    r"P #{session_id} #{pane_id} #{pane_last_output_time} #{s/^(.{48#}).*$/\1/:pane_title}";
 
 /// A task as the list orders and names it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,7 +37,7 @@ pub(crate) struct Session {
     pub(crate) task: Option<Task>,
     /// The process id in the name of the socket; a child session has none.
     pub(crate) pid: Option<u32>,
-    /// The repository of an ordinary session, the task's label or the child's session slug.
+    /// The name the launcher gave an ordinary session, the task's label or the child's session slug.
     pub(crate) name: String,
     pub(crate) socket: PathBuf,
     /// The process id of the tmux server.
@@ -56,6 +59,16 @@ impl Session {
         (&self.socket, &self.server, self.id) == (&other.socket, &other.server, other.id)
     }
 
+    /// Whether the session is still there; only its own server is asked.
+    pub(crate) fn runs(&self, tmux: &Path) -> bool {
+        query(tmux, &self.socket).is_some_and(|server| {
+            server
+                .sessions
+                .iter()
+                .any(|line| (&line.server, line.id) == (&self.server, self.id))
+        })
+    }
+
     fn order(&self) -> impl Ord {
         (&self.task, self.is_child(), &self.name, self.pid)
     }
@@ -65,13 +78,20 @@ impl Session {
 
         [&self.name].into_iter().chain(task).map(String::as_str)
     }
+
+    // A child is also found by its repository's name, whose dots its slug does not have.
+    fn named(&self, word: &str, is: impl Fn(&str, &str) -> bool) -> bool {
+        self.names().any(|name| is(name, word))
+            || self.is_child() && is(&self.name, &slug_form(word))
+    }
 }
 
 /// The sessions `word` names exactly, or else those it is a prefix of; `id` is the id of the task
 /// that `word` names.
 pub(crate) fn matching(sessions: Vec<Session>, word: &str, id: Option<&str>) -> Vec<Session> {
     let (exact, mut others): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|session| {
-        session.names().any(|name| name == word || Some(name) == id)
+        session.named(word, |name, word| name == word)
+            || session.names().any(|name| Some(name) == id)
             || session.pid.is_some_and(|pid| pid.to_string() == word)
     });
 
@@ -79,13 +99,14 @@ pub(crate) fn matching(sessions: Vec<Session>, word: &str, id: Option<&str>) -> 
         return exact;
     }
 
-    others.retain(|session| session.names().any(|name| name.starts_with(word)));
+    others.retain(|session| session.named(word, |name, word| name.starts_with(word)));
     others
 }
 
 /// The sessions whose tmux servers answer, in the order the list shows them: ordinary ones, then
-/// each task's meta session before its children.
-pub(crate) fn running(tmux: &Path, runtime: &Path, root: &Path) -> Vec<Session> {
+/// each task's meta session before its children. With them the pids and tasks whose servers did not
+/// answer in time.
+pub(crate) fn running(tmux: &Path, runtime: &Path, root: &Path) -> (Vec<Session>, Vec<String>) {
     let own = own_sockets(&runtime.join("claude-tmux"));
     let tasks: Vec<String> = root_dirs(&run_root(runtime))
         .unwrap_or_default()
@@ -93,25 +114,51 @@ pub(crate) fn running(tmux: &Path, runtime: &Path, root: &Path) -> Vec<Session> 
         .filter(|id| task::is_name(id.as_bytes()) && task_socket(runtime, id).exists())
         .collect();
     // Asked at once, so servers that hang cost one timeout together.
-    let mut sessions: Vec<Session> = thread::scope(|scope| {
+    let answers: Vec<Result<Vec<Session>, String>> = thread::scope(|scope| {
         let own: Vec<_> = own
             .iter()
             .map(|(pid, socket)| {
-                scope.spawn(|| own_session(&query(tmux, socket)?, *pid, socket, runtime, root))
+                scope.spawn(move || {
+                    let server = query(tmux, socket).ok_or_else(|| format!("pid {pid}"))?;
+
+                    Ok(own_session(&server, *pid, socket, runtime, root)
+                        .into_iter()
+                        .collect())
+                })
             })
             .collect();
         let tasks: Vec<_> = tasks
             .iter()
-            .map(|id| scope.spawn(|| children(tmux, id, runtime, root)))
-            .collect();
-        let own = own.into_iter().filter_map(|query| query.join().ok()?);
-        let children = tasks.into_iter().filter_map(|query| query.join().ok());
+            .map(|id| {
+                scope.spawn(move || {
+                    let task = task_of(root, id);
 
-        own.chain(children.flatten()).collect()
+                    match query(tmux, &task_socket(runtime, id)) {
+                        Some(server) => Ok(children(&server, &task, runtime)),
+                        None => Err(format!("task {}", task.label)),
+                    }
+                })
+            })
+            .collect();
+
+        own.into_iter()
+            .chain(tasks)
+            .filter_map(|answer| answer.join().ok())
+            .collect()
     });
+    let mut sessions = Vec::new();
+    let mut silent = Vec::new();
+
+    for answer in answers {
+        match answer {
+            Ok(found) => sessions.extend(found),
+            Err(name) => silent.push(name),
+        }
+    }
 
     sessions.sort_by(|a, b| a.order().cmp(&b.order()));
-    sessions
+    silent.sort();
+    (sessions, silent)
 }
 
 fn own_sockets(dir: &Path) -> Vec<(u32, PathBuf)> {
@@ -140,27 +187,28 @@ fn own_session(
     let pane = server.claude_pane(line);
 
     Some(Session {
-        name: task.as_ref().map_or_else(
-            || repository(Path::new(&line.path)),
-            |task| task.label.clone(),
-        ),
+        name: task
+            .as_ref()
+            .map_or_else(|| line.claude_name.clone(), |task| task.label.clone()),
         task,
         pid: Some(pid),
         socket: socket.into(),
         server: line.server.clone(),
         id: line.id,
-        state: state(prompts(line, pane, runtime), server.age(pane)),
+        state: state(
+            pane_held(host_prompt::pane_lock, line, pane, runtime)
+                || pane_held(host_prompt::pane_wait_lock, line, pane, runtime),
+            server.age(pane),
+        ),
         // While a prompt shows, the client is on its session.
         attached: server.sessions.iter().any(|line| line.attached),
         title: server.title(pane),
     })
 }
 
-fn children(tmux: &Path, id: &str, runtime: &Path, root: &Path) -> Vec<Session> {
-    let socket = task_socket(runtime, id);
-    let run = run_dir(runtime, id);
-    let task = task_of(root, id);
-    let server = query(tmux, &socket).unwrap_or_default();
+fn children(server: &Server, task: &Task, runtime: &Path) -> Vec<Session> {
+    let socket = task_socket(runtime, &task.id);
+    let run = run_dir(runtime, &task.id);
 
     server
         .sessions
@@ -168,7 +216,9 @@ fn children(tmux: &Path, id: &str, runtime: &Path, root: &Path) -> Vec<Session> 
         .filter(|line| is_child(&socket, &line.name))
         .map(|line| {
             let pane = server.claude_pane(line);
-            let prompt = prompts(line, pane, runtime)
+            let on_pane = pane_held(host_prompt::pane_lock, line, pane, runtime);
+            let prompt = on_pane
+                || pane_held(host_prompt::pane_wait_lock, line, pane, runtime)
                 || held(&host_prompt::session_wait_lock(&run, &line.name));
 
             Session {
@@ -179,7 +229,8 @@ fn children(tmux: &Path, id: &str, runtime: &Path, root: &Path) -> Vec<Session> 
                 server: line.server.clone(),
                 id: line.id,
                 state: state(prompt, server.age(pane)),
-                attached: line.attached,
+                // While a prompt shows on the pane, its client is on the prompt's session.
+                attached: line.attached || on_pane,
                 title: server.title(pane),
             }
         })
@@ -193,36 +244,21 @@ fn task_of(root: &Path, id: &str) -> Task {
     }
 }
 
-fn repository(path: &Path) -> String {
-    let root = path
-        .ancestors()
-        .find(|dir| {
-            fs::symlink_metadata(dir.join(".git"))
-                .is_ok_and(|git| host_service::is_repository(dir, &git))
-        })
-        .unwrap_or(path);
-
-    root.file_name()
-        .unwrap_or(root.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn prompts(line: &SessionLine, pane: Option<u32>, runtime: &Path) -> bool {
+fn pane_held(
+    lock: fn(&Path, &str, &str) -> PathBuf,
+    line: &SessionLine,
+    pane: Option<u32>,
+    runtime: &Path,
+) -> bool {
     let dir = host_prompt::prompt_dir(runtime);
 
-    pane.is_some_and(|pane| {
-        let pane = format!("%{pane}");
-
-        held(&host_prompt::pane_lock(&dir, &line.server, &pane))
-            || held(&host_prompt::pane_wait_lock(&dir, &line.server, &pane))
-    })
+    pane.is_some_and(|pane| held(&lock(&dir, &line.server, &format!("%{pane}"))))
 }
 
 fn state(prompt: bool, age: Option<u64>) -> String {
     match age {
         _ if prompt => "prompt".into(),
-        None => "running".into(),
+        None => "idle".into(),
         Some(..=WORKING) => "working".into(),
         Some(age @ ..60) => format!("idle {age}s"),
         Some(age @ ..3600) => format!("idle {}m", age / 60),
@@ -245,7 +281,7 @@ struct SessionLine {
     claude_pane: Option<u32>,
     task: Option<String>,
     name: String,
-    path: String,
+    claude_name: String,
 }
 
 struct PaneLine {
@@ -255,6 +291,7 @@ struct PaneLine {
     title: String,
 }
 
+// `None` when the server does not answer in time; one that refuses has no sessions.
 fn query(tmux: &Path, socket: &Path) -> Option<Server> {
     host_service::wait(
         Command::new(tmux)
@@ -266,8 +303,13 @@ fn query(tmux: &Path, socket: &Path) -> Option<Server> {
         Instant::now() + QUERY_TIMEOUT,
         MAX_TMUX_OUTPUT,
     )
-    .filter(|(status, _)| status.success())
-    .map(|(_, out)| Server::parse(&String::from_utf8_lossy(&out)))
+    .map(|(status, out)| {
+        if status.success() {
+            Server::parse(&String::from_utf8_lossy(&out))
+        } else {
+            Server::default()
+        }
+    })
 }
 
 impl Server {
@@ -315,7 +357,7 @@ impl Server {
 
 impl SessionLine {
     fn parse(line: &str) -> Option<Self> {
-        let [server, id, attached, pane, task, name, path] =
+        let [server, id, attached, pane, task, name, claude_name] =
             line.splitn(7, ' ').collect::<Vec<_>>()[..]
         else {
             return None;
@@ -330,7 +372,7 @@ impl SessionLine {
                 .filter(|task| task::is_name(task.as_bytes()))
                 .map(String::from),
             name: name.into(),
-            path: path.into(),
+            claude_name: claude_name.into(),
         })
     }
 }
@@ -378,8 +420,8 @@ mod tests {
     #[test]
     fn a_title_stays_in_its_line() {
         let server = Server::parse(
-            "S 77 $0 1 %0  claude /r/a b\n\
-             S 77 $12 0  task-1211-1030 7 /r\n\
+            "S 77 $0 1 %0  claude a b\n\
+             S 77 $12 0  task-1211-1030 7 r\n\
              P $0 %0 1700000000 S 77 $9 1 %0   x /r P $0 %0 1  two  spaces \n\
              P $0 %3 0 \n\
              P $12 %4  t\n\
@@ -393,7 +435,7 @@ mod tests {
                 (
                     (line.server.as_str(), line.id, line.attached),
                     (line.claude_pane, line.task.as_deref()),
-                    (line.name.as_str(), line.path.as_str()),
+                    (line.name.as_str(), line.claude_name.as_str()),
                 )
             })
             .collect();
@@ -406,11 +448,11 @@ mod tests {
         assert_eq!(
             sessions,
             [
-                (("77", 0, true), (Some(0), None), ("claude", "/r/a b")),
+                (("77", 0, true), (Some(0), None), ("claude", "a b")),
                 (
                     ("77", 12, false),
                     (None, Some("task-1211-1030")),
-                    ("7", "/r")
+                    ("7", "r")
                 ),
             ]
         );
@@ -434,7 +476,7 @@ mod tests {
         for (prompt, age, expected) in [
             (true, Some(0), "prompt"),
             (true, None, "prompt"),
-            (false, None, "running"),
+            (false, None, "idle"),
             (false, Some(0), "working"),
             (false, Some(5), "working"),
             (false, Some(6), "idle 6s"),
@@ -457,6 +499,8 @@ mod tests {
                 session(alpha, Some(4), "alpha"),
                 session(alpha, None, "app-two"),
                 session(Some(("task-1212-0900", "task-1212-0900")), Some(6), "x"),
+                session(None, None, "lib_rs"),
+                session(None, Some(7), "lib_x"),
             ];
 
             matching(sessions, word, id)
@@ -474,6 +518,8 @@ mod tests {
         assert_eq!(hits("task-1211-1030", None), [4, 0]);
         assert_eq!(hits("task-12", None), [4, 0, 6]);
         assert_eq!(hits("second-name", Some("task-1211-1030")), [4, 0]);
+        assert_eq!(hits("lib.rs", None), [0]);
+        assert_eq!(hits("lib.", None), [0]);
         assert_eq!(hits("12", None), [12]);
         assert_eq!(hits("2", None), [0; 0]);
         assert_eq!(hits("other", None), [0; 0]);

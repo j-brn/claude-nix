@@ -190,10 +190,15 @@ pub(crate) fn repo_path(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
 }
 
-/// The repository's basename with every `.` replaced by `_`, if that matches
+/// `name` with every `.` replaced by `_`, as a slug has it.
+pub(crate) fn slug_form(name: &str) -> String {
+    name.replace('.', "_")
+}
+
+/// The [`slug_form`] of the repository's basename, if that matches
 /// `[A-Za-z0-9_][A-Za-z0-9_-]{0,63}`.
 pub(crate) fn slug(repo: &str) -> Option<String> {
-    let slug = Path::new(repo).file_name()?.to_str()?.replace('.', "_");
+    let slug = slug_form(Path::new(repo).file_name()?.to_str()?);
 
     task::is_slug(slug.as_bytes()).then_some(slug)
 }

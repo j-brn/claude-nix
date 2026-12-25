@@ -57,6 +57,17 @@ impl Server {
         text(&output.stdout).into()
     }
 
+    /// Waits until a pane of this server has a title that contains `title`.
+    fn is_titled(&self, title: &str) -> bool {
+        wait_until(
+            || {
+                self.tmux(&["list-panes", "-a", "-F", "#{pane_title}"])
+                    .contains(title)
+            },
+            WAIT,
+        )
+    }
+
     /// Waits until the clients of this server are on `sessions`.
     fn has_clients(&self, sessions: &str) -> bool {
         wait_until(
@@ -77,13 +88,14 @@ impl Drop for Server {
     }
 }
 
-struct Terminal {
-    script: Child,
+pub(crate) struct Terminal {
+    pub(crate) script: Child,
     log: PathBuf,
 }
 
 impl Terminal {
-    fn attach(fx: &Home) -> Self {
+    /// Runs `attach` with `word`, or without one when it is empty.
+    pub(crate) fn attach(fx: &Home, word: &str) -> Self {
         let log = fx.file("terminal");
         let script = fx
             .command("attach")
@@ -97,7 +109,7 @@ impl Terminal {
             )
             .arg("-qfec")
             .arg(format!(
-                "stty cols 60 rows 30; exec '{CLAUDE_TASK}' attach '{}'",
+                "stty cols 60 rows 30; exec '{CLAUDE_TASK}' attach '{}' {word}",
                 fx.file("config.json").display()
             ))
             .arg("/dev/null")
@@ -112,12 +124,12 @@ impl Terminal {
         Self { script, log }
     }
 
-    fn press(&mut self, keys: &[u8]) {
+    pub(crate) fn press(&mut self, keys: &[u8]) {
         self.script.stdin.as_mut().unwrap().write_all(keys).unwrap();
     }
 
     /// What was shown since the question before, once it is asked for the `count`th time.
-    fn asked(&self, count: usize) -> String {
+    pub(crate) fn asked(&self, count: usize) -> String {
         let shown = || String::from_utf8_lossy(&fs::read(&self.log).unwrap()).into_owned();
 
         assert!(
@@ -144,36 +156,76 @@ fn title(title: &str) -> [String; 5] {
     ]
 }
 
-fn own_server(fx: &Home, pid: u32, repo: &Path, shown: &str, marked: bool) -> Server {
+fn own_server(fx: &Home, pid: u32, repo: &Path, shown: &str, name: Option<&str>) -> Server {
     let command = title(shown);
     let mut args = vec!["-c", repo.to_str().unwrap()];
 
     args.extend(command.iter().map(String::as_str));
 
-    if marked {
+    if let Some(name) = name {
         args.extend([";", "set-option", "-F", "@claude-pane", "#{pane_id}"]);
+        args.extend([";", "set-option", "@claude-name", name]);
     }
 
     Server::start(fx.run.join(format!("claude-tmux/{pid}.sock")), &args)
 }
 
-#[test]
-fn a_session_left_with_f8_returns_to_the_refreshed_list() {
+fn real_tmux() -> Home {
     let fx = Home::new();
     let mut config: Value = serde_json::from_str(&fx.read("config.json")).unwrap();
 
     config["tmux"] = json!("tmux");
     fs::write(fx.file("config.json"), config.to_string()).unwrap();
 
-    // The second server is one from before the pane was marked.
+    fx
+}
+
+#[test]
+fn a_long_title_hides_no_other_session() {
+    let fx = real_tmux();
+    let socket = PathBuf::from(fx.sessions(TASK, &[], &["app", "web"]));
+    // More than is read of a server's answer.
+    let long = "printf '\\033]2;Build%070000d\\007' 0; exec sleep 1000";
+    let shell = bash().display().to_string();
+    let child = Server::start(socket, &["-s", "app", "--", &shell, "-c", long]);
+    let web = title("Serve");
+
+    child.tmux(
+        &[
+            &["new-session", "-d", "-s", "web"],
+            &web.each_ref().map(String::as_str)[..],
+        ]
+        .concat(),
+    );
+    assert!(child.is_titled("Build0") && child.is_titled("Serve"));
+
+    let output = fx
+        .command("attach")
+        .arg(fx.file("config.json"))
+        .output()
+        .unwrap();
+    let shown = text(&output.stdout);
+
+    assert!(
+        shown.contains(&format!("\n»   Build{:043}\n  2 web  ", 0)),
+        "{shown}"
+    );
+    assert!(shown.ends_with("\n»   Serve\n"), "{shown}");
+}
+
+#[test]
+fn a_session_left_with_f8_returns_to_the_refreshed_list() {
+    let fx = real_tmux();
+
+    // The second server is one from before the pane was marked and the session named.
     let app = own_server(
         &fx,
         41,
         &fx.base.join("projects/app"),
-        "\u{2733} P $0 %0 1 x",
-        true,
+        &format!("\u{2733} P $0 %0 1 x{}", "\u{301}#[x]".repeat(100)),
+        Some("-a \"b\" 'c'; #{pid} #(id)\n,}"),
     );
-    let lib = own_server(&fx, 42, &fx.base.join("projects/lib.rs"), "Lint", false);
+    let lib = own_server(&fx, 42, &fx.base.join("projects/lib.rs"), "Lint", None);
     let child = Server::start(
         PathBuf::from(fx.sessions(TASK, &[], &["app+api"])),
         &[
@@ -187,25 +239,14 @@ fn a_session_left_with_f8_returns_to_the_refreshed_list() {
     app.tmux(&["split-window", "-d", "--", "sleep", "1000"]);
     app.tmux(&["new-session", "-d", "--", "sleep", "1000"]);
 
-    let titled = |server: &Server, title: &str| {
-        wait_until(
-            || {
-                server
-                    .tmux(&["list-panes", "-a", "-F", "#{pane_title}"])
-                    .contains(title)
-            },
-            WAIT,
-        )
-    };
+    assert!(app.is_titled("%0 1 x") && lib.is_titled("Lint") && child.is_titled("Build"));
 
-    assert!(titled(&app, "%0 1 x") && titled(&lib, "Lint") && titled(&child, "Build"));
-
-    let mut terminal = Terminal::attach(&fx);
+    let mut terminal = Terminal::attach(&fx, "");
     // The state depends on how long this test took so far.
     let names = |list: &str| -> Vec<String> {
         list.lines()
             .map(|line| match line.split_once("  ") {
-                Some((name, rest)) if !name.is_empty() => {
+                Some((name, rest)) if !name.is_empty() && name != "»" => {
                     format!("{name} {}", rest.split("  ").last().unwrap())
                 }
                 _ => line.into(),
@@ -213,13 +254,13 @@ fn a_session_left_with_f8_returns_to_the_refreshed_list() {
             .collect()
     };
     let rows = [
-        "1 app detached",
-        "  ??? P $0 %0 1 x",
+        "1 -a \"b\" 'c'; #{pid} #(id)?,} detached",
+        "» ??? P $0 %0 1 x??#[x]??#[x]??#[x]??#[x]??#[x]??#",
         "2 lib.rs detached",
-        "  Lint",
+        "» Lint",
         "task demo",
         "  3 app+api  working  detached",
-        "    Build",
+        "»   Build",
     ];
     let first = names(&terminal.asked(1));
 
@@ -235,7 +276,7 @@ fn a_session_left_with_f8_returns_to_the_refreshed_list() {
 
         let shown = terminal.asked(count);
 
-        assert!(shown.contains("\n1 app  "), "{shown}");
+        assert!(shown.contains("\n1 -a "), "{shown}");
         assert!(shown.contains("\n  3 app+api  "), "{shown}");
     }
 

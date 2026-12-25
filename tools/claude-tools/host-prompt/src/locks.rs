@@ -1,4 +1,6 @@
-//! The files whose exclusive locks show that a prompt is on screen or waits for a terminal.
+//! The files whose exclusive locks show that a prompt is on screen or waits for a terminal. A held
+//! lock of a meta session's pane can also mean that a child's prompt is on the child's own terminal,
+//! which the meta session's view may show.
 
 use std::path::{Path, PathBuf};
 

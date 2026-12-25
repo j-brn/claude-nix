@@ -1,15 +1,19 @@
 //! The numbered list of running sessions, from which the user picks one to attach to.
 
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
+use host_prompt::MARK;
 use host_service::{json_string, task};
+use nix::sys::termios::{FlushArg, tcflush};
 
 use crate::files::env_dir;
 use crate::sessions::{Session, matching, running};
+use crate::tmux::attach_command;
 
 const MAX_SHOWN: usize = 48;
 
@@ -19,21 +23,25 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
     let root = env_dir("HOME")?.join(task::ROOT);
     let runtime = env_dir("XDG_RUNTIME_DIR")?;
     let find = || {
-        let sessions = running(tmux, &runtime, &root);
-
-        match word {
+        let (sessions, silent) = running(tmux, &runtime, &root);
+        let sessions = match word {
             Some(word) => matching(sessions, word, task::resolve(&root, word).ok().as_deref()),
             None => sessions,
-        }
+        };
+
+        (sessions, silent)
     };
     let failed = |e: io::Error| format!("{}: {e}", tmux.display());
+    let terminal = |e: io::Error| format!("terminal: {e}");
     let interactive = io::stdin().is_terminal();
-    let mut sessions = find();
+    let (mut sessions, mut silent) = find();
     let mut note = None;
+    let mut attached = false;
 
     if let Some(word) = word {
         match &sessions[..] {
             [] => {
+                print!("{}", unanswered(&silent));
                 return Err(format!("no running session matches {}", json_string(word)));
             }
             [session] if interactive => return Err(failed(attach(tmux, session).exec())),
@@ -45,18 +53,23 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
         let (width, _) = host_prompt::window_size(io::stdout().as_fd());
 
         print!("{}", rows(&sessions, width.into()));
+        print!("{}", unanswered(&silent));
 
         if let Some(note) = note.take() {
             println!("{note}");
         }
-        if sessions.is_empty() {
+        // Keys typed for a session that has just ended are no choice, nor a command for the shell.
+        if mem::take(&mut attached) {
+            tcflush(io::stdin(), FlushArg::TCIFLUSH).map_err(|e| terminal(e.into()))?;
+        }
+        if sessions.is_empty() && silent.is_empty() {
             println!("No {}session is running.", word.map_or("", |_| "matching "));
         }
         if sessions.is_empty() || !interactive {
             return Ok(());
         }
 
-        let choice = ask().map_err(|e| format!("terminal: {e}"))?;
+        let choice = ask().map_err(terminal)?;
 
         if matches!(choice.as_str(), "" | "q") {
             return Ok(());
@@ -68,15 +81,17 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
             .and_then(|number| sessions.get(number.checked_sub(1)?))
         else {
             note = Some("That is no number in the list.".into());
-            sessions = find();
+            (sessions, silent) = find();
             continue;
         };
-        let is_in = |sessions: &[Session]| sessions.iter().any(|now| now.is(session));
-        // Looked up again, since a new server at the same socket gives its ids anew.
-        let left = is_in(&find()) && attach(tmux, session).status().map_err(failed)?.success();
-        let now = find();
 
-        note = if !is_in(&now) {
+        // Asked again, since a new server at the same socket gives its ids anew.
+        attached = session.runs(tmux);
+
+        let left = attached && attach(tmux, session).status().map_err(failed)?.success();
+        let (now, now_silent) = find();
+
+        note = if !now.iter().any(|now| now.is(session)) {
             Some("the session has ended or does not answer.")
         } else if !left {
             Some("tmux could not attach to the session.")
@@ -84,21 +99,12 @@ pub(crate) fn pick(tmux: &Path, word: Option<&str>) -> Result<(), String> {
             None
         }
         .map(|note| format!("{}: {note}", printable(&session.name)));
-        sessions = now;
+        (sessions, silent) = (now, now_silent);
     }
 }
 
 fn attach(tmux: &Path, session: &Session) -> Command {
-    let mut command = Command::new(tmux);
-
-    // tmux refuses to nest while `TMUX` is set.
-    command
-        .args(["-uN", "-S"])
-        .arg(&session.socket)
-        .args(["attach", "-t", &format!("${}", session.id)])
-        .env_remove("TMUX");
-
-    command
+    attach_command(tmux, &session.socket, &format!("${}", session.id))
 }
 
 // An end of the input reads as an empty line.
@@ -110,6 +116,14 @@ fn ask() -> io::Result<String> {
     io::stdin().lock().read_until(b'\n', &mut line)?;
 
     Ok(String::from_utf8_lossy(&line).trim().into())
+}
+
+fn unanswered(silent: &[String]) -> String {
+    if silent.is_empty() {
+        String::new()
+    } else {
+        format!("No answer from {}.\n", silent.join(", "))
+    }
 }
 
 // Titles and paths come from jails, so nothing of them reaches the terminal but this.
@@ -160,7 +174,9 @@ fn rows(sessions: &[Session], width: usize) -> String {
         lines.push(format!("{head}{}{tail}", cut(&name, room)));
 
         if !session.title.is_empty() {
-            let title = format!("{}{}", " ".repeat(head.len()), printable(&session.title));
+            // `printable` lets no title hold the mark, so none can look like a row.
+            let indent = " ".repeat(head.len() - MARK.chars().count());
+            let title = format!("{MARK}{indent}{}", printable(&session.title));
 
             lines.push(cut(&title, width));
         }
@@ -207,17 +223,17 @@ mod tests {
         assert_eq!(
             rows(&sessions, 0),
             "1 app  idle 3m  attached\n\
-            \x20 Fix it\n\
+             » Fix it\n\
              2 lib  idle 3m  detached\n\
              3 task alpha  idle 3m  detached\n\
-            \x20 Plan\n\
+             » Plan\n\
             \x20 4 app  idle 3m  detached\n\
-            \x20   Build\n\
+             »   Build\n\
              task beta\n\
             \x20 5 app+api  idle 3m  detached\n\
-            \x20   Test\n\
+             »   Test\n\
             \x20 6 lib  idle 3m  detached\n\
-            \x20   Lint\n"
+             »   Lint\n"
         );
     }
 
@@ -232,10 +248,10 @@ mod tests {
         assert_eq!(
             rows(&sessions, 30),
             "1 a-reposit  idle 3m  attached\n\
-            \x20 A title with many words in i\n\
+             » A title with many words in i\n\
              task a-repository-with-a-long-\n\
             \x20 2 a-repos  idle 3m  detached\n\
-            \x20   A title with many words in\n"
+             »   A title with many words in\n"
         );
     }
 
@@ -246,7 +262,7 @@ mod tests {
 
         assert_eq!(
             rows(&sessions, 0),
-            "1 a?[2J???b??????c?  idle 3m  attached\n  a?[2J???b??????c?\n"
+            "1 a?[2J???b??????c?  idle 3m  attached\n» a?[2J???b??????c?\n"
         );
         assert_eq!(printable(&"x".repeat(200)), "x".repeat(48));
         assert_eq!(printable(&"\u{202e}".repeat(200)), "?".repeat(48));

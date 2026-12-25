@@ -25,6 +25,10 @@ pub const TMUX_ENV: [&str; 5] = [
 /// knows the pane before it can see it exit.
 pub const CLAUDE_PANE: [&str; 2] = ["@claude-pane", "#{pane_id}"];
 
+/// The option that holds the name `claude-attach` lists an ordinary session under. The launcher sets
+/// it, since a jail can change what a later look at the repository finds.
+pub const CLAUDE_NAME: &str = "@claude-name";
+
 /// The prompt mode from `CLAUDE_PROMPT` (empty counts as unset) or `configured`, when it is
 /// `terminal` or `dialog`.
 pub fn prompt_mode(configured: &str) -> Option<String> {

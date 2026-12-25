@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -20,6 +20,7 @@ pub(crate) fn wrap(
     exe: &Path,
     config_path: &Path,
     args: &[OsString],
+    name: &OsStr,
 ) -> ! {
     let mut command = host_service::private_tmux(&config.tmux, &config.tmux_conf, runtime, pid)
         .unwrap_or_else(|e| fatal(&e));
@@ -41,12 +42,25 @@ pub(crate) fn wrap(
         .arg(config_path)
         .args([";", "set-option", "-F"])
         .args(host_service::CLAUDE_PANE)
+        .args([";", "set-option", host_service::CLAUDE_NAME])
+        .arg(tmux_word(name))
         .args([";", "set-option", "mouse", "on"])
         .exec();
 
     let _ = fs::remove_file(&file);
     eprintln!("claude-jail: {}: {e}", config.tmux);
     process::exit(127);
+}
+
+// tmux ends a command at an argument that ends in `;`, unless a backslash is before it.
+fn tmux_word(word: &OsStr) -> OsString {
+    let mut bytes = word.as_bytes().to_vec();
+
+    if bytes.last() == Some(&b';') {
+        bytes.insert(bytes.len() - 1, b'\\');
+    }
+
+    OsString::from_vec(bytes)
 }
 
 fn write_args(file: &Path, args: &[OsString]) -> io::Result<()> {
@@ -94,6 +108,7 @@ mod tests {
     use super::*;
     use std::env;
     use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
 
     #[test]
     fn arguments_file_round_trips_and_is_private() {
@@ -134,6 +149,60 @@ mod tests {
         assert_eq!(read, Ok(args.to_vec()));
         assert!(removed);
         assert!(unterminated);
+    }
+
+    #[test]
+    fn a_name_reaches_its_option_unharmed() {
+        let dir = env::temp_dir().join(format!("claude-jail-name-{}", process::id()));
+        let tmux = |args: &[&OsStr]| {
+            let output = Command::new("tmux")
+                .arg("-uS")
+                .arg(dir.join("sock"))
+                .args(["-f", "/dev/null"])
+                .args(args)
+                .env_remove("TMUX")
+                .output()
+                .unwrap();
+
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let names = [
+            "a \"b\" 'c' $HOME ~",
+            "a;b;",
+            ";",
+            "a\\;",
+            "#{pid} #(id) #[x] ##",
+            "-gu",
+            "a\nb",
+        ];
+
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+
+        let shown = names.map(|name| {
+            let shown = tmux(&[
+                "new-session".as_ref(),
+                "-d".as_ref(),
+                "--".as_ref(),
+                "sleep".as_ref(),
+                "1000".as_ref(),
+                ";".as_ref(),
+                "set-option".as_ref(),
+                host_service::CLAUDE_NAME.as_ref(),
+                &tmux_word(name.as_ref()),
+                ";".as_ref(),
+                "show-options".as_ref(),
+                "-v".as_ref(),
+                host_service::CLAUDE_NAME.as_ref(),
+            ]);
+
+            tmux(&["kill-server".as_ref()]);
+            shown
+        });
+
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(shown, names.map(|name| format!("{name}\n")));
     }
 
     #[test]

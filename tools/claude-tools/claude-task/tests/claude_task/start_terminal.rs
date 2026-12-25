@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::fixture::{
     CLAUDE_TASK, GENERATED, Home, NOT_CONFIRMED, TASK, TMUX_CONF, answered, call_log,
-    generated_ids, mode, on_terminal, text, tmux_calls,
+    generated_ids, mode, on_terminal, root_entries, text, tmux_calls,
 };
 
 #[test]
@@ -142,6 +142,10 @@ fn start_on_a_terminal_runs_again_in_a_private_tmux() {
             "#{pane_id}",
             ";",
             "set-option",
+            "@claude-name",
+            "claude-meta",
+            ";",
+            "set-option",
             "status",
             "on",
             ";",
@@ -171,13 +175,7 @@ fn start_on_a_terminal_runs_again_in_a_private_tmux() {
         assert_eq!(tmux_calls(&fx.short), [expected]);
         fs::remove_file(fx.file("tmux-calls")).unwrap();
     }
-    assert_eq!(
-        fs::read_dir(&fx.run)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect::<Vec<_>>(),
-        ["claude-tmux"]
-    );
+    assert_eq!(root_entries(&fx.run), ["claude-tmux"]);
     assert_eq!(mode(fx.run.join("claude-tmux")), 0o700);
     assert!(!fx.home.join(".local").exists());
     assert_eq!(fs::read(fx.home.join(".claude.json")).unwrap(), claude_json);

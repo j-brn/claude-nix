@@ -2,7 +2,6 @@
 
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
 
 use clap::Args;
 use host_service::{json_string, task};
@@ -12,7 +11,7 @@ use crate::files::env_dir;
 use crate::picker::pick;
 use crate::request::check_task;
 use crate::resolve::resolve_task;
-use crate::tmux::task_socket;
+use crate::tmux::{attach_command, task_socket};
 
 #[derive(Args)]
 pub(crate) struct Attach {
@@ -54,14 +53,7 @@ pub(crate) fn attach(args: Attach) -> Result<(), String> {
         println!("Task: {label}");
     }
 
-    // tmux refuses to nest while `TMUX` is set.
-    let error = Command::new(&config.tmux)
-        .arg("-N")
-        .arg("-S")
-        .arg(sock)
-        .args(["attach", "-t", &format!("={slug}")])
-        .env_remove("TMUX")
-        .exec();
+    let error = attach_command(&config.tmux, &sock, &format!("={slug}")).exec();
 
     Err(format!("{}: {error}", config.tmux.display()))
 }

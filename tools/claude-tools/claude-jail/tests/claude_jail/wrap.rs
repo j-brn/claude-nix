@@ -129,6 +129,10 @@ fn terminal_session_runs_again_in_a_private_tmux_server() {
             "#{pane_id}".into(),
             ";".into(),
             "set-option".into(),
+            "@claude-name".into(),
+            "sub".into(),
+            ";".into(),
+            "set-option".into(),
             "mouse".into(),
             "on".into(),
         ]],
@@ -139,6 +143,39 @@ fn terminal_session_runs_again_in_a_private_tmux_server() {
     assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
     assert!(f.run_argv().is_empty());
     assert!(f.helpers().is_empty());
+}
+
+#[test]
+fn a_linked_worktree_is_named_below_its_repository() {
+    let name = |f: &Launch| {
+        let (_, shown, _) = f.run_on_terminal();
+        let call = f.tmux.calls().pop().expect(&shown);
+        let option = call.iter().position(|arg| arg == "@claude-name").unwrap();
+
+        call[option + 1].clone()
+    };
+    let mut f = Launch::new();
+    let git = f.repo.join(".git");
+
+    // From a directory below the root.
+    assert_eq!(name(&f), "repo");
+
+    f.cwd = f.home.join("wt");
+    fs::create_dir(&f.cwd).unwrap();
+
+    for dir in ["worktrees/one", "modules/one"] {
+        fs::create_dir_all(git.join(dir)).unwrap();
+    }
+
+    for (dir, expected) in [
+        (format!("{}/worktrees/one", git.display()), "repo/wt"),
+        ("../repo/.git/worktrees/one".into(), "repo/wt"),
+        ("../repo/.git/modules/one".into(), "wt"),
+        ("../repo/.git/worktrees/gone".into(), "wt"),
+    ] {
+        fs::write(f.cwd.join(".git"), format!("gitdir: {dir}\n")).unwrap();
+        assert_eq!(name(&f), expected, "{dir}");
+    }
 }
 
 #[test]

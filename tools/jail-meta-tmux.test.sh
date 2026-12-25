@@ -324,9 +324,9 @@ timeout 10 tmux -u -S "$SOCK" wait-for claude-task-draw || fail "the closed view
 [[ $(t list-windows -a -F '#{session_name}:#{window_index}' | paste -sd ' ') == 'app:0 meta:0 root:0' ]] \
   || fail "windows after the last client left: $(t list-windows -a)"
 
-# F8 leaves the meta session, from Claude's pane, from copy mode and from the view.
+# F8 leaves the meta session, from Claude's pane, from copy mode, from the view and from a prompt session.
 t set-option -t =meta: key-table meta
-for left in claude copy-mode view; do
+for left in claude copy-mode view prompt; do
   TERM=xterm-256color script -qfec "stty cols 120 rows 40; exec tmux -u -S $SOCK attach-session -t =meta:" /dev/null \
     <"$ROOT/in" >"$ROOT/f8.log" 2>&1 &
   wait_for clients t 1 || fail "no client attached to the meta session: $(cat -- "$ROOT/f8.log")"
@@ -336,6 +336,10 @@ for left in claude copy-mode view; do
       t new-window -t =meta:1 -- env -u TMUX tmux -S "$ROOT/child" attach-session -t =child:
       wait_for clients c 1 || fail "the view did not attach to the child"
       c copy-mode -t =child:
+      ;;
+    prompt)
+      t new-session -d -s prompt -- sleep 1000
+      t switch-client -c "$(t list-clients -F '#{client_name}')" -t =prompt:
       ;;
   esac
   printf '\e[19~' >&3

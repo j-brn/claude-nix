@@ -5,7 +5,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nix::fcntl::{Flock, FlockArg};
 
-use crate::fixture::{GENERATED, Home, on_terminal, text, tmux_calls};
+use crate::attach_terminal::Terminal;
+use crate::fixture::{GENERATED, Home, on_terminal, text, tmux_calls, wait_child};
 
 /// Makes the fake server of the socket named after `pid` answer with `lines`.
 fn own_server(fx: &Home, pid: u32, lines: &str) -> PathBuf {
@@ -26,13 +27,11 @@ fn sessions(fx: &Home) -> [PathBuf; 3] {
         .unwrap()
         .as_secs();
     let old = now - 7300;
-    let repo = fx.repo("projects/app");
     let run = fx.run.join("claude-task").join(GENERATED);
 
     fs::create_dir_all(fx.root().join(GENERATED)).unwrap();
     symlink(GENERATED, fx.root().join("alpha")).unwrap();
     fx.sessions(GENERATED, &[], &["app", "lib_rs"]);
-    fs::create_dir_all(format!("{repo}/src")).unwrap();
     fs::write(
         run.join("tmux.sock.sessions"),
         format!(
@@ -48,7 +47,7 @@ fn sessions(fx: &Home) -> [PathBuf; 3] {
             fx,
             41,
             &format!(
-                "S 41 $0 0 %1  0 {repo}/src\n\
+                "S 41 $0 0 %1  0 app\n\
                  P $0 %0 {now} shell\nP $0 %1 {old} \u{2733} Fix\u{1b}[2J it\n"
             ),
         ),
@@ -63,13 +62,13 @@ fn sessions(fx: &Home) -> [PathBuf; 3] {
 
 const LIST: &str = "\
 1 app  idle 2h  detached
-  ??? Fix?[2J it
+» ??? Fix?[2J it
 2 task alpha  working  attached
-  Plan
+» Plan
   3 app  idle 2h  attached
-    build
+»   build
   4 lib_rs  working  detached
-    S 9 $5 0   app /
+»   S 9 $5 0   app /
 ";
 
 fn listed(fx: &Home, words: &[&str]) -> (Option<i32>, String, String) {
@@ -87,6 +86,13 @@ fn listed(fx: &Home, words: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
+fn attaches(fx: &Home) -> Vec<Vec<String>> {
+    tmux_calls(&fx.short)
+        .into_iter()
+        .filter(|call| call.iter().any(|arg| arg == "attach"))
+        .collect()
+}
+
 fn picked(fx: &Home, words: &[&str], input: &str) -> (Option<i32>, String, Vec<Vec<String>>) {
     let mut command = fx.command("attach");
 
@@ -97,12 +103,8 @@ fn picked(fx: &Home, words: &[&str], input: &str) -> (Option<i32>, String, Vec<V
     let _ = fs::remove_file(fx.file("tmux-calls"));
 
     let (code, shown, _) = on_terminal(command, input);
-    let attached = tmux_calls(&fx.short)
-        .into_iter()
-        .filter(|call| call.iter().any(|arg| arg == "attach"))
-        .collect();
 
-    (code, shown, attached)
+    (code, shown, attaches(fx))
 }
 
 fn attach(socket: &Path, id: &str) -> Vec<String> {
@@ -127,7 +129,7 @@ fn without_a_terminal_the_list_is_printed_once() {
         listed(&fx, &["lib"]),
         (
             Some(0),
-            "task alpha\n  1 lib_rs  working  detached\n    S 9 $5 0   app /\n".into(),
+            "task alpha\n  1 lib_rs  working  detached\n»   S 9 $5 0   app /\n".into(),
             String::new()
         )
     );
@@ -153,12 +155,12 @@ fn a_session_from_before_the_marked_pane_is_listed_but_no_prompt_session() {
     own_server(
         &fx,
         7,
-        "S 7 $3 0   3 /\nS 7 $0 0   0 /srv/work\nP $3 %1 0 prompt\nP $0 %8 0 other\nP $0 %0 0 mine\n",
+        "S 7 $3 0   3 /\nS 7 $0 0   0 work\nP $3 %1 0 prompt\nP $0 %8 0 other\nP $0 %0 0 mine\n",
     );
     // Claude has ended here and only a prompt is left.
     own_server(&fx, 8, "S 8 $1 1   1 /\nP $1 %1 0 prompt\n");
 
-    assert_eq!(listed(&fx, &[]).1, "1 work  running  detached\n  mine\n");
+    assert_eq!(listed(&fx, &[]).1, "1 work  idle  detached\n» mine\n");
     assert_eq!(
         picked(&fx, &["7"], "").2,
         [attach(&fx.run.join("claude-tmux/7.sock"), "$0")]
@@ -181,12 +183,36 @@ fn servers_that_are_gone_or_hang_hide_no_session_and_cost_one_timeout() {
 
     let start = Instant::now();
 
-    assert_eq!(listed(&fx, &[]).1, LIST);
+    assert_eq!(
+        listed(&fx, &[]).1,
+        format!("{LIST}No answer from pid 2, pid 3, pid 4, task beta.\n")
+    );
     assert!(
         start.elapsed() < Duration::from_secs(6),
         "{:?}",
         start.elapsed()
     );
+    assert_eq!(
+        listed(&fx, &["2"]),
+        (
+            Some(1),
+            "No answer from pid 2, pid 3, pid 4, task beta.\n".into(),
+            "claude-task: no running session matches \"2\"\n".into()
+        )
+    );
+}
+
+#[test]
+fn a_session_whose_client_is_on_a_prompt_is_attached() {
+    let fx = Home::new();
+
+    own_server(
+        &fx,
+        7,
+        "S 7 $0 0 %0  0 work\nS 7 $3 1   3 work\nP $0 %0 0 mine\nP $3 %1 0 prompt\n",
+    );
+
+    assert_eq!(listed(&fx, &[]).1, "1 work  idle  attached\n» mine\n");
 }
 
 #[test]
@@ -204,11 +230,13 @@ fn a_held_lock_shows_a_prompt_and_the_list_creates_no_lock() {
     fs::create_dir(&locks).unwrap();
 
     for (path, row) in [
-        (locks.join("41.1.wait.lock"), "1 app  prompt  "),
+        (locks.join("41.1.wait.lock"), "1 app  prompt  detached"),
         (locks.join("41.1.lock"), "1 app  prompt  "),
         (locks.join("42.0.wait.lock"), "2 task alpha  prompt  "),
         (run.join("app.prompt.lock"), "3 app  prompt  "),
-        (locks.join("9.1.lock"), "4 lib_rs  prompt  "),
+        (locks.join("9.1.wait.lock"), "4 lib_rs  prompt  detached"),
+        // The client is on the session of the prompt.
+        (locks.join("9.1.lock"), "4 lib_rs  prompt  attached"),
     ] {
         let lock = Flock::lock(
             File::create(&path).unwrap(),
@@ -233,6 +261,7 @@ fn a_word_that_names_one_session_attaches_to_it() {
         ("41", attach(&own, "$0")),
         ("42", attach(&meta, "$0")),
         ("lib", attach(&children, "$1")),
+        ("lib.rs", attach(&children, "$1")),
     ] {
         assert_eq!(
             picked(&fx, &[word], ""),
@@ -249,20 +278,59 @@ fn a_task_lists_its_sessions_and_the_choice_returns_to_the_list() {
     let [_, meta, children] = sessions(&fx);
     let list = "\
 1 task alpha  working  attached
-  Plan
+» Plan
   2 app  idle 2h  attached
-    build
+»   build
   3 lib_rs  working  detached
-    S 9 $5 0   app /
+»   S 9 $5 0   app /
 ";
 
     for word in ["alpha", GENERATED, "alp"] {
-        let (code, shown, attached) = picked(&fx, &[word], "3\n1\n\n");
+        let _ = fs::remove_file(fx.file("tmux-calls"));
+        let mut terminal = Terminal::attach(&fx, word);
 
-        assert_eq!(code, Some(0));
-        assert_eq!(shown.matches(list).count(), 3, "{shown}");
-        assert_eq!(attached, [attach(&children, "$1"), attach(&meta, "$0")]);
+        // What is typed before the session is left is no choice.
+        for (count, keys) in [(1, "3\n2\n"), (2, "1\n"), (3, "\n")] {
+            let shown = terminal.asked(count);
+
+            assert!(shown.contains(list), "{shown}");
+            terminal.press(keys.as_bytes());
+        }
+
+        assert!(wait_child(&mut terminal.script).success());
+        assert_eq!(
+            attaches(&fx),
+            [attach(&children, "$1"), attach(&meta, "$0")]
+        );
     }
+}
+
+#[test]
+fn only_the_chosen_server_is_asked_before_the_attach() {
+    let fx = Home::new();
+    let [own, ..] = sessions(&fx);
+    let mut terminal = Terminal::attach(&fx, "");
+
+    terminal.asked(1);
+    fs::remove_file(fx.file("tmux-calls")).unwrap();
+    terminal.press(b"1\n");
+    terminal.asked(2);
+
+    // The format of the listing holds a line break, which splits its call in the log.
+    let calls: Vec<_> = tmux_calls(&fx.short)
+        .into_iter()
+        .filter(|call| call[0] == "-uN")
+        .collect();
+
+    assert_eq!(
+        (calls[0][..4].join(" "), &calls[1]),
+        (
+            format!("-uN -S {} list-sessions", own.display()),
+            &attach(&own, "$0")
+        )
+    );
+    terminal.press(b"q\n");
+    assert!(wait_child(&mut terminal.script).success());
 }
 
 #[test]
