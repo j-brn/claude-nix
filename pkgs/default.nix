@@ -32,7 +32,8 @@ let
     callTimeout = (import ../lib/prompt-timeout.nix).callTimeout promptTimeout;
   };
 
-  claudeMem = import ../profile/claude-mem.nix { inherit pkgs; inherit (net) gatewayPort; claude = claude-code; sync = memSync; };
+  claudeMemWith = sync: import ../profile/claude-mem.nix { inherit pkgs sync; inherit (net) gatewayPort; claude = claude-code; };
+  claudeMem = claudeMemWith memSync;
 
   # The catalog embedded in CLIProxyAPI lags behind router-for-me/models and
   # -local-model only knows that one; bump this rev and hash to pick up new models.
@@ -145,6 +146,9 @@ in {
   claude-mem-marketplace = claudeMem.marketplace;
   claude-mem-tree-sitter-libs = claudeMem.grammarLibs;
   claude-mem-sync-hub = pkgs.callPackage ./claude-mem-sync-hub { };
+  claude-mem-sync-test = pkgs.callPackage ./claude-mem-sync-test {
+    clientWith = sync: (claudeMemWith sync).marketplace;
+  };
 
   # nixpkgs has no axe-core; ux-reviewer loads this file into each page, so the audit needs no network.
   axe-core = pkgs.runCommand "axe.min.js" {

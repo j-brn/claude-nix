@@ -250,6 +250,10 @@ in
     ${pkgs.bash}/bin/bash ${./tools/claude-mem-device-id.test.sh} ${lib.getExe (pkgs.callPackage ./pkgs/claude-mem-device-id.nix { })}
     touch -- "$out"
   '';
+  mem-sync = pkgs.runCommand "claude-mem-sync-checked" { } ''
+    ${lib.getExe packages.claude-mem-sync-test}
+    touch -- "$out"
+  '';
   # Only the drvPath, so the modules are checked together without building a system.
   modules =
     assert lib.assertMsg (lib.any (a: lib.hasInfix "claude.net differs" a.message) mismatchFailures)
