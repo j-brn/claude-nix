@@ -130,6 +130,8 @@ The jail narrows what a session can write. It does not control everything a host
 - Sessions of one repository share Claude Code's per-directory state and memory.
 - A `.git` or bare repository the meta orchestrator creates in the task directory can run code in an approved host command there.
 - Task status, the panel, `--list` and `claude-attach` show what jails wrote, so they can be wrong. `--clear` trusts it to decide which tasks are finished.
+- The meta orchestrator runs a deploy, a switch of this machine or a procedure on a remote host when you give it that run. Its rules for this are instructions, not hooks. The host prompt shows the command, not what it does to the target, and the effects you approve in the session reach you as the session reports them.
+- A deploy tool that an approved host command runs executes the pushed repository's code with your rights. It runs from a fresh clone outside every jail, so ignored files a child session left in a working tree do not reach it, but whatever was pushed does.
 
 ## Model routing
 
