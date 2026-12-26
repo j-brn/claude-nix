@@ -7,7 +7,12 @@ let
   json = pkgs.formats.json { };
   net = import ../../lib/net.nix cfg.net;
   timeouts = import ../../lib/prompt-timeout.nix;
-  p = import ../../pkgs { inherit pkgs inputs net; inherit (cfg.jail) promptTimeout; claude-code = cfg.package; };
+  memSync = if cfg.memSync.enable then {
+    port = net.memSyncPort;
+    dataDir = "${config.home.homeDirectory}/.claude-mem";
+    inherit (cfg.memSync) excludeProjects;
+  } else null;
+  p = import ../../pkgs { inherit pkgs inputs net; inherit (cfg.jail) promptTimeout; claude-code = cfg.package; inherit memSync; };
   # Placed between double quotes in the launcher script.
   quotable = types.strMatching "[^\"$`\\\\\n]*";
   identifier = "[A-Za-z_][A-Za-z0-9_]*";
@@ -206,6 +211,7 @@ in {
     (import ./agent-sweep.nix { inherit (p) agent-sweep; })
     (import ./gateway.nix { inherit (p) claude-gateway; })
     (import ./gitlab.nix { inherit (p) gitlab-mcp; })
+    ./mem-sync.nix
   ];
 
   options.claude = {

@@ -9,6 +9,7 @@ let
     callTimeout = (import ../lib/prompt-timeout.nix).callTimeout config.claude.jail.promptTimeout;
     gatewayPort = toString net.gatewayPort;
     gitlabPort = toString net.gitlabPort;
+    memSyncPort = toString net.memSyncPort;
     idePorts = lib.concatMapStringsSep " and " toString (lib.sort lib.lessThan (lib.mapAttrsToList (_: ide: ide.port) net.ideMcp));
   };
   overnight = pkgs.linkFarm "claude-overnight-skill" {

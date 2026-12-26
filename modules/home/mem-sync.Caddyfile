@@ -1,0 +1,36 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+	}
+}
+
+http://127.0.0.1:{$CLAUDE_MEM_SYNC_PORT} {
+	bind 127.0.0.1
+
+	# Caddy's path matcher ignores case and cleans the path, and its header matcher accepts a second value, so both are compared as sent.
+	@sync {
+		method GET POST
+		vars_regexp {http.request.uri} ^/v1/sync/(ops|changes|status)([?]|$)
+		vars {http.request.header.Authorization} "Bearer claude-jail"
+		header !Upgrade
+	}
+	handle @sync {
+		reverse_proxy {$CLAUDE_MEM_SYNC_HUB_URL} {
+			header_up Authorization "Bearer {file.{$CREDENTIALS_DIRECTORY}/token}"
+			transport http {
+				network_proxy none
+				tls_timeout 3s
+			}
+		}
+	}
+	respond 404
+}
+
+# A page in a jailed browser can point its own host name at this address.
+http://:{$CLAUDE_MEM_SYNC_PORT} {
+	bind 127.0.0.1
+	respond 404
+}

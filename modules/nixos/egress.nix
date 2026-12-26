@@ -38,8 +38,8 @@ let
         ct state new iifname "lo" tcp dport { ${net.userTcp} } socket cgroupv2 level 1 != "user.slice" counter reject with tcp reset
       }
       chain output {
-        # The GitLab MCP server holds a token and its bearer is a constant, so only the claude-net group (pasta) may connect.
-        ct state new ip daddr 127.0.0.1 tcp dport ${toString net.gitlabPort} meta skgid != ${gid} reject
+        # The GitLab MCP server and the claude-mem sync proxy each hold a token and take a constant bearer, so only the claude-net group (pasta) may connect.
+        ct state new ip daddr 127.0.0.1 tcp dport { ${toString net.gitlabPort}, ${toString net.memSyncPort} } meta skgid != ${gid} reject
         ct state new meta skgid ${gid} jump confine
         ct state new meta skuid ${dockerUid} jump confine
         ct state new meta skgid ${nixbldGid} jump confine

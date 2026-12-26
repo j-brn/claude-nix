@@ -22,8 +22,9 @@ let
           claude.enable = true;
           claude.net = homeNet;
           claude.gitlab = { enable = true; apiUrl = "https://gitlab.example.com"; tokenFile = "/run/agenix/gitlab-token"; };
-          # On in `fixture` and off in `plain`, so the check sees both values.
+          # Both on in `fixture` and off in `plain`, so the check sees both values.
           claude.gateway.default = hetznerKeyFile != null;
+          claude.memSync = lib.mkIf (hetznerKeyFile != null) { enable = true; hubUrl = "https://memory.example.com"; tokenFile = "/run/agenix/claude-mem-sync-token"; };
           claude.hetzner.keyFile = hetznerKeyFile;
           claude.jail = jail;
         };
@@ -49,6 +50,9 @@ let
   managedSettings = builtins.fromJSON fixture.environment.etc."claude-code/managed-settings.json".text;
   alice = fixture.home-manager.users.alice;
   inherit (alice.claude.jail) presets;
+  plainAlice = plain.home-manager.users.alice;
+  memSyncPort = toString alice.claude.net.memSyncPort;
+  memSyncUnit = alice.systemd.user.services.claude-mem-sync.Service;
   routing = import ./profile/routing.nix;
   hetznerModels = (import ./lib/hetzner.nix).models;
   hetznerRoutes = [ routing.hetzner.main routing.hetzner.subagentDefault ] ++ lib.attrValues routing.hetzner.agents;
@@ -230,6 +234,22 @@ in
       kill "$filter" "$agent"
       touch -- "$out"
     '';
+  mem-sync-proxy = pkgs.runCommand "claude-mem-sync-proxy-checked" {
+    nativeBuildInputs = [ pkgs.caddy ];
+    CLAUDE_MEM_SYNC_PORT = memSyncPort;
+    CLAUDE_MEM_SYNC_HUB_URL = "https://memory.example.com";
+    CREDENTIALS_DIRECTORY = "/run/credentials/claude-mem-sync.service";
+  } ''
+    export HOME=$TMPDIR
+    caddy validate --adapter caddyfile --config ${./modules/home/mem-sync.Caddyfile}
+    grep -F 'tcp dport { ${toString fixture.claude.net.gitlabPort}, ${memSyncPort} } meta skgid != ' \
+      ${lib.last (lib.splitString " " fixture.systemd.services.claude-egress.serviceConfig.ExecStart)}
+    touch -- "$out"
+  '';
+  mem-sync-device-id = pkgs.runCommand "claude-mem-device-id-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    ${pkgs.bash}/bin/bash ${./tools/claude-mem-device-id.test.sh} ${lib.getExe (pkgs.callPackage ./pkgs/claude-mem-device-id.nix { })}
+    touch -- "$out"
+  '';
   # Only the drvPath, so the modules are checked together without building a system.
   modules =
     assert lib.assertMsg (lib.any (a: lib.hasInfix "claude.net differs" a.message) mismatchFailures)
@@ -242,6 +262,17 @@ in
       "the docker unit does not mask every secret directory";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " alice.systemd.user.services.claude-gitlab-mcp.Service.InaccessiblePaths)) secretMasks)
       "the GitLab MCP unit does not mask every secret directory";
+    assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-mem-sync) && !(plainAlice.home.activation ? claudeMemDeviceId))
+      "without claude.memSync there is a sync unit or activation step";
+    assert lib.assertMsg (alice.home.activation ? claudeMemDeviceId && memSyncUnit.LoadCredential == "token:/run/agenix/claude-mem-sync-token")
+      "claude.memSync does not give the sync unit its token or leaves out the activation step";
+    assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " memSyncUnit.InaccessiblePaths)) secretMasks)
+      "the claude-mem sync unit does not mask every secret directory";
+    assert lib.assertMsg (lib.elem memSyncPort (lib.splitString "," alice.claude.internal.jailConfig.forwardTcp)
+      && lib.elem memSyncPort (lib.splitString "," (import ./lib/net.nix fixture.claude.net).userTcp))
+      "claude.net.memSyncPort is not in forwardTcp and userTcp";
+    assert lib.assertMsg (alice.claude.internal.packages.claude-mem-marketplace.drvPath != plainAlice.claude.internal.packages.claude-mem-marketplace.drvPath)
+      "claude.memSync does not change the claude-mem build";
     assert lib.assertMsg (alice.claude.net.ideMcp != { } && lib.all (ide: lib.all (mask: lib.elem mask alice.systemd.user.services."claude-mcp-${ide}".Service.InaccessiblePaths) secretMasks) (lib.attrNames alice.claude.net.ideMcp))
       "an IDE MCP filter unit does not mask every secret directory";
     assert lib.assertMsg (managedSettings == {

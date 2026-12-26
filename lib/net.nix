@@ -9,13 +9,14 @@
   },
   gatewayPort ? 18317,
   gitlabPort ? 18501,
+  memSyncPort ? 18601,
   dnsForward ? "169.254.1.1",
 }:
 rec {
-  inherit dockerPorts ideMcp gatewayPort gitlabPort dnsForward;
+  inherit dockerPorts ideMcp gatewayPort gitlabPort memSyncPort dnsForward;
   dockerTcp = "${toString dockerPorts.from}-${toString dockerPorts.to}";
   # Host loopback TCP ports reachable from the jail, as a pasta -T spec that nft also reads inside { }.
-  forwardTcp = builtins.concatStringsSep "," ([ dockerTcp (toString gatewayPort) (toString gitlabPort) ] ++ map (ide: toString ide.port) (builtins.attrValues ideMcp));
+  forwardTcp = builtins.concatStringsSep "," ([ dockerTcp (toString gatewayPort) (toString gitlabPort) (toString memSyncPort) ] ++ map (ide: toString ide.port) (builtins.attrValues ideMcp));
   # Host loopback TCP ports whose listener must be a process of a logged-in user: the fixed forwarded ports and the IDE ports the filter proxies connect to.
-  userTcp = builtins.concatStringsSep "," (map toString ([ gatewayPort gitlabPort ] ++ builtins.concatMap (ide: [ ide.port ide.upstream ]) (builtins.attrValues ideMcp)));
+  userTcp = builtins.concatStringsSep "," (map toString ([ gatewayPort gitlabPort memSyncPort ] ++ builtins.concatMap (ide: [ ide.port ide.upstream ]) (builtins.attrValues ideMcp)));
 }

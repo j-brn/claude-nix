@@ -145,7 +145,8 @@ Answer in English unless the user writes in another language; then answer in tha
   unless they leave through an excluded interface, which passes all traffic. Only host loopback
   TCP @dockerTcp@ (the ports docker assigns), @gatewayPort@ (`claude-gateway`), @idePorts@
   (filtered JetBrains MCP proxies) and, when configured, @gitlabPort@ (the read-only `gitlab` MCP
-  server) are forwarded in. The JetBrains proxies take only read-only navigation tools, and every
+  server) and @memSyncPort@ (the claude-mem sync proxy) are forwarded in. The JetBrains proxies take
+  only read-only navigation tools, and every
   call must name a projectPath under ~/Code (no symlink in it, project open in the IDE); other
   paths must exist and resolve inside it; paths containing `..`, `$`, `:`, `\`, `!/` or a leading
   `~` are refused. What the `gitlab` server returns (issues, merge requests, job logs, artifacts)
