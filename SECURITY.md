@@ -15,11 +15,11 @@ The jail narrows what a session can write. It does not control everything a host
 - Fetches sent over HTTPS by `claude.jail.httpsFetch` rest on the web PKI instead of the pinned host key, and you no longer see them.
 - The `httpsFetch` rules match names by case, so an exception spelled differently from the remote URL is fetched over HTTPS.
 - Containers can reach greetd's socket under `/run`, and `/run/systemd/resolve.hook/` stays visible to them.
-- The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts. The docker, GitLab and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories; `claude-gateway` does not, since its key file may lie there. The IDE MCP filter can still read the directories of Home Manager's sops-nix and agenix modules (`$XDG_RUNTIME_DIR/secrets.d`, `~/.config/sops-nix`, `$XDG_RUNTIME_DIR/agenix`, `$XDG_RUNTIME_DIR/agenix.d`).
+- The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts. The docker, GitLab, claude-mem sync and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories; `claude-gateway` does not, since its key file may lie there. The IDE MCP filter can still read the directories of Home Manager's sops-nix and agenix modules (`$XDG_RUNTIME_DIR/secrets.d`, `~/.config/sops-nix`, `$XDG_RUNTIME_DIR/agenix`, `$XDG_RUNTIME_DIR/agenix.d`).
 
 ## Loopback ports
 
-- The egress filter refuses new connections to the gateway, GitLab MCP and IDE ports when the listener runs in a top-level cgroup other than `user.slice`. Any process of any logged-in user can still stand in while the real service is down.
+- The egress filter refuses new connections to the gateway, GitLab MCP, claude-mem sync and IDE ports when the listener runs in a top-level cgroup other than `user.slice`. Any process of any logged-in user can still stand in while the real service is down.
 - Jail-written code that a host tool runs, and approved `host-run` commands, can listen on those ports with your rights.
 - A container or build can hold one of those ports so the real service cannot start.
 - Your programs and the `/ide` relay can reach any other loopback port a container or build takes, including ports named by IDE lock files.
@@ -34,6 +34,19 @@ The jail narrows what a session can write. It does not control everything a host
 - Only an nft rule protects the port, because the bearer is public in the Nix store. The rule is missing when `claude-egress` is stopped, its ruleset failed to load or the home module is used without the NixOS module, and then any local process can read GitLab.
 - The rule admits the jail group, not one user, so on a shared host every jail user reaches the same server.
 - The GitLab service is not egress-confined.
+
+## Memory sync
+
+- Every session can read all synced memories, and while it runs it can plant or remap memories for all machines. Planted memories are loaded into later sessions on every machine.
+- A running session can also overwrite and delete the synced copies of other machines' memories on all machines, since the hub does not tie a device id to a token. A machine's own database keeps its own entries.
+- A running session can register made-up devices until the hub's limit of 64 is reached. The hub then refuses new machines until a reset.
+- The hub and its backups hold observations and summaries in plain text.
+- Only an nft rule protects the port, because the bearer the jail uses is public in the Nix store. The rule is missing when `claude-egress` is stopped, its ruleset failed to load or the home module is used without the NixOS module, and then any local process can read and write the synced memories.
+- The rule admits the jail group, not one user, so on a shared host every jail user reaches the proxy.
+- Another logged-in user can bind the port while the proxy is down, for example while the token file is missing. That process then receives the observations and summaries not yet uploaded and can answer with planted ones.
+- The sync proxy is not egress-confined.
+- The hub's health and internal endpoints share its listener, so the ingress must forward only the three sync paths.
+- `excludeProjects` does not filter session titles and project renames.
 
 ## Git
 
@@ -102,7 +115,7 @@ The jail narrows what a session can write. It does not control everything a host
 - Every session rooted in the same directory as the job (a worktree counts separately) that has `jail-job` can read its log and stop it without a prompt. The log is untrusted.
 - When systemd does not report a job's end, the 14 days it is kept count from the time of its log file, which the job can change.
 - Containers a job starts survive `jail-job stop`.
-- A job reaches the forwarded MCP ports, so it can read all the GitLab token covers.
+- A job reaches the forwarded MCP ports, so it can read all the GitLab token covers. It can also read and write the synced memories.
 - Stopping `claude-egress` removes the egress filter from running jobs too.
 - A job can make a `.git` in a repository root that has none, also after its session has ended, as a session can.
 

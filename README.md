@@ -97,6 +97,167 @@ CLAUDE_PRESET=hetzner claude
 
 Restart `claude-gateway` when the token changes.
 
+## Memory sync
+
+claude-mem's observations and session summaries can be synced between machines through a self-hosted copy of claude-mem's sync hub.
+
+### Setup
+
+- The sync is off by default. The client is then built without it and everything stays local.
+- Turning it off again needs no migration and keeps the local database.
+- It needs the NixOS module, whose egress rule protects the proxy's port.
+
+In the Home Manager configuration:
+
+```nix
+claude.memSync = {
+  enable = true;
+  hubUrl = "https://memory.example.com";
+  tokenFile = "/run/agenix/claude-mem-sync-token";
+  excludeProjects = [ "private-notes" ];
+};
+```
+
+- `claude.memSync.hubUrl`: an https URL without a path.
+- `claude.memSync.tokenFile`: the runtime path of this machine's token. Never use a path the jail can read.
+- `claude.memSync.excludeProjects`: projects whose observations and summaries are not uploaded. A name also covers the project's git worktrees, `<name>/…`.
+- `claude.net.memSyncPort`: the proxy's port, 18601 by default. Set it in the NixOS configuration, which passes it on to Home Manager.
+- The user service `claude-mem-sync` listens on host loopback and adds the token, which no jail sees.
+- User prompts are never synced.
+- Session titles and project renames are synced, and `excludeProjects` does not filter them.
+- When a project is added to `excludeProjects`, a batch already prepared for upload, at most 40 entries, still goes out. Its other entries are no longer uploaded by sessions started after the activation. Running sessions keep the old list, so end them first. Entries uploaded earlier stay on the hub and on the other machines.
+- The service reads the token only when it starts. If the file is missing at login, the service stays down until you start it.
+- After you create or replace the token, run `systemctl --user restart claude-mem-sync`.
+- Without the service, sessions work as usual and entries stay queued.
+- When the hub refuses the token, uploads pause. They are tried again about once an hour, at the next session start or when the status is read.
+
+### Device id
+
+- Activation writes a random device id to `CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID` in `~/.claude-mem/settings.json` when the id is missing or there is no database.
+- After you restore a backup of the database or copy `~/.claude-mem` to another machine, empty this key and activate again before a session starts. Otherwise machines skip or collide with each other's entries.
+- On NixOS, switching to an unchanged configuration does not activate again. With Home Manager's NixOS module, run `sudo systemctl restart home-manager-<user>.service` (the unit also runs at every boot). With a standalone installation, run `home-manager switch`.
+- When `settings.json` is unusable (a symlink, invalid or empty JSON, over 16 MiB), activation only warns. Without a device id the sync stays off.
+
+### Status
+
+Run this in a session's shell. The host cannot, since each session runs its own worker in its own network namespace.
+
+```sh
+curl -s "http://127.0.0.1:$((37700 + UID % 100))/api/sync/status" | jq
+```
+
+- The state is that of this session's worker.
+- `{"configured":false}`: built without sync, or no device id.
+- `pending.observations` and `pending.summaries`: waiting for upload. They include entries of excluded projects, which stay there.
+- `pending.prompts`: never reaches zero, ignore it.
+- `quarantine`: entries taken out of the queue, with the latest reason.
+- `health.state`: `ok`, `failing` or `auth_paused`, with the cause in `health.message`.
+- `hub.reachable`: checked by the request itself.
+- After a hub reset, a worker notices at its next pull, every 30 s in an active session and every 5 min when idle. After an hour without activity, a worker stops pulling and notices a reset only at the next session start. The worker queues its entries again and uploads them at the next new prompt or entry.
+- Deletions, titles and renames sent before the reset are not sent again.
+
+### Queueing entries again
+
+- Quarantined entries are not uploaded. The hub or the client refused them.
+- Entries that existed when claude-mem introduced its sync (database schema 47) are not uploaded either, since claude-mem marks them as sent.
+- The SQL below queues both kinds again. It can run beside running sessions.
+- The upload follows at the next prompt or new entry, or at the next session start.
+- Uploading an entry twice does no harm.
+
+- When a command prints "database is locked", it changed nothing and you can run it again.
+- Do not type the writing statements into an interactive sqlite3 shell. It carries on after an error, even with `-bail`, so the `DELETE` can run although the `UPDATE` failed, and the entries are then lost to the queue.
+
+Type the two read-only queries into this shell:
+
+```sh
+nix shell nixpkgs#sqlite --command sqlite3 -readonly ~/.claude-mem/claude-mem.db
+```
+
+Count them:
+
+```sql
+SELECT 'quarantined' AS state,
+  (SELECT count(*) FROM observations WHERE synced_at = -1) AS observations,
+  (SELECT count(*) FROM session_summaries WHERE synced_at = -1) AS summaries
+UNION ALL SELECT 'launch-excluded',
+  (SELECT count(*) FROM observations WHERE synced_at > 0 AND origin_device_id IS NULL
+    AND id IN (SELECT origin_local_id FROM sync_launch_exclusions WHERE kind = 'observation')),
+  (SELECT count(*) FROM session_summaries WHERE synced_at > 0 AND origin_device_id IS NULL
+    AND id IN (SELECT origin_local_id FROM sync_launch_exclusions WHERE kind = 'summary'));
+```
+
+Show the quarantine reasons:
+
+```sql
+SELECT kind, count(*) AS entries, iif(kind <> 'mutation' AND raw_body ->> '$.deleted', 'deletion: ', '') || reason AS reason
+FROM sync_dead_letter GROUP BY 1, 3;
+```
+
+Queue the older entries, counted as `launch-excluded`:
+
+```sh
+nix shell nixpkgs#sqlite --command sqlite3 -bail -cmd '.timeout 10000' ~/.claude-mem/claude-mem.db <<'SQL'
+BEGIN IMMEDIATE;
+UPDATE observations SET synced_at = NULL WHERE synced_at > 0 AND origin_device_id IS NULL
+  AND id IN (SELECT origin_local_id FROM sync_launch_exclusions WHERE kind = 'observation');
+UPDATE session_summaries SET synced_at = NULL WHERE synced_at > 0 AND origin_device_id IS NULL
+  AND id IN (SELECT origin_local_id FROM sync_launch_exclusions WHERE kind = 'summary');
+DELETE FROM sync_launch_exclusions WHERE kind IN ('observation', 'summary');
+COMMIT;
+SQL
+```
+
+Queue the quarantined entries:
+
+```sh
+nix shell nixpkgs#sqlite --command sqlite3 -bail -cmd '.timeout 10000' ~/.claude-mem/claude-mem.db <<'SQL'
+BEGIN IMMEDIATE;
+UPDATE observations SET synced_at = NULL WHERE synced_at = -1;
+UPDATE session_summaries SET synced_at = NULL WHERE synced_at = -1;
+DELETE FROM sync_dead_letter WHERE kind IN ('observation', 'summary') AND raw_body ->> '$.deleted' IS NOT 1;
+COMMIT;
+SQL
+```
+
+- This does not cure the reason for a quarantine. An entry is quarantined again when its content is invalid, or when the hub already holds its revision with other content, as after restoring an old database without a new device id.
+- Refused deletions, titles and renames are not sent again, so the quarantine count need not reach zero.
+
+### Hub
+
+- `packages.x86_64-linux.claude-mem-sync-hub` is the hub, built from the same claude-mem source as the client.
+- Another flake can build it from the source tree with its own nixpkgs: `pkgs.callPackage "${claude-nix}/pkgs/claude-mem-sync-hub" { }`.
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Postgres URL without a password. TLS is required and the certificate must match its host. |
+| `PGPASSWORD` | Postgres password. |
+| `DATABASE_CA_FILE` | CA that signed the Postgres certificate. |
+| `HOST` | `127.0.0.1` or `0.0.0.0`. |
+| `PORT` | Port to listen on. |
+| `SYNC_TOKEN_SHA256` | Lowercase hex SHA-256 hashes of the machines' tokens, separated by spaces or commas. |
+| `CMEM_INTERNAL_PROJECTOR_SECRET` | At least 32 printable ASCII characters without spaces. |
+| `AUTH_CACHE_TTL_SECONDS` | Optional, 60 to 3600, default 900: how long the hub caches a token it has accepted. |
+
+- `SYNC_TOKEN_SHA256` hashes each token without its trailing newline, which the proxy strips. `tr -d '\n' < <token-file> | sha256sum` prints the hash.
+- `claude-mem-sync-hub reset`, run beside the hub with `PORT` and `CMEM_INTERNAL_PROJECTOR_SECRET`, starts the log over. Every machine then uploads its entries again.
+- The ingress must forward only `/v1/sync/ops`, `/v1/sync/changes` and `/v1/sync/status`. `/health`, which queries the database without authentication, and `/internal/v1/*` are on the same port.
+- The proxy sends the hub's `host:port` as `Host`.
+
+### Live test
+
+On the host, this syncs a few entries both ways through the real hub with temporary databases:
+
+```sh
+nix run .#claude-mem-sync-test -- live <hub-url> <token-file>
+```
+
+- Do not run it on two machines at once.
+- It prints what stays on the hub: two fixed test devices, six deletion records, and 12 log operations per run that contain the text of the test entries.
+- Each syncing machine gets two empty sessions.
+- It uses `/tmp/claude-mem-sync-test` and the ports 18611 and 18612. Any local process can use the token through these ports while it runs.
+- Its workers run in a bubblewrap sandbox without access to your home directory or the token.
+- When the run is killed hard, its processes end with it, but `/tmp/claude-mem-sync-test` stays. Remove it before the next run.
+
 ## Layout
 
 - `modules/`: the Home Manager and NixOS modules.
