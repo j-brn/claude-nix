@@ -8,6 +8,8 @@
   claude-code ? import ./claude-code.nix { inherit pkgs inputs; },
   # The orchestrator prompt names it; the module passes claude.jail.promptTimeout, whose default this is.
   promptTimeout ? (import ../lib/prompt-timeout.nix).default,
+  # { port, dataDir, excludeProjects } lets claude-mem sync through the proxy on that loopback port.
+  memSync ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -30,7 +32,7 @@ let
     callTimeout = (import ../lib/prompt-timeout.nix).callTimeout promptTimeout;
   };
 
-  claudeMem = import ../profile/claude-mem.nix { inherit pkgs; inherit (net) gatewayPort; claude = claude-code; };
+  claudeMem = import ../profile/claude-mem.nix { inherit pkgs; inherit (net) gatewayPort; claude = claude-code; sync = memSync; };
 
   # The catalog embedded in CLIProxyAPI lags behind router-for-me/models and
   # -local-model only knows that one; bump this rev and hash to pick up new models.
