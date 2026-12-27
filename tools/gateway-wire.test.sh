@@ -96,6 +96,39 @@ for pair in zai-org/GLM-5.3:high Aleph-Alpha/Bienenelfe-1:xhigh; do
   [[ $got == "$sent_fields" ]] || fail "$model thinking fields: sent $sent_fields, upstream got $got"
 done
 
+# Sends a request with the given extra fields and compares the thinking and output_config that arrive; stop_sequences must arrive as sent.
+expect_thinking() {
+  local model=$1 fields=$2 expected=$3 stream code got
+
+  for stream in false true; do
+    code=$(gw /v1/messages -o /dev/null -w '%{http_code}' -d "$(request "$model" "$stream" | jq -c --argjson f "$fields" '. + $f')") || true
+    [[ $code == 200 ]] || fail "$model with $fields, stream $stream: HTTP $code"
+    got=$(jq -Sc '.body | fromjson | {model, stream} + with_entries(select(.key | IN("thinking", "output_config", "stop_sequences")))' <<<"$(last)")
+    [[ $got == "$(jq -nSc --arg model "$model" --argjson stream "$stream" --argjson f "$fields" --argjson e "$expected" \
+      '{$model, $stream} + ($f | with_entries(select(.key == "stop_sequences"))) + $e')" ]] ||
+      fail "$model with $fields, stream $stream: expected $expected, upstream got $got"
+  done
+}
+
+flash=zai-org/GLM-5.3-Flash
+stop='"stop_sequences": ["</block>"]'
+expect_thinking "$flash" "{$stop}" '{"thinking": {"type": "disabled"}}'
+expect_thinking "$flash" "{$stop, \"output_config\": {\"effort\": \"high\"}}" '{"thinking": {"type": "disabled"}, "output_config": {"effort": "high"}}'
+for fields in '{}' '{"stop_sequences": []}' '{"stop_sequences": ["x", "</block>"]}'; do
+  expect_thinking "$flash" "$fields" '{}'
+done
+expect_thinking "$flash" "{$stop, \"thinking\": {\"type\": \"adaptive\"}}" '{"thinking": {"type": "adaptive"}}'
+# The gateway turns a thinking budget into an effort for every model with declared levels.
+expect_thinking "$flash" "{$stop, \"max_tokens\": 4096, \"thinking\": {\"type\": \"enabled\", \"budget_tokens\": 1024}}" \
+  '{"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}}'
+# The gateway removes thinking from a request that forces a tool.
+for choice in '{"type": "any"}' '{"type": "tool", "name": "t"}'; do
+  expect_thinking "$flash" "{$stop, \"tools\": [{\"name\": \"t\", \"input_schema\": {\"type\": \"object\"}}], \"tool_choice\": $choice}" '{}'
+done
+for model in zai-org/GLM-5.3 Aleph-Alpha/Bienenelfe-1 Qwen/Qwen4-35B-A3B; do
+  expect_thinking "$model" "{$stop}" '{}'
+done
+
 expected=$(python3 -I "$UPSTREAM" --dump-stream zai-org/GLM-5.3 | sed -n 's/^data: //p' | jq -Ssc .)
 out=$(gw /v1/messages -N -d "$(request zai-org/GLM-5.3 true)") || fail "streaming request failed"
 [[ $(jq -r '.body | fromjson | .stream' <<<"$(last)") == true ]] || fail "upstream request was not streaming"

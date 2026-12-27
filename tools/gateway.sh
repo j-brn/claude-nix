@@ -101,6 +101,10 @@ write_config() {
     '  bootstrap-retries: 0' >"$config"
   [[ -n $token ]] || return 0
   {
+    # The first stage of the auto mode check stops at </block> and needs only a verdict, so the rule asks for no thinking there.
+    # The second stage sends no stop sequence and is meant to think.
+    printf '%s\n' 'payload:' '  default:' '    - models:' '        - name: "zai-org/GLM-5.3-Flash"' \
+      '          match:' '            - "stop_sequences.0": "</block>"' '      params:' '        "thinking.type": "disabled"'
     printf '%s\n' 'claude-api-key:' "  - api-key: \"$token\"" "    base-url: \"$url\"" '    models:'
     # Without declared levels the gateway strips thinking and output_config.effort; these are all Claude Code sends.
     printf '      - name: "%s"\n        thinking:\n          levels: ["low", "medium", "high", "xhigh", "max"]\n' "${models[@]}"

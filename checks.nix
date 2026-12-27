@@ -316,6 +316,8 @@ in
       "a hetzner route or model variable names a model lib/hetzner.nix does not list";
     assert lib.assertMsg (lib.all (route: lib.elem route.effort hetznerModels.${route.model}.efforts) hetznerRoutes)
       "a hetzner route sets an effort its model does not support";
+    assert lib.assertMsg (lib.hasInfix "- name: \"${routing.hetzner.classifier}\"" (builtins.readFile ./tools/gateway.sh))
+      "the thinking rule in tools/gateway.sh does not name the classifier model of profile/routing.nix";
     assert lib.assertMsg (!lib.any (text: lib.any (line: builtins.match "(model|effort):.*" line != null) (frontmatter text)) (lib.attrValues alice.programs.claude-code.agents))
       "an agent file names a model or an effort";
     assert lib.assertMsg (modelVars alice.claude.settings.env == [ ] && modelVars alice.claude.jail.env == [ ])

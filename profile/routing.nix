@@ -33,7 +33,7 @@
     background = "Aleph-Alpha/Bienenelfe-1";
     observer = "Aleph-Alpha/Bienenelfe-1";
     observerSmart = "Aleph-Alpha/Bienenelfe-1";
-    classifier = "Aleph-Alpha/Bienenelfe-1";
+    classifier = "zai-org/GLM-5.3-Flash";
     agents = {
       advisor = { model = "zai-org/GLM-5.3"; effort = "high"; };
       architect = { model = "zai-org/GLM-5.3"; effort = "high"; };

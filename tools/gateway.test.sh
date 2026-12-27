@@ -113,7 +113,15 @@ CLAUDE_GATEWAY_HETZNER_VISION_MODELS=$CLAUDE_GATEWAY_HETZNER_VISION_MODELS" ]] |
 printf 'test-token-not-a-secret\n' >"$ROOT/hetzner-token"
 rm -f -- "$STATE/config.yaml"
 CLAUDE_GATEWAY_HETZNER_KEY_FILE=$ROOT/hetzner-token gw start
-block='claude-api-key:
+block='payload:
+  default:
+    - models:
+        - name: "zai-org/GLM-5.3-Flash"
+          match:
+            - "stop_sequences.0": "</block>"
+      params:
+        "thinking.type": "disabled"
+claude-api-key:
   - api-key: "test-token-not-a-secret"
     base-url: "https://inference.hetzner.com"
     models:
