@@ -2,12 +2,14 @@
 # Checks how long the sessions of a tmux configuration live: past their last client, and exactly as long as Claude's pane.
 # F8 must detach the client from Claude's session and from a prompt, also in copy mode.
 # F9 must open one shell in the launch directory, outside of what Claude's pane prints or asks for.
+# F7 must open the unlock program over any of them, with a cleared environment and with the keys to itself.
 set -euo pipefail
 
 CONF=$(realpath -- "$1")
+UNLOCK=$(realpath -- "$2")
 ROOT=$(realpath -- "$(mktemp -d)")
 SOCK=$ROOT/sock
-readonly CONF ROOT SOCK
+readonly CONF UNLOCK ROOT SOCK
 t() { tmux -u -S "$SOCK" "$@"; }
 trap 't kill-server 2>/dev/null || true; rm -rf -- "$ROOT"' EXIT
 fail() { echo "jail-tmux.test.sh: $*" >&2; exit 1; }
@@ -317,3 +319,174 @@ for run in {1..4}; do
   timeout 0.1 cat <&3 >/dev/null || true
   [[ ! -s $ROOT/pasted ]] || fail "in run $run the shell got $(wc -c <"$ROOT/pasted") pasted bytes"
 done
+
+# F7 with a stand-in for the unlock program, under a server whose environment would run other code or commands.
+cat >"$ROOT/program" <<EOF2
+#!$BASH
+"$(type -P env)" >"$ROOT/unlock.env"
+echo "\$PPID \$\$" >"$ROOT/unlock.pids"
+while IFS= read -r line; do
+  printf '%s\n' "\$line" >>"$ROOT/unlock.keys"
+  [[ \$line != done ]] || exit 0
+done
+EOF2
+printf '#!%s\nexec %q %q\n' "$BASH" "$UNLOCK" "$ROOT/program" >"$ROOT/unlock"
+mkdir -- "$ROOT/bin"
+printf ': >%q\n' "$ROOT/ran" >"$ROOT/hostile"
+for name in env bash program; do printf '#!%s\n: >%q\n' "$BASH" "$ROOT/ran" >"$ROOT/bin/$name"; done
+chmod +x -- "$ROOT/program" "$ROOT/unlock" "$ROOT/bin/"*
+odd="$ROOT/a \"b\\\" 'c' \$HOME \${HOME} ; kill-server ; #{pid} #(touch $ROOT/ran) },%"
+hostile=(env -u GNUPGHOME -u XDG_DATA_HOME HOME="$odd" USER='u;v' LANG=C.UTF-8 XDG_RUNTIME_DIR="$ROOT/run time" XDG_CONFIG_HOME="$odd/config"
+  XDG_CACHE_HOME= PATH="$ROOT/bin:$PATH" BASH_ENV="$ROOT/hostile" ENV="$ROOT/hostile" ZDOTDIR="$ROOT" SHELL="$BASH")
+printf '%s\n' "HOME=$odd" 'LANG=C.UTF-8' 'TERM=tmux-256color' 'USER=u;v' "XDG_CONFIG_HOME=$odd/config" "XDG_RUNTIME_DIR=$ROOT/run time" | sort >"$ROOT/want.env"
+
+opens() {
+  rm -f -- "$ROOT/unlock.pids" "$ROOT/unlock.keys"
+  : >"$ROOT/client.log"
+  press "$1"
+  wait_for test -s "$ROOT/unlock.pids" || fail "F7 $2 did not start the unlock program"
+  read -r wrapper program <"$ROOT/unlock.pids"
+}
+f7() { opens '\e[18~' "$1"; }
+takes() {
+  press "$1\r"
+  wait_for grep -qsxF -- "$1" "$ROOT/unlock.keys" || fail "the popup did not take $1"
+}
+dead() { ! kill -0 "$1" 2>/dev/null; }
+result() { grep -aqF 'Unlocked. Esc closes.' "$ROOT/client.log"; }
+drained() { ! read -rt 0 <&3; }
+finishes() {
+  takes 'done'
+  wait_for result || fail "the popup shows no result"
+}
+closes() {
+  press '\e'
+  wait_for dead "$wrapper" || fail "Esc did not close the popup"
+  # The popup is gone a moment after its program.
+  sleep 0.3
+}
+quiet() { [[ ! -s $ROOT/$1.keys ]] || fail "$1 got $(cat -v -- "$ROOT/$1.keys") from under the popup"; }
+receives() {
+  press "$2"
+  wait_for got "$1" "$2" || fail "$1 got $(cat -v -- "$ROOT/$1.keys"), expected $2"
+  : >"$ROOT/$1.keys"
+}
+switch() {
+  t switch-client -c "$(t list-clients -F '#{client_name}')" -t "=$1:"
+  wait_for on "$1" || fail "the client did not move to $1"
+}
+
+: >"$ROOT/claude.keys"
+rm -f -- "$ROOT/.bashrc"
+TERM=xterm-256color script -qfec "tty >$ROOT/tty; stty cols 120 rows 40; echo \$\$ >$ROOT/client; exec ${hostile[*]@Q} tmux -u -S $SOCK -f $CONF \
+  new-session -s claude -- $BASH $ROOT/claude ';' set-option -F @claude-pane '#{pane_id}'" /dev/null <"$ROOT/in" >"$ROOT/client.log" 2>&1 &
+launched=$!
+wait_for on claude || fail "no client attached: $(cat -- "$ROOT/client.log")"
+raw() { [[ $(stty -a <"$(t display-message -p -t =claude: '#{pane_tty}')") == *-icanon* ]]; }
+wait_for raw || fail "Claude's stand-in did not start"
+
+press '\e[18~'
+wait_for got claude '^[[18~' || fail "without a program F7 reached Claude as $(cat -v -- "$ROOT/claude.keys")"
+: >"$ROOT/claude.keys"
+t set-option -g @claude-unlock "$ROOT/unlock"
+
+rm -f -- "$ROOT/ran"
+f7 'in Claude'
+# Bash itself adds these three.
+grep -vE '^(PWD|SHLVL|_)=' "$ROOT/unlock.env" | sort | diff -- "$ROOT/want.env" - >&2 || fail "the unlock program has another environment"
+[[ ! -e $ROOT/ran ]] || fail "the server's environment ran code on the way to the unlock program"
+grep -aqF 'Unlock on the host, not the jail' "$ROOT/client.log" || fail "the popup has no title"
+takes one
+finishes
+press '\e[19~\e[20~\e[18~'
+sleep 1
+on claude || fail "F8 in the popup detached the client"
+has_panes 'claude 100' || fail "F9 in the popup opened a shell: $(panes)"
+! dead "$wrapper" || fail "a function key closed the popup"
+closes
+quiet claude
+receives claude x
+
+t copy-mode -t =claude:
+f7 'in copy mode'
+finishes
+closes
+[[ $(t display-message -p -t =claude: '#{pane_in_mode}') == 1 ]] || fail "F7 left copy mode"
+t send-keys -X -t =claude: cancel
+
+resize 60 24
+f7 'on 60 columns'
+finishes
+closes
+resize 120 40
+
+# A host prompt that is switched in below the popup gets no key.
+t new-session -d -s prompt -- "$BASH" -c "stty raw -echo; exec cat >>$ROOT/prompt.keys"
+wait_for test -e "$ROOT/prompt.keys" || fail "the prompt did not start"
+f7 'before a prompt'
+switch prompt
+takes two
+finishes
+closes
+quiet prompt
+quiet claude
+receives prompt x
+f7 'in a prompt'
+finishes
+closes
+quiet prompt
+
+# Keys that arrive in one write with F7 wait behind the popup, and go to the pane that shows when it closes.
+opens '\e[18~early\r' 'with text behind it in a prompt'
+finishes
+quiet prompt
+[[ $(<"$ROOT/unlock.keys") == 'done' ]] || fail "the popup got the text behind F7: $(<"$ROOT/unlock.keys")"
+switch claude
+quiet claude
+press '\e'
+wait_for got claude 'early^M' || fail "the text behind F7 reached Claude as $(cat -v -- "$ROOT/claude.keys")"
+quiet prompt
+: >"$ROOT/claude.keys"
+t kill-session -t =prompt
+
+# The popup ends with its client, while the program runs and after it.
+for during in program result; do
+  for lost in detach client terminal; do
+    f7 "before the loss of the $lost"
+    if [[ $during == program ]]; then
+      takes typed
+    else
+      finishes
+      press 'typed\r'
+      # What the lost terminal has not read yet would go to the next one.
+      wait_for drained || fail "the terminal does not read"
+    fi
+
+    case $lost in
+      detach) t detach-client -s =claude ;;
+      client) kill -s HUP -- "$(<"$ROOT/client")" ;;
+      terminal) kill -s KILL -- "$launched" ;;
+    esac
+    ends "the loss of the $lost"
+    wait_for dead "$wrapper" || fail "the popup outlived the loss of the $lost during the $during"
+    wait_for dead "$program" || fail "the unlock program outlived the loss of the $lost during the $during"
+    sleep 0.5
+    quiet claude
+    launch attach-session -t =claude:
+    wait_for on claude || fail "no client attached after the loss of the $lost"
+  done
+done
+
+f9 'claude 000 shell 100' 'in Claude'
+press "stty raw -echo; exec cat >$ROOT/host.keys\r"
+wait_for test -e "$ROOT/host.keys" || fail "the shell runs no program"
+f7 'in the host shell'
+takes three
+finishes
+closes
+quiet host
+quiet claude
+receives host x
+exits claude
+ends "Claude's exit"
+wait_for gone || fail "the server outlived Claude"

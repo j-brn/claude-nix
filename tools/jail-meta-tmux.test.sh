@@ -3,10 +3,11 @@
 set -euo pipefail
 
 CONF=$(realpath -- "$1")
+UNLOCK=$(realpath -- "$2")
 ROOT=$(mktemp -d)
 SOCK=$ROOT/sock
 FALSE=$(type -P false)
-readonly CONF ROOT SOCK FALSE
+readonly CONF UNLOCK ROOT SOCK FALSE
 t() { tmux -u -S "$SOCK" "$@"; }
 # The server of the child session the view attaches to.
 c() { tmux -u -S "$ROOT/child" "$@"; }
@@ -274,7 +275,7 @@ places() { t list-panes -t =app+api:0 -F "$whose #{pane_left} #{pane_width}x#{pa
 has_shells() { [[ $(shells) == "$1" ]]; }
 shells_are() { wait_for has_shells "$1" || fail "panes after $2: $(shells), expected $1"; }
 f() { printf '\e[%d~' $((11 + $1)) >&3; shells_are "$2" "F$1 $3"; }
-typed() { printf '%s\r' "$1" >&3; wait_for grep -qx "$1" "$ROOT/$2.keys" || fail "typed key missed $2: $1"; }
+typed() { printf '%s\r' "$1" >&3; wait_for grep -qxF -- "$1" "$ROOT/$2.keys" || fail "typed key missed $2: $1"; }
 ends() { kill -- "$(t list-panes -t =app+api:0 -F "$whose #{pane_pid}" | sed -n "s/^$1 .* //p")"; }
 one_view() { [[ $(t list-panes -t =app+api:1 | wc -l) == 1 ]] || fail "$1 split the view"; }
 childs() { c list-panes -t =child: -F '#{?@host-shell,shell,claude} #{pane_active}' | paste -sd ' '; }
@@ -295,6 +296,8 @@ f 9 'claude 00 shell 10 panel 00' 'beside the panel'
 beside=$(places)
 [[ $beside =~ ^'claude 00 0 125x'[0-9]+' shell 10 0 125x'[0-9]+' panel 00 126 54x39'$ ]] || fail "places: $beside"
 typed one shell
+# Without @claude-unlock F7 goes to the pane.
+typed $'\e[18~' shell
 [[ $(t capture-pane -p -t '=app+api:0.{bottom-left}') != *'launch directory'* ]] || fail "the launch directory counts as replaced"
 f 10 'claude 00 shell 10' 'with the shell open'
 f 10 'claude 00 shell 10 panel 00' 'with the shell open'
@@ -394,6 +397,53 @@ one_view 'F9 after a prompt ended'
 f12 child; viewed child; windows '0 1'; one_view F12
 wait_for view_attached || fail "the view did not attach to the child again"
 shells_are 'claude 00 shell 10 panel 00' 'F9 in the view'
+
+# F7 opens the unlock program over window 0 and over the view, under both key tables.
+cat >"$ROOT/program" <<EOF2
+#!$BASH
+echo "\$PPID" >"$ROOT/unlock.pid"
+IFS= read -r line
+printf '%s' "\$line" >"$ROOT/unlock.keys"
+EOF2
+printf '#!%s\nexec %q %q\n' "$BASH" "$UNLOCK" "$ROOT/program" >"$ROOT/unlock"
+chmod +x -- "$ROOT/program" "$ROOT/unlock"
+closed() { ! kill -0 "$(<"$ROOT/unlock.pid")" 2>/dev/null; }
+result() { grep -aqF 'Unlocked. Esc closes.' "$ROOT/client.log"; }
+f7() {
+  rm -f -- "$ROOT/unlock.pid" "$ROOT/unlock.keys"
+  : >"$ROOT/client.log"
+  printf '\e[18~' >&3
+  wait_for test -s "$ROOT/unlock.pid" || fail "F7 $1 did not start the unlock program"
+  printf 'secret\r' >&3
+  wait_for result || fail "F7 $1 shows no result"
+  [[ $(<"$ROOT/unlock.keys") == secret ]] || fail "F7 $1 gave the program $(<"$ROOT/unlock.keys")"
+  printf '\e[19~\e[21~\e[23~\e[24~' >&3
+  sleep 1
+  ! closed || fail "a function key closed the popup"
+  attached || fail "F8 in the popup detached the client"
+  printf '\e' >&3
+  wait_for closed || fail "Esc did not close the popup"
+  sleep 0.3
+  ! grep -qs secret "$ROOT/"{main,child,child-shell,shell}.keys || fail "a pane got the keys typed into the popup"
+}
+[[ $(t display-message -p -c "$client" '#{client_key_table}') == meta ]] || fail "the client is not in the meta table"
+typed $'\e[18~' child
+t set-option -g @claude-unlock "$ROOT/unlock"
+f7 'in the view'
+windows '0 1'
+typed six child
+t new-session -d -s prompt -- sleep 1000
+t switch-client -c "$client" -t =prompt:
+kill -- "$(t display-message -p -t =prompt: '#{pane_pid}')"
+wait_for attached || fail "the client did not return from the prompt"
+f7 'in the view after a prompt ended'
+f11
+windows 0
+f7 'in window 0'
+shells_are 'claude 00 shell 10 panel 00' 'F7 in window 0'
+typed seven shell
+f12 child; viewed child
+wait_for view_attached || fail "the view did not attach to the child again"
 
 # Both end while the view is the current window.
 ends panel; shells_are 'claude 00 shell 10' "the panel's exit behind the view"

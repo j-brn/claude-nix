@@ -88,6 +88,16 @@ let
     '';
   };
 
+  # The program's path goes through a script, so that tmux parses nothing but a store path.
+  withUnlock = conf: if cfg.jail.sshAgentUnlock == null then conf else pkgs.concatText conf.name [
+    conf
+    (pkgs.writeText "claude-unlock.conf" ''
+      set -g @claude-unlock '${pkgs.writeShellScript "claude-unlock" ''
+        exec ${p.claude-unlock}/bin/claude-unlock ${lib.escapeShellArg "${cfg.jail.sshAgentUnlock}"}
+      ''}'
+    '')
+  ];
+
   jailConfig = {
     pasta = "/run/wrappers/bin/claude-pasta";
     socat = "${pkgs.socat}/bin/socat";
@@ -104,7 +114,7 @@ let
     hostRunBin = "${p.host-run}/bin";
     zenity = "${pkgs.zenity}/bin/zenity";
     tmux = "${p.jail-tmux}/bin/tmux";
-    tmuxConf = "${p.jail-tmux-conf}";
+    tmuxConf = "${withUnlock p.jail-tmux-conf}";
     bash = "${pkgs.bash}/bin/bash";
     vim = "${pkgs.vim}/bin/vim";
     sshFilter = "${p.claude-tools}/bin/ssh-filter";
@@ -143,8 +153,8 @@ let
   taskConfig = json.generate "claude-task.json" {
     claude = "${claudeJailed}/bin/claude";
     tmux = "${p.jail-tmux}/bin/tmux";
-    tmuxConf = "${p.jail-meta-tmux-conf}";
-    childTmuxConf = "${p.jail-task-tmux-conf}";
+    tmuxConf = "${withUnlock p.jail-meta-tmux-conf}";
+    childTmuxConf = "${withUnlock p.jail-task-tmux-conf}";
     systemctl = "${pkgs.systemd}/bin/systemctl";
     systemdCat = "${pkgs.systemd}/bin/systemd-cat";
     zenity = "${pkgs.zenity}/bin/zenity";

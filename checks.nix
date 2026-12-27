@@ -234,6 +234,24 @@ in
       kill "$filter" "$agent"
       touch -- "$out"
     '';
+  jail-unlock =
+    let unlock = "/run/it's an unlock"; user = (host { } null { sshAgentUnlock = unlock; }).home-manager.users.alice; in
+    assert lib.assertMsg (plainAlice.claude.internal.jailConfig.tmuxConf == "${plainAlice.claude.internal.packages.jail-tmux-conf}")
+      "F7 is configured without claude.jail.sshAgentUnlock";
+    pkgs.runCommand "claude-jail-unlock" { nativeBuildInputs = [ pkgs.jq packages.jail-tmux ]; } ''
+      attach=${lib.getExe (lib.findFirst (package: package.name == "claude-attach") null user.home.packages)}
+      task=$(grep -o '/nix/store/[^ ]*-claude-task.json' "$attach")
+      confs=$(jq -r '.tmuxConf, .childTmuxConf' "$task")
+
+      for conf in ${user.claude.internal.jailConfig.tmuxConf} $confs; do
+        unlock=$(tmux -S "$TMPDIR/s" -f "$conf" start-server \; show-options -gv @claude-unlock)
+        [[ -x $unlock ]] || { echo "$conf sets @claude-unlock to $unlock" >&2; exit 1; }
+        grep -qxF -- ${lib.escapeShellArg "exec ${packages.claude-unlock}/bin/claude-unlock ${lib.escapeShellArg unlock}"} "$unlock" \
+          || { echo "$unlock runs another program" >&2; exit 1; }
+      done
+
+      touch -- "$out"
+    '';
   mem-sync-proxy = pkgs.runCommand "claude-mem-sync-proxy-checked" {
     nativeBuildInputs = [ pkgs.caddy ];
     CLAUDE_MEM_SYNC_PORT = memSyncPort;
