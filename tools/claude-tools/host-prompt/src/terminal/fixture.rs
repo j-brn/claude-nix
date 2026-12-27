@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use test_support::{Tmux, Zenity, short_socket_dir};
 
 use super::display::Terminal;
+use super::input::View;
 use super::wire::Question;
 use crate::prompt::Prompt;
 use crate::prompt::tests::zenity;
@@ -25,6 +26,13 @@ pub(super) fn question<'a>(pick: bool, label: &'a str, text: &'a str) -> Questio
     }
 }
 
+pub(super) fn numbered(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(super) fn shapes() -> Vec<Question<'static>> {
     vec![
         question(false, "", "run?"),
@@ -36,6 +44,15 @@ pub(super) fn shapes() -> Vec<Question<'static>> {
             ..question(true, "", "start?")
         },
     ]
+}
+
+pub(super) fn whole(question: &Question) -> View {
+    View::Prompt {
+        top: 0,
+        page: 0,
+        from: 0,
+        to: question.rows.len() + question.entries().len(),
+    }
 }
 
 pub(super) const KILL: [&str; 3] = ["kill-session", "-t", "$1"];

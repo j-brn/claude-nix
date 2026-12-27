@@ -103,6 +103,7 @@ fn ask(
         .write_all(REPORTS_ON)
         .ok()
         .and_then(|()| converse(question, tty, stream, out));
+    // A failure is ignored: the terminal may be gone.
     let _ = out.write_all(REPORTS_OFF);
 
     reply
@@ -126,7 +127,9 @@ fn converse(
     let mut shown: Option<Buffer> = None;
     let mut at = question.rows.len();
     let mut fits = false;
-    let mut view = View::Prompt;
+    let mut view = View::UNSEEN;
+    // Not in `view`, which the session screen replaces.
+    let mut top = 0;
     let mut idle = false;
 
     loop {
@@ -138,6 +141,8 @@ fn converse(
 
         if current != size {
             size = current;
+            top = 0;
+            shown = None;
             input.disarm(now);
         }
 
@@ -147,9 +152,10 @@ fn converse(
             .and_then(|key| question.act(key, at, fits, view))
         {
             Some(Act::Move(to)) => at = to,
+            Some(Act::Scroll(to)) => top = to,
             Some(Act::Show(next)) => {
                 // Back on the prompt, the quiet second starts again once that frame is out.
-                if next == View::Prompt {
+                if matches!(next, View::Prompt { .. }) {
                     input.disarm(now);
                     shown = None;
                 }
@@ -171,22 +177,26 @@ fn converse(
             None => {}
         }
 
+        let locked = !question.answers(fits, view);
         let frame;
 
         (frame, fits, view) = match view {
-            View::Prompt => {
-                let (frame, fits) = question.render(&checked, at, input.armed, left, size);
-
-                (frame, fits, view)
-            }
+            View::Prompt { .. } => question.render(&checked, at, top, input.armed, left, size),
             View::Screen { top, .. } => question.screen(top, input.armed, left, size),
         };
+
+        if let View::Prompt { top: drawn, .. } = view {
+            top = drawn;
+        }
+
+        let unlocked = locked && question.answers(fits, view);
 
         if shown.as_ref() != Some(&frame) {
             out.write_all(paint(&frame).as_bytes()).ok()?;
             out.flush().ok()?;
 
-            if shown.is_none() {
+            // An Enter typed behind the key that scrolled to the end must not answer.
+            if shown.is_none() || unlocked {
                 input.disarm(Instant::now());
             }
 
@@ -232,13 +242,14 @@ fn converse(
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::AsFd;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::sync::Mutex;
     use std::thread;
 
     use nix::pty::{Winsize, openpty};
 
     use super::*;
-    use crate::terminal::fixture::question;
+    use crate::terminal::fixture::{numbered, question};
 
     fn assert_reports_end(out: &str) {
         for mode in ["1004", "2004"] {
@@ -249,38 +260,103 @@ mod tests {
         }
     }
 
-    fn converse_on_a_pty(typed: &[(u64, &[u8])]) -> (Option<String>, Duration, String) {
-        let window = Winsize {
-            ws_row: 24,
-            ws_col: 80,
+    enum Step<'a> {
+        Type(&'a [u8]),
+        Resize(u16, u16),
+        Await(&'a str),
+    }
+
+    struct Shared<'a>(&'a Mutex<Vec<u8>>);
+
+    impl Write for Shared<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn window(cols: u16, rows: u16) -> Winsize {
+        Winsize {
+            ws_row: rows,
+            ws_col: cols,
             ws_xpixel: 0,
             ws_ypixel: 0,
+        }
+    }
+
+    fn converse_on_a_pty(typed: &[(u64, &[u8])]) -> (Option<String>, Duration, String) {
+        let q = Question {
+            timeout: 3,
+            context: "session text",
+            ..question(false, "", "run?")
         };
-        let pty = openpty(&window, None).unwrap();
+        let steps: Vec<_> = typed
+            .iter()
+            .map(|&(after, keys)| (after, Step::Type(keys)))
+            .collect();
+
+        converse_about(&q, &steps)
+    }
+
+    // A question of 30 rows, which takes two pages down at 80x24.
+    fn converse_scrolling(steps: &[(u64, Step)]) -> (Option<String>, String) {
+        let text = numbered(30);
+        let q = Question {
+            timeout: 6,
+            context: "session text",
+            ..question(false, "", &text)
+        };
+        let (reply, _, out) = converse_about(&q, steps);
+
+        (reply, out)
+    }
+
+    fn converse_about(q: &Question, steps: &[(u64, Step)]) -> (Option<String>, Duration, String) {
+        let pty = openpty(&window(80, 24), None).unwrap();
         let saved = tcgetattr(&pty.slave).unwrap();
 
         tcsetattr(&pty.slave, SetArg::TCSANOW, &raw_mode(&saved)).unwrap();
 
         // A closed peer ends the conversation, so the helper's end stays open throughout.
         let (stream, _helper) = UnixStream::pair().unwrap();
-        let q = Question {
-            timeout: 3,
-            context: "session text",
-            ..question(false, "", "run?")
-        };
         let start = Instant::now();
+        let out = Mutex::new(Vec::new());
 
         thread::scope(|s| {
             let prompt = s.spawn(|| {
-                let mut out = Vec::new();
-                let reply = ask(&q, pty.slave.as_fd(), &stream, &mut out);
+                let reply = ask(q, pty.slave.as_fd(), &stream, &mut Shared(&out));
+                let took = start.elapsed();
+                let out = String::from_utf8(out.lock().unwrap().clone()).unwrap();
 
-                (reply, start.elapsed(), String::from_utf8(out).unwrap())
+                (reply, took, out)
             });
 
-            for (after, key) in typed {
+            for (after, step) in steps {
                 thread::sleep(Duration::from_millis(*after));
-                assert_eq!(nix::unistd::write(&pty.master, key), Ok(key.len()));
+
+                match *step {
+                    Step::Type(keys) => {
+                        assert_eq!(nix::unistd::write(&pty.master, keys), Ok(keys.len()));
+                    }
+                    Step::Resize(cols, rows) => {
+                        let size = window(cols, rows);
+
+                        // SAFETY: TIOCSWINSZ only reads the winsize it is given.
+                        let done =
+                            unsafe { libc::ioctl(pty.master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+
+                        assert_eq!(done, 0);
+                    }
+                    Step::Await(text) => {
+                        while !String::from_utf8_lossy(&out.lock().unwrap()).contains(text) {
+                            assert!(!prompt.is_finished(), "never shown: {text}");
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                }
             }
 
             let result = prompt.join().unwrap();
@@ -338,5 +414,91 @@ mod tests {
 
         assert_eq!(reply, None);
         assert_reports_end(str::from_utf8(&out).unwrap());
+    }
+
+    const PAGE_DOWN: Step = Step::Type(b"\x1b[6~");
+    const ENTER: Step = Step::Type(b"\r");
+    const TAB: Step = Step::Type(b"\t");
+    const END: &str = "-30 of 30.";
+
+    fn last_frame(out: &str) -> &str {
+        out.rsplit("\x1b[2J").next().unwrap()
+    }
+
+    #[test]
+    fn converse_drops_enter_before_the_last_row_is_shown() {
+        for steps in [&[(1300, ENTER)][..], &[(1300, PAGE_DOWN), (1300, ENTER)]] {
+            let (reply, out) = converse_scrolling(steps);
+
+            assert_eq!(reply.as_deref(), Some(EXPIRED));
+            assert!(last_frame(&out).contains("Scroll to the end to answer."));
+        }
+    }
+
+    #[test]
+    fn converse_takes_enter_after_a_quiet_second_at_the_end() {
+        let (reply, out) =
+            converse_scrolling(&[(1300, PAGE_DOWN), (300, PAGE_DOWN), (1500, ENTER)]);
+
+        assert_eq!(reply.as_deref(), Some("allow"));
+        assert!(last_frame(&out).contains(END));
+    }
+
+    #[test]
+    fn converse_drops_enter_right_behind_the_key_that_reaches_the_end() {
+        let (reply, out) = converse_scrolling(&[
+            (1300, PAGE_DOWN),
+            (300, PAGE_DOWN),
+            (0, Step::Await(END)),
+            (0, ENTER),
+        ]);
+
+        assert_eq!(reply.as_deref(), Some(EXPIRED));
+        assert!(last_frame(&out).contains(END));
+    }
+
+    #[test]
+    fn converse_starts_at_the_top_after_a_resize() {
+        let (reply, out) = converse_scrolling(&[
+            (1300, PAGE_DOWN),
+            (300, PAGE_DOWN),
+            (300, Step::Resize(90, 24)),
+            (1600, ENTER),
+        ]);
+
+        assert_eq!(reply.as_deref(), Some(EXPIRED));
+        assert!(out.contains(END));
+        assert!(last_frame(&out).contains("Rows 1-"));
+    }
+
+    #[test]
+    fn converse_keeps_the_end_but_drops_enter_right_after_the_session_screen() {
+        let (reply, out) = converse_scrolling(&[
+            (1300, PAGE_DOWN),
+            (300, PAGE_DOWN),
+            (1500, TAB),
+            (300, TAB),
+            (200, ENTER),
+        ]);
+        let screen = out.rfind("Session screen when").unwrap();
+
+        assert_eq!(reply.as_deref(), Some(EXPIRED));
+        assert!(out.rfind("> Allow").unwrap() > screen);
+        assert!(last_frame(&out).contains(END));
+    }
+
+    #[test]
+    fn converse_starts_at_the_top_after_a_resize_on_the_session_screen() {
+        let (_, out) = converse_scrolling(&[
+            (1300, PAGE_DOWN),
+            (300, TAB),
+            (300, Step::Resize(90, 24)),
+            (1600, TAB),
+        ]);
+        let screen = out.rfind("Session screen when").unwrap();
+
+        assert!(!out[..screen].contains(END));
+        assert!(out[..screen].contains("Rows 15-"));
+        assert!(last_frame(&out).contains("Rows 1-"));
     }
 }

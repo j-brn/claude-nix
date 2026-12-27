@@ -7,6 +7,7 @@ mod input;
 mod program;
 mod render;
 mod session;
+mod text;
 mod tty;
 mod wire;
 
