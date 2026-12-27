@@ -183,6 +183,7 @@ fn starts_the_unit_and_attaches_its_network() {
             "BindPaths={repo} {home}/.cache/claude-jail:{home}/.cache {home}/.local/share/extra"
         ),
         format!("BindReadOnlyPaths=/nix {repo}/.git {READ_ONLY_TAIL}"),
+        format!("PATH={}:/store/python/bin", std::env::var("PATH").unwrap()),
         "PYTHONUNBUFFERED=1".into(),
         "JAIL_PASSED=passed".into(),
         "JAIL_SET=1".into(),

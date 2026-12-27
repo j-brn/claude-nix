@@ -109,6 +109,7 @@ fn launch_config(base: &Path, home: &Path, tmux: &test_support::Tmux) -> serde_j
         "claude": "/store/claude",
         "waitForRoute": "/store/wait-for-route",
         "hostRunBin": "/store/host-run/bin",
+        "pythonBin": "/store/python/bin",
         "zenity": fake(base, "zenity", FAKE_UNUSED),
         "tmux": tmux.path(),
         "tmuxConf": "/store/tmux.conf",

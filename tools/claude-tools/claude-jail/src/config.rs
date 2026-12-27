@@ -30,6 +30,7 @@ pub(crate) struct Config {
     pub(crate) claude: String,
     pub(crate) wait_for_route: String,
     pub(crate) host_run_bin: String,
+    pub(crate) python_bin: String,
     pub(crate) zenity: String,
     pub(crate) tmux: String,
     pub(crate) tmux_conf: String,

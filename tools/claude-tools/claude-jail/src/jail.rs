@@ -245,6 +245,9 @@ impl Jail<'_> {
         }
 
         path.push(&self.path);
+        // Last, so that a Python of the user's profile or a dev shell wins.
+        path.push(":");
+        path.push(&config.python_bin);
         run.arg("-E").arg(pair("PATH", &path));
 
         let unset = self.unset_env();
@@ -488,6 +491,7 @@ mod tests {
             claude: "/store/claude-loop/bin/claude".into(),
             wait_for_route: "/store/wait-for-route".into(),
             host_run_bin: "/store/host-run/bin".into(),
+            python_bin: "/store/python/bin".into(),
             zenity: "/store/zenity".into(),
             tmux: "/store/tmux".into(),
             tmux_conf: "/store/tmux.conf".into(),
@@ -630,7 +634,7 @@ mod tests {
         "-E",
         "SHELL=/store/bash",
         "-E",
-        "PATH=/store/host-run/bin:/bin:/usr/bin",
+        "PATH=/store/host-run/bin:/bin:/usr/bin:/store/python/bin",
         "-E",
         "TERM_PROGRAM=kitty",
         "-E",

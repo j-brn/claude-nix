@@ -27,6 +27,7 @@ Keep your user and its groups out of `nix.settings.trusted-users`, since the jai
 - `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees and unused cargo output under `<dir>`; a timer also runs it hourly on `claude.projectsDir`. It leaves the repository of a running job or an open session alone ([Jobs](#jobs)).
 - `host-run --reason '<what it does and what for>' '<command>'`: inside the jail, runs a command on the host after you approve it; the reason is 10 to 120 printable ASCII characters.
 - `jail-job start --name <name> --reason '<what it does and what for>' '<command>'`, `jail-job list`, `jail-job logs <name> [-n N]`, `jail-job stop <name>`: inside the jail, runs work that outlives the session, such as a model training, after you approve `start` on the host ([Jobs](#jobs)).
+- `python3`: inside the jail and in a job, a Python without packages, last on `PATH`, so one from your profile or a dev shell wins.
 - `ssh`, `scp`, `sftp`, `rsync`: inside the jail, log in as any user to a host in `claude.jail.knownHosts`. You approve each login, and a hook asks the session for a reason in `CLAUDE_SSH_REASON`.
 - `graphify`: queries a graph of the repository, which the profile builds in `graphify-out/` in the background at session start; git ignores it only where `programs.git.enable` is on.
 

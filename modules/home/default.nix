@@ -112,6 +112,7 @@ let
     claude = "${claudeWithLoop}/bin/claude";
     waitForRoute = "${waitForRoute}";
     hostRunBin = "${p.host-run}/bin";
+    pythonBin = "${pkgs.linkFarm "claude-jail-python" { python3 = "${pkgs.python3}/bin/python3"; }}";
     zenity = "${pkgs.zenity}/bin/zenity";
     tmux = "${p.jail-tmux}/bin/tmux";
     tmuxConf = "${withUnlock p.jail-tmux-conf}";
