@@ -14,16 +14,28 @@ let
 
   jailTmuxConf = pkgs.replaceVars ../tools/jail-tmux.conf { env = "${pkgs.coreutils}/bin/env"; };
 
-  claude-unlock = let
-    unlock = pkgs.writeShellApplication {
-      name = "claude-unlock";
-      text = builtins.readFile ../tools/claude-unlock.sh;
+  # The script tools/<name>.sh as a program, built only when its test passes.
+  testedScript = { name, runtimeInputs ? [ ], testInputs }: let
+    script = pkgs.writeShellApplication {
+      inherit name runtimeInputs;
+      text = builtins.readFile ../tools/${name}.sh;
     };
-  in pkgs.runCommand "claude-unlock-checked" { nativeBuildInputs = [ pkgs.util-linux ]; } ''
-    ${pkgs.bash}/bin/bash ${../tools/claude-unlock.test.sh} ${lib.getExe unlock}
+  in pkgs.runCommand "${name}-checked" { nativeBuildInputs = testInputs; } ''
+    ${pkgs.bash}/bin/bash ${../tools/${name}.test.sh} ${lib.getExe script}
     mkdir -p -- "$out/bin"
-    ln -s -- ${lib.getExe unlock} "$out/bin/"
+    ln -s -- ${lib.getExe script} "$out/bin/"
   '';
+
+  claude-unlock = testedScript {
+    name = "claude-unlock";
+    testInputs = [ pkgs.util-linux ];
+  };
+
+  claude-unlock-wait = testedScript {
+    name = "claude-unlock-wait";
+    runtimeInputs = [ jail-tmux pkgs.coreutils ];
+    testInputs = [ jail-tmux ];
+  };
 
   unlockKey = ''if-shell -F "#{@claude-unlock}" { run-shell -C "display-popup -E -d / -w 80% -h 60% -T ' Unlock on the host, not the jail ' -- ${pkgs.coreutils}/bin/env -i #{@claude-unlock-env}TERM=tmux-256color '#{@claude-unlock}'" } { send-keys F7 }'';
   hostShellKey = ''if-shell -F "#{@claude-pane}" { if-shell -F "#{==:#{window_index},0}" { if-shell -F "#{P:#{@host-shell}}" { run-shell -C "select-pane -Z -t '#{?@host-shell,#{@claude-pane},#{P:#{?@host-shell,#{pane_id},}}}'" } { run-shell -C "set-option -p -t '#{@claude-pane}' remain-on-exit on ; set-option -p -t '#{@claude-pane}' remain-on-exit-format ''' ; select-pane -t '#{@claude-pane}'" ; split-window -l "40%" /bin/sh -c "unset PWD; exec /bin/sh -c \"$0\"" "\numask 022\nif [ \"\$PWD\" != \"\$CLAUDE_JAIL_DIR\" ]; then\ncd || cd /\n\nprintf \"\\033[H\\033[JThe launch directory is gone or was replaced; this shell starts in %s.\\n\" \"\$PWD\"\nfi\nunset PWD OLDPWD TMUX TMUX_PANE CLAUDE_JAIL_DIR CLAUDE_JAIL_TMUX CLAUDE_JAIL_ARGS CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN\n\nunset $(env | grep -o \"^CLAUDE_JAIL_PASS_LD_[A-Za-z0-9_]*\")\nexec \"\$SHELL\"\n" ; set-option -p @host-shell 1 ; set-option -w pane-border-status top } ; if-shell -F "#{!=:#{window_zoomed_flag},#{e|<:#{window_width},100}}" { resize-pane -Z } } { send-keys F9 } }'';
@@ -45,7 +57,7 @@ let
       cp -- ${conf} "$out"
     '';
 in {
-  inherit claude-unlock jail-tmux;
+  inherit claude-unlock claude-unlock-wait jail-tmux;
 
   jail-tmux-conf = checkedTmuxConf "claude-jail-tmux.conf" jailTmuxConf ''
     bind-key -T copy-mode MouseUp1Pane send-keys -X cancel
