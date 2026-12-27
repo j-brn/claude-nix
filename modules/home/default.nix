@@ -278,7 +278,15 @@ in {
       sshAgentUnlock = mkOption {
         type = types.nullOr types.path;
         default = null;
-        description = "Program the SSH agent filter starts when a jail lists the agent's keys and the agent holds none, so any jail can make its unlock window appear. A path to a program that raises a running instance and returns, such as a password manager's opener, or null to leave an empty agent alone.";
+        description = ''
+          Program that unlocks the keys of the SSH agent, such as a password manager's opener, or null. It is started without arguments in two places: by the SSH agent filter when a jail lists the agent's keys and the agent holds none, so any jail can start it, and by F7 in a tmux popup on the host. With null, an empty agent is left alone and F7 goes to the pane. The program must ask on the controlling terminal when it has one, as it does on F7. From the filter it has none.
+
+          It gets a cleared environment with `HOME`, `USER`, `LANG`, `XDG_RUNTIME_DIR` and, where set, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `GNUPGHOME`. On F7 it also gets `TERM`, and from the filter `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` and `DBUS_SESSION_BUS_ADDRESS` where set. It gets no `PATH` and has to bring its own.
+
+          `CLAUDE_UNLOCK_UNTIL=<epoch seconds>` means that a Claude session caused the call and there is no terminal: wait at most until then. The filter sets it to now plus claude.jail.promptTimeout. Approved `host-run` commands get it too, as the arrival of the request plus that timeout.
+
+          To tell you to press F7 while it waits, a program runs `''${config.claude.internal.packages.claude-unlock-wait}/bin/claude-unlock-wait <epoch seconds> <check> [args…]`. It shows a notice on the terminals of the Claude sessions until `<check>` succeeds, then exits 0. It exits 1 at the deadline and 3 when no tmux server answers. Each check is cut off after 2 s, or at the deadline when that is sooner, but always gets at least a second, and one that succeeds wins over the deadline.
+        '';
       };
       hostExecMode = mkOption {
         type = types.enum [ "on" "off" ];

@@ -12,6 +12,12 @@ The jail narrows what a session can write. It does not control everything a host
 - The filter refuses every request on a connection that OpenSSH marks as forwarded, and git signatures that `ssh` itself asks for, so agent forwarding from the jail does not work. A socket passed on with `ssh -R` still lists keys and raises login prompts. Another client, or `ssh -A` in a `docker build --ssh` step, is not caught and can still get signatures.
 - The check that a login as another user comes from `ssh` only keeps containers out, because a session can forge the process name.
 - Any jail can trigger `claude.jail.sshAgentUnlock` by listing keys, and the unlock window names no jail. In `auto` mode, unlocking then lets that jail sign without a prompt.
+- Type the password only in a popup you opened with F7, and only once it is visible. Keys typed ahead, such as over a slow SSH link, can reach the pane: keys that arrive together with F7 go to whatever shows when the popup closes. Press F7 again for every new try. A jail sees keys appear in the agent, and with focus reporting also sees the popup open and close, so it can then draw a fake "wrong password" popup.
+- The notice `Keys locked: press F7, then type in the popup` can be forged. Any jail can raise it on all sessions, and it names none. It can stay for the whole `claude.jail.promptTimeout` although the command that caused it is gone.
+- When a listing is still waiting at the end of that timeout, the session's SSH agent filter starts no unlock program, and so raises no notice, until keys were seen again; F7 still works. When every caller left before the end, the next listing after it starts the program again, so a jail that lists and disconnects can raise the notice once per timeout without end.
+- Close the popup with Esc and read what is below it before the next key, since keys typed after it has closed go there. A host prompt there waits for a new quiet second when tmux reports that the popup closed. tmux sends no such report while a second terminal shows the same session, and none into a child's view. A prompt below an open popup can expire. If the popup's program cannot start, your keys go to the pane.
+- The password passes through the configured program.
+- An approved `host-run` command gets `CLAUDE_UNLOCK_UNTIL` and can send notices to the private tmux servers.
 - Fetches sent over HTTPS by `claude.jail.httpsFetch` rest on the web PKI instead of the pinned host key, and you no longer see them.
 - The `httpsFetch` rules match names by case, so an exception spelled differently from the remote URL is fetched over HTTPS.
 - Containers can reach greetd's socket under `/run`, and `/run/systemd/resolve.hook/` stays visible to them.
@@ -91,11 +97,12 @@ The jail narrows what a session can write. It does not control everything a host
 
 - An approved `host-run` command runs with your full rights and can tamper with later prompts.
 - The host command broker drops variables such as `KUBECONFIG` that name jail-writable paths, which in a discovery task include the whole projects directory. An approved command can then hit its default target.
-- An approved `host-run` command and the `claude.jail.sshAgentUnlock` program get no `LD_*` variable of the launching shell. A command that needs one has to set it itself, as in `LD_LIBRARY_PATH=… command`, which the prompt then shows.
+- An approved `host-run` command gets no `LD_*` variable of the launching shell. A command that needs one has to set it itself, as in `LD_LIBRARY_PATH=… command`, which the prompt then shows.
+- The `claude.jail.sshAgentUnlock` program gets a cleared environment, because the `PATH` or `BASH_ENV` of the launching shell can point into a directory a jail can write. It gets `HOME`, `USER`, `LANG`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `GNUPGHOME`, plus `TERM` on F7, or `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS` and `CLAUDE_UNLOCK_UNTIL` from the SSH agent filter.
 - Terminals that reorder right-to-left text can show a command differently from what runs. Deny it if unsure.
 - The reason an SSH, `host-run` or `jail-job` prompt shows is written by the session and is not checked.
 - Rows of a `host-run` or `jail-job` prompt that start with `»` are quoted text, such as the command, directory and reason.
-- A terminal prompt starts with Allow selected, so Enter approves it once no key has arrived for a second. A prompt also takes over the terminal while you type in the F9 shell, so look at the screen before Enter.
+- A terminal prompt that fits starts with Allow selected, so Enter approves it once no key has arrived for a second. In a taller one Allow can be chosen only once the last row is on screen, and is then already selected, so an Enter meant to go on approves after a quiet second. Reaching the last row means the text was sent to the terminal, not that it was shown or read: with fast paging on a slow link, tmux can drop the pages in between. A prompt also takes over the terminal while you type in the F9 shell, so look at the screen before Enter.
 - The session's screen that a prompt can show is the one from when the prompt appeared.
 - A terminal that attaches to a `claude-meta` session, sends Enter and disconnects within some tens of milliseconds can still answer a prompt open in a child's view (F12).
 
