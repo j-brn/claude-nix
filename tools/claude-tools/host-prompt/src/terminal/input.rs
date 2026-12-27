@@ -220,17 +220,27 @@ mod tests {
     }
 
     #[test]
-    fn input_never_answers_a_paste_split_inside_settle_ms() {
+    fn input_never_answers_a_paste_or_focus_report_split_inside_settle_ms() {
         let t = Instant::now();
         let ms = |n| Duration::from_millis(n);
 
-        for paste in [&b"\x1b[200~y\r\x1b[201~"[..], b"\rfoo\r", b"\r\r", b"\t\r"] {
-            for split in 0..paste.len() {
+        for bytes in [
+            &b"\x1b[200~y\r\x1b[201~"[..],
+            b"\rfoo\r",
+            b"\r\r",
+            b"\t\r",
+            b"\x1b[I",
+            b"\x1b[O",
+            b"\x1b[I\r",
+            b"\r\x1b[I",
+            b"\x1b[O\x1b[I",
+        ] {
+            for split in 0..bytes.len() {
                 for idle in [false, true] {
                     let mut input = Input::new(t);
                     let s = t + QUIET;
                     let (first, second) =
-                        paste.split_at(if split == 0 { paste.len() } else { split });
+                        bytes.split_at(if split == 0 { bytes.len() } else { split });
                     let mut keys = Vec::new();
 
                     keys.extend(input.tick(s, idle));
@@ -246,7 +256,7 @@ mod tests {
                         keys.extend(input.tick(s + later, true));
                     }
 
-                    assert!(keys.is_empty(), "{paste:?} at {split}, idle {idle}");
+                    assert!(keys.is_empty(), "{bytes:?} at {split}, idle {idle}");
                 }
             }
         }

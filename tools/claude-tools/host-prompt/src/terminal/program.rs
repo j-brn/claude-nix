@@ -22,6 +22,10 @@ use super::wire::{EXPIRED, Question, parse, read_frame, remaining};
 pub(super) const PROMPT_ARG: &str = "prompt";
 const TICK_MS: u16 = 200;
 const CLOSE_WAIT_MS: u16 = 5000;
+// Bracketed paste, and focus reports: tmux sends one when a popup over the prompt closes, and
+// the input disarms on it.
+const REPORTS_ON: &[u8] = b"\x1b[?2004h\x1b[?1004h";
+const REPORTS_OFF: &[u8] = b"\x1b[?1004l\x1b[?2004l";
 
 /// Runs the `prompt <socket>` subcommand of a host helper in its tmux session and exits when
 /// the arguments are exactly that, else returns: connects to `socket`, reads the question,
@@ -68,7 +72,7 @@ fn prompt_program(socket: &Path) -> i32 {
     let mut out = stdout.lock();
     let reply = tcflush(&stdin, FlushArg::TCIFLUSH)
         .ok()
-        .and_then(|()| converse(&question, stdin.as_fd(), &stream, &mut out));
+        .and_then(|()| ask(&question, stdin.as_fd(), &stream, &mut out));
     let sent =
         reply.is_some_and(|reply| (&stream).write_all(format!("{reply}\n").as_bytes()).is_ok());
 
@@ -82,11 +86,26 @@ fn prompt_program(socket: &Path) -> i32 {
         );
     }
 
-    let _ = out.write_all(b"\x1b[?2004l\x1b[0m\x1b[H\x1b[2J");
+    let _ = out.write_all(b"\x1b[0m\x1b[H\x1b[2J");
     let _ = out.flush();
     let _ = tcsetattr(&stdin, SetArg::TCSANOW, &saved);
 
     if sent { 0 } else { 1 }
+}
+
+fn ask(
+    question: &Question,
+    tty: BorrowedFd,
+    stream: &UnixStream,
+    out: &mut impl Write,
+) -> Option<String> {
+    let reply = out
+        .write_all(REPORTS_ON)
+        .ok()
+        .and_then(|()| converse(question, tty, stream, out));
+    let _ = out.write_all(REPORTS_OFF);
+
+    reply
 }
 
 #[expect(
@@ -109,8 +128,6 @@ fn converse(
     let mut fits = false;
     let mut view = View::Prompt;
     let mut idle = false;
-
-    out.write_all(b"\x1b[?2004h").ok()?;
 
     loop {
         let Some(left) = remaining(deadline) else {
@@ -223,6 +240,15 @@ mod tests {
     use super::*;
     use crate::terminal::fixture::question;
 
+    fn assert_reports_end(out: &str) {
+        for mode in ["1004", "2004"] {
+            let on = out.rfind(&format!("\x1b[?{mode}h")).unwrap();
+            let off = out.rfind(&format!("\x1b[?{mode}l")).unwrap();
+
+            assert!(off > on, "{mode}");
+        }
+    }
+
     fn converse_on_a_pty(typed: &[(u64, &[u8])]) -> (Option<String>, Duration, String) {
         let window = Winsize {
             ws_row: 24,
@@ -247,7 +273,7 @@ mod tests {
         thread::scope(|s| {
             let prompt = s.spawn(|| {
                 let mut out = Vec::new();
-                let reply = converse(&q, pty.slave.as_fd(), &stream, &mut out);
+                let reply = ask(&q, pty.slave.as_fd(), &stream, &mut out);
 
                 (reply, start.elapsed(), String::from_utf8(out).unwrap())
             });
@@ -257,7 +283,11 @@ mod tests {
                 assert_eq!(nix::unistd::write(&pty.master, key), Ok(key.len()));
             }
 
-            prompt.join().unwrap()
+            let result = prompt.join().unwrap();
+
+            assert_reports_end(&result.2);
+
+            result
         })
     }
 
@@ -279,5 +309,34 @@ mod tests {
         assert_eq!(reply.as_deref(), Some(EXPIRED));
         assert!(took >= Duration::from_secs(3));
         assert!(out.rfind("> Allow").unwrap() > screen);
+    }
+
+    #[test]
+    fn converse_drops_enter_right_after_a_focus_report() {
+        for report in [b"\x1b[I", b"\x1b[O"] {
+            let (reply, took, _) = converse_on_a_pty(&[(1500, report), (200, b"\r")]);
+
+            assert_eq!(reply.as_deref(), Some(EXPIRED));
+            assert!(took >= Duration::from_secs(3));
+        }
+    }
+
+    #[test]
+    fn ask_ends_the_reports_when_the_helper_is_gone() {
+        let pty = openpty(None, None).unwrap();
+        let (stream, helper) = UnixStream::pair().unwrap();
+        let mut out = Vec::new();
+
+        drop(helper);
+
+        let reply = ask(
+            &question(false, "", "run?"),
+            pty.slave.as_fd(),
+            &stream,
+            &mut out,
+        );
+
+        assert_eq!(reply, None);
+        assert_reports_end(str::from_utf8(&out).unwrap());
     }
 }
