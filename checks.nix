@@ -326,6 +326,8 @@ in
       "settings.env no longer sets DO_NOT_TRACK";
     assert lib.assertMsg ((alice.claude.settings.idleCompaction or null) == false)
       "the profile no longer turns idle compaction off";
+    assert lib.assertMsg ((alice.claude.settings.autoCompactWindow or null) == 1000000)
+      "the profile no longer sets the largest auto-compact window";
     pkgs.writeText "claude-modules-toplevel-drv"
       (builtins.unsafeDiscardOutputDependency fixture.system.build.toplevel.drvPath);
 }

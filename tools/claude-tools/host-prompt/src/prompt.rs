@@ -57,6 +57,11 @@ impl Prompt {
         self
     }
 
+    /// How long a question waits for an answer.
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout.into())
+    }
+
     /// Whether a question is on screen or waits to be shown.
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst)
@@ -198,7 +203,7 @@ impl Prompt {
     }
 
     fn deadline(&self) -> Instant {
-        Instant::now() + Duration::from_secs(self.timeout.into())
+        Instant::now() + self.timeout()
     }
 
     // The working directory of a host helper is the repository, which a jail can write to.

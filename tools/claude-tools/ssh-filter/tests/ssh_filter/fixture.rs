@@ -100,9 +100,10 @@ impl Filter {
             install_executable(
                 &program,
                 &format!(
-                    "#!{}\necho $# >> '{}'\n",
+                    "#!{}\nmapfile -d '' vars < /proc/self/environ\n\
+                     printf '%s\\n' \"${{vars[@]}}\" > '{launches}.env'\necho $# >> '{launches}'\n",
                     bash().display(),
-                    launches.display()
+                    launches = launches.display()
                 ),
             );
             command.arg("--unlock").arg(program);
@@ -164,6 +165,19 @@ impl Filter {
             .lines()
             .map(String::from)
             .collect()
+    }
+
+    // The environment the unlock program was last started with, sorted.
+    pub(crate) fn launch_env(&self) -> Vec<String> {
+        let mut vars: Vec<String> = fs::read_to_string(self.launches.with_extension("env"))
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+
+        vars.sort();
+
+        vars
     }
 
     pub(crate) fn send_listing(&self) -> UnixStream {

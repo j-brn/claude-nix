@@ -2,7 +2,7 @@ use std::io::Read;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use test_support::wait_until;
 
@@ -111,6 +111,126 @@ fn unlock_gives_up_at_the_deadline_until_keys_are_seen_again() {
 
     assert!(wait_until(|| f.launches() == ["0", "0"], 5));
     assert_eq!(read_reply(&mut relocked), listing(0));
+}
+
+#[test]
+fn listing_after_an_abandoned_expired_wait_starts_the_unlock_program_again() {
+    let f = Filter::start_unlocking("3");
+
+    f.set_keys(&[0]);
+
+    let abandoned = f.send_listing();
+
+    assert!(f.log.logged(&format!("{UNIT} unlock - - launched")));
+    abandoned.shutdown(Shutdown::Both).unwrap();
+    drop(abandoned);
+    assert!(wait_until(|| f.launches() == ["0"], 5));
+    thread::sleep(Duration::from_millis(3500));
+
+    let _next = f.send_listing();
+
+    assert!(wait_until(|| f.launches() == ["0", "0"], 5));
+}
+
+#[test]
+fn listing_right_after_the_deadline_ends_a_wait_that_still_has_a_caller() {
+    let f = Filter::start_unlocking("3");
+    let deadline = format!("{UNIT} unlock - - deadline");
+
+    f.set_keys(&[0]);
+
+    let sent = Instant::now();
+    let first = f.send_listing();
+
+    assert!(f.log.logged(&format!("{UNIT} unlock - - launched")));
+
+    let expired = Instant::now() + Duration::from_secs(3);
+
+    assert!(wait_until(|| f.launches() == ["0"], 5));
+
+    // The first caller polls right at the deadline and the second half a second after it, which
+    // leaves that long for the last listing. On a slow machine the second caller may end the wait
+    // first, and the test then passes without having hit the gap.
+    thread::sleep(Duration::from_millis(500));
+
+    let mut second = f.send_listing();
+
+    // The first relays once and then polls at most once a second, so two listings beyond that
+    // show that the second caller waits. Not asserted, since the wait may already be over.
+    wait_until(
+        || f.seen_count() > 2 + sent.elapsed().as_secs() as usize,
+        10,
+    );
+    first.shutdown(Shutdown::Both).unwrap();
+    drop(first);
+    thread::sleep(expired.saturating_duration_since(Instant::now()));
+
+    let mut late = f.send_listing();
+
+    assert_eq!(read_reply(&mut late), listing(0));
+    assert_eq!(read_reply(&mut second), listing(0));
+    assert_eq!(f.launches(), ["0"]);
+    assert!(f.log.logged(&deadline));
+    assert_eq!(
+        f.log
+            .lines()
+            .iter()
+            .filter(|line| **line == deadline)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn unlock_program_gets_the_deadline_and_only_the_allowed_environment() {
+    let allowed = [
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus"),
+        ("DISPLAY", ":7"),
+        ("GNUPGHOME", "/home/test/gnupg"),
+        ("HOME", "/home/test"),
+        ("LANG", "C.UTF-8"),
+        ("USER", "test"),
+        ("WAYLAND_DISPLAY", "wayland-7"),
+        ("XAUTHORITY", "/run/xauthority"),
+        ("XDG_CACHE_HOME", "/home/test/cache"),
+        ("XDG_CONFIG_HOME", "/home/test/config"),
+        ("XDG_DATA_HOME", "/home/test/data"),
+        ("XDG_RUNTIME_DIR", "/run/test"),
+    ];
+    let f = Filter::spawn("confirm", "/repo", Some("45"), |command, _, _| {
+        command
+            .envs(allowed)
+            .env("PATH", "/repo/bin")
+            .env("BASH_ENV", "/repo/env.sh")
+            .env("CLAUDE_UNLOCK_UNTIL", "1");
+    });
+    let deadline = || UNIX_EPOCH.elapsed().unwrap().as_secs() + 45;
+
+    f.set_keys(&[0]);
+
+    let earliest = deadline();
+    let _conn = f.send_listing();
+
+    assert!(wait_until(|| f.launches() == ["0"], 5));
+
+    let latest = deadline();
+    let (until, passed): (Vec<String>, Vec<String>) = f
+        .launch_env()
+        .into_iter()
+        .partition(|var| var.starts_with("CLAUDE_UNLOCK_UNTIL="));
+
+    assert_eq!(
+        passed,
+        allowed.map(|(name, value)| format!("{name}={value}"))
+    );
+    assert_eq!(until.len(), 1);
+
+    let until: u64 = until[0]["CLAUDE_UNLOCK_UNTIL=".len()..].parse().unwrap();
+
+    assert!(
+        (earliest..=latest).contains(&until),
+        "{until} not in {earliest}..={latest}"
+    );
 }
 
 #[test]

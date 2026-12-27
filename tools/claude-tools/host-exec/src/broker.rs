@@ -11,7 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use host_prompt::{Answer, Prompt};
@@ -117,6 +117,9 @@ impl Broker {
     }
 
     fn answer(&'static self, conn: Arc<UnixStream>) {
+        // Taken first, so that the approval and an unlock share one prompt timeout.
+        let unlock_until = UNIX_EPOCH.elapsed().unwrap_or_default() + self.prompt.timeout();
+
         // The timeout covers reading the request only; left on, the watcher's
         // read would time out and kill every command that runs longer.
         if conn
@@ -171,19 +174,24 @@ impl Broker {
             }
         };
 
-        if let Some(child) = self.start(client, &command) {
+        if let Some(child) = self.start(client, &command, unlock_until) {
             self.stream(conn, child, command.cmd);
         }
     }
 
-    fn start(&self, client: Client, command: &HostCommand) -> Option<Child> {
+    fn start(
+        &self,
+        client: Client,
+        command: &HostCommand,
+        unlock_until: Duration,
+    ) -> Option<Child> {
         let (dir, real) = self.check(client, command)?;
 
         if !self.confirm(client, command, &real) {
             return None;
         }
 
-        self.run_bash(client, &command.cmd, &dir)
+        self.run_bash(client, &command.cmd, &dir, unlock_until)
     }
 
     /// The directory `command` is to run in and its real path, or `None` when the command is
@@ -327,7 +335,13 @@ impl Broker {
         true
     }
 
-    fn run_bash(&self, client: Client, cmd: &str, dir: &File) -> Option<Child> {
+    fn run_bash(
+        &self,
+        client: Client,
+        cmd: &str,
+        dir: &File,
+        unlock_until: Duration,
+    ) -> Option<Child> {
         let fd = dir.as_raw_fd();
         let mut command = Command::new(&self.bash);
 
@@ -336,6 +350,7 @@ impl Broker {
             .arg(cmd)
             .env_clear()
             .envs(self.writable.safe_env())
+            .env("CLAUDE_UNLOCK_UNTIL", unlock_until.as_secs().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

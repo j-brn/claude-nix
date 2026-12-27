@@ -201,6 +201,8 @@ in {
           # Idle compaction summarises a large conversation after about an hour without a request,
           # which comes before the handoff at CLAUDE_HANDOFF_THRESHOLD_TOKENS.
           idleCompaction = false;
+          # The largest value Claude Code accepts, so that the handoff comes before auto-compaction.
+          autoCompactWindow = 1000000;
           # "$defaults" keeps the built-in environment entries; a plain list replaces them.
           autoMode.environment = [
             "$defaults"

@@ -59,10 +59,10 @@ impl Decision {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub(crate) enum Unlock {
     Idle,
-    Waiting(Duration),
+    Waiting { deadline: Duration, callers: usize },
     GaveUp,
 }
 

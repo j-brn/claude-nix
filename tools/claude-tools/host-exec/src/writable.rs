@@ -126,8 +126,9 @@ impl Writable {
 }
 
 /// Whether the variable `name` ties a program to the session: to the launcher's private tmux server,
-/// which nothing the broker starts may reach or pass on, or to the jail's task role, which a claude
-/// it starts would take on.
+/// or to the jail's task role, which a claude it starts would take on. Nothing the broker starts gets
+/// such a variable. `claude-unlock-wait` still reaches the private servers, by their socket paths, to
+/// show its notice.
 pub(crate) fn belongs_to_session(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| TMUX_ENV.contains(&name))
         || task::PREFIXES

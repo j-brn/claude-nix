@@ -2,14 +2,14 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use std::{fs, thread};
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
-use test_support::wait_until;
+use test_support::{bash, wait_until};
 
-use crate::fixture::{Broker, REASON, UNIT, next_frame, request, run, text};
+use crate::fixture::{Broker, PROMPT_TIMEOUT, REASON, UNIT, next_frame, request, run, text};
 
 fn wait_child(child: &mut Child, seconds: u64) -> ExitStatus {
     let mut status = None;
@@ -171,6 +171,37 @@ fn sigterm_ignored_gets_sigkill() {
         start.elapsed() > Duration::from_secs(9),
         "{:?}",
         start.elapsed()
+    );
+}
+
+#[test]
+fn approved_command_sees_the_deadline_from_the_arrival_of_its_request() {
+    let b = Broker::spawn(&bash(), |_, command| {
+        command.env("CLAUDE_UNLOCK_UNTIL", "1");
+    });
+    let timeout: u64 = PROMPT_TIMEOUT.parse().unwrap();
+    let deadline = || UNIX_EPOCH.elapsed().unwrap().as_secs() + timeout;
+
+    b.zenity.hold_prompt();
+
+    let earliest = deadline();
+    let (latest, (_, out, _)) = thread::scope(|s| {
+        let request = s.spawn(|| b.host_run("echo \"$CLAUDE_UNLOCK_UNTIL\""));
+
+        assert!(b.zenity.entered());
+
+        let latest = deadline();
+
+        thread::sleep(Duration::from_secs(2));
+        b.zenity.set("release", "");
+
+        (latest, request.join().unwrap())
+    });
+    let until: u64 = out.trim_end().parse().unwrap();
+
+    assert!(
+        (earliest..=latest).contains(&until),
+        "{until} not in {earliest}..={latest}"
     );
 }
 
