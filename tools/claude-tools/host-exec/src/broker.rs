@@ -17,12 +17,13 @@ use std::{env, fs, io};
 use host_prompt::{Answer, Prompt};
 use host_service::{
     EXIT, NOT_RUN, STDERR, STDOUT, Server, close_inherited, gone, json_string, printable,
+    wrap_words,
 };
 use nix::fcntl::OFlag;
 use nix::unistd::{User, fchdir, getuid, setsid};
 
 use crate::job::{Jobs, Programs};
-use crate::request::{HostCommand, JobRequest, Refusal, Request, parse, valid_reason, wrap};
+use crate::request::{HostCommand, JobRequest, Refusal, Request, WRAP, parse, valid_reason, wrap};
 use crate::writable::{Writable, realpath};
 
 const MAX_REQUEST: usize = 4096;
@@ -267,21 +268,22 @@ impl Broker {
         let (who, writers) = match &self.meta {
             Some(id) => (
                 format!("{}, the meta orchestrator of task {id},", self.unit),
-                "this task's jails",
+                "This task's jails",
             ),
-            None => (self.unit.clone(), "the jail"),
+            None => (self.unit.clone(), "The jail"),
         };
         let sentence = format!(
-            "Claude jail {who} asks to run on the host as {} (sudo = root, no password); \
-             {writers} can write to:",
+            "Claude jail {who} asks to run on the host as {} (sudo = root, no password):",
             self.user
         );
-        let intro = self.writable.list_after(&sentence);
         let text = format!(
-            "{intro}\n\ncwd:\n{}\n\n{}\n\nUnchecked reason from the session:\n{}",
-            wrap(real),
+            "{}\n\n{}\n\ncwd:\n{}\n\nUnchecked reason from the session:\n{}\n\n{}",
+            wrap_words(&sentence, WRAP),
             wrap(&command.cmd),
-            wrap(&command.reason)
+            wrap(real),
+            wrap(&command.reason),
+            self.writable
+                .list_after(&format!("{writers} can write to:"))
         );
         let meta = self
             .meta

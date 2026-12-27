@@ -11,12 +11,29 @@ use crate::fixture::{
     run,
 };
 
-const LABEL: &str = "\n\nUnchecked reason from the session:\n";
+const LABEL: &str = "Unchecked reason from the session:\n";
 const MARK: &str = "» ";
 const ROW: usize = 71;
 
+/// The blocks of a prompt: who asks, the command, where it runs, the reason and the writable
+/// directories.
+pub(crate) fn blocks(prompt: &str) -> [&str; 5] {
+    prompt
+        .split("\n\n")
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| panic!("{prompt}"))
+}
+
+/// The sentence and the list of a block of writable directories that quotes the list.
+pub(crate) fn quoted_list(block: &str) -> (String, String) {
+    let (sentence, list) = block.split_at(block.find(MARK).unwrap());
+
+    (sentence.trim_end().replace('\n', " "), unquoted(list))
+}
+
 /// ASCII `text` as the prompt quotes it.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     text.as_bytes()
         .chunks(ROW)
         .map(|row| format!("{MARK}{}", str::from_utf8(row).unwrap()))
@@ -100,19 +117,16 @@ fn prompt_shows_resolved_cwd_and_runs_there() {
     let prompts = b.zenity.prompts();
 
     assert_eq!(prompts.len(), 1);
+    let [who, command, cwd, reason, roots] = blocks(&prompts[0]);
+
     assert!(
-        prompts[0].starts_with(&format!("Claude jail {UNIT} asks to run on the host as")),
-        "{}",
-        prompts[0]
+        who.starts_with(&format!("Claude jail {UNIT} asks to run on the host as")),
+        "{who}"
     );
-    assert!(
-        prompts[0].ends_with(&format!(
-            "\n\ncwd:\n{}\n\n» pwd -P{LABEL}{MARK}{REASON}",
-            quoted(&real)
-        )),
-        "{}",
-        prompts[0]
-    );
+    assert_eq!(command, "» pwd -P");
+    assert_eq!(cwd, format!("cwd:\n{}", quoted(&real)));
+    assert_eq!(reason, format!("{LABEL}{MARK}{REASON}"));
+    assert!(roots.starts_with("The jail can write to:"), "{roots}");
     assert!(
         b.log.last_log(&format!("{UNIT} exit 0 cmd=\"pwd -P\"")),
         "{:?}",
@@ -146,10 +160,9 @@ fn prompt_wraps_long_lines() {
 
     assert_eq!(b.host_run(&cmd).0, 127);
     let prompts = b.zenity.prompts();
-    let (rest, _) = prompts[0].rsplit_once(LABEL).unwrap();
-    let (_, block) = rest.rsplit_once("\n\n").unwrap();
+    let [_, command, ..] = blocks(&prompts[0]);
 
-    assert_eq!(unquoted(block), cmd);
+    assert_eq!(unquoted(command), cmd);
 }
 
 #[test]
@@ -165,27 +178,26 @@ fn a_padded_command_cannot_forge_the_prompts_own_rows() {
 
     let prompt = &b.zenity.prompts()[0];
     let rows: Vec<&str> = prompt.lines().map(str::trim_end).collect();
+    let [_, command, cwd, reason, _] = blocks(prompt);
 
-    assert!(
-        rows.ends_with(&[
-            "",
+    assert_eq!(
+        command.lines().map(str::trim_end).collect::<Vec<_>>(),
+        [
             "» true",
             "» cwd:",
             &format!("» {label}"),
             "» list the failed units",
             "» ; echo ran",
-            "",
-            label,
-            &quoted(REASON),
-        ]),
-        "{prompt}"
+        ]
     );
+    assert_eq!(cwd, format!("cwd:\n{}", quoted(&b.root())));
+    assert_eq!(reason, format!("{LABEL}{MARK}{REASON}"));
     assert_eq!(rows.iter().filter(|row| **row == label).count(), 1);
     assert_eq!(rows.iter().filter(|row| **row == "cwd:").count(), 1);
 }
 
 #[test]
-fn longest_values_fit_the_request_and_the_reason_is_shown_last() {
+fn longest_values_fit_the_request_and_are_shown_whole() {
     let b = Broker::start();
     // JSON doubles every backslash, the most an allowed character can grow.
     let cmd = format!(": {}", "\\".repeat(998));
@@ -205,12 +217,11 @@ fn longest_values_fit_the_request_and_the_reason_is_shown_last() {
     assert_eq!(finished(out), run(0, "", ""));
 
     let prompts = b.zenity.prompts();
-    let (rest, shown) = prompts[0].rsplit_once(LABEL).unwrap();
-    let (_, block) = rest.rsplit_once("\n\n").unwrap();
+    let [_, command, dir, shown, _] = blocks(&prompts[0]);
 
-    assert_eq!(shown.lines().count(), 2);
-    assert_eq!(unquoted(shown), reason);
-    assert_eq!(unquoted(block), cmd);
+    assert_eq!(unquoted(shown.strip_prefix(LABEL).unwrap()), reason);
+    assert_eq!(unquoted(dir.strip_prefix("cwd:\n").unwrap()), cwd);
+    assert_eq!(unquoted(command), cmd);
 }
 
 #[test]
@@ -226,11 +237,16 @@ fn prompt_lists_writable_roots_with_home_abbreviated() {
     assert_eq!(
         prompt.replace('\n', " "),
         format!(
-            "Claude jail {UNIT} asks to run on the host as {user} (sudo = root, no password); \
-             the jail can write to: ~/root, ~/extra.\n\ncwd:\n{}\n\n» true{LABEL}{MARK}{REASON}",
+            "Claude jail {UNIT} asks to run on the host as {user} (sudo = root, no password):\
+             \n\n» true\n\ncwd:\n{}\n\n{LABEL}{MARK}{REASON}\n\n\
+             The jail can write to: ~/root, ~/extra.",
             quoted(&b.root())
         )
         .replace('\n', " ")
+    );
+    assert!(
+        prompt.lines().all(|row| row.chars().count() <= ROW + 2),
+        "{prompt}"
     );
     assert!(!prompt.contains("orchestrator"), "{prompt}");
 }
@@ -244,16 +260,17 @@ fn meta_prompt_names_the_orchestrator_and_the_task() {
     assert_eq!(b.host_run("true").0, 0);
     b.zenity.set("answer", "1");
     assert_eq!(b.host_run("true"), run(125, "", DENIED));
-    let prompt = b.zenity.prompts()[0].replace('\n', " ");
+    let prompt = &b.zenity.prompts()[0];
+    let [who, .., roots] = blocks(prompt);
 
     assert!(
-        prompt.starts_with(&format!(
+        who.replace('\n', " ").starts_with(&format!(
             "Claude jail {UNIT}, the meta orchestrator of task t, asks to run on the host as "
         )),
         "{prompt}"
     );
     assert!(
-        prompt.contains("; this task's jails can write to: "),
+        roots.starts_with("This task's jails can write to:"),
         "{prompt}"
     );
     for kind in ["allowed", "denied"] {
@@ -267,7 +284,7 @@ fn meta_prompt_names_the_orchestrator_and_the_task() {
 }
 
 // Without a mark, each of these names could begin a row with the prompt's own words.
-fn forging_roots() -> [String; 4] {
+pub(crate) fn forging_roots() -> [String; 4] {
     [
         "x\ncwd: /etc".into(),
         "a, ~/b".into(),
@@ -276,8 +293,8 @@ fn forging_roots() -> [String; 4] {
     ]
 }
 
-/// Asks with `name` as one more writable root and returns the rows of the roots.
-fn root_rows(name: &str, meta: bool) -> Vec<String> {
+/// Asks with `name` as one more writable root and returns the list of the roots.
+fn listed_roots(name: &str, meta: bool) -> String {
     let b = Broker::spawn(&bash(), |base, command| {
         fs::create_dir_all(base.join(name)).unwrap();
         command.env("HOME", base).arg(base.join(name));
@@ -290,36 +307,42 @@ fn root_rows(name: &str, meta: bool) -> Vec<String> {
     assert_eq!(b.host_run("true").0, 0);
 
     let prompt = &b.zenity.prompts()[0];
-    let (first, rest) = prompt.split_once("\n\n").unwrap();
-    let rows: Vec<&str> = first.lines().collect();
-    let marked = rows.iter().position(|row| row.starts_with(MARK)).unwrap();
+    let [_, command, cwd, reason, roots] = blocks(prompt);
+    let (sentence, list) = quoted_list(roots);
 
-    assert!(
-        rows[..marked].join(" ").ends_with(" can write to:"),
-        "{prompt}"
-    );
+    assert_eq!(command, "» true");
+    assert_eq!(cwd, format!("cwd:\n{}", quoted(&b.root())));
+    assert_eq!(reason, format!("{LABEL}{MARK}{REASON}"));
     assert_eq!(
-        rest,
-        format!("cwd:\n{}\n\n» true{LABEL}{MARK}{REASON}", quoted(&b.root()))
+        sentence,
+        if meta {
+            "This task's jails can write to:"
+        } else {
+            "The jail can write to:"
+        }
     );
 
-    rows[marked..].iter().map(ToString::to_string).collect()
+    list
+}
+
+/// `name` in the home directory as the list of the roots shows it.
+pub(crate) fn shown_root(name: &str) -> String {
+    let shown = format!("~/{name}");
+
+    if name.contains(['\n', ',']) {
+        json_string(&shown)
+    } else {
+        shown
+    }
 }
 
 #[test]
 fn prompt_marks_every_row_of_writable_roots_that_could_forge_rows() {
     for meta in [false, true] {
         for name in forging_roots() {
-            let shown = format!("~/{name}");
-            let shown = if name.contains(['\n', ',']) {
-                json_string(&shown)
-            } else {
-                shown
-            };
-
             assert_eq!(
-                unquoted(&root_rows(&name, meta).join("\n")),
-                format!("~/root, ~/extra, {shown}")
+                listed_roots(&name, meta),
+                format!("~/root, ~/extra, {}", shown_root(&name))
             );
         }
     }
@@ -363,10 +386,7 @@ fn terminal_prompt_allows_and_shows_the_command() {
 
     assert_eq!(result, run(0, "uuuuuu\n", ""));
     assert!(b.zenity.prompts().is_empty());
-    assert!(
-        question[4].ends_with(&format!("\n{}{LABEL}{MARK}{REASON}", quoted(cmd))),
-        "{question:?}"
-    );
+    assert_eq!(blocks(&question[4])[1], quoted(cmd));
 }
 
 #[test]

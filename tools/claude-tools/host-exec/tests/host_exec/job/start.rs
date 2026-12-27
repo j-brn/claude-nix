@@ -11,6 +11,7 @@ use test_support::{WAIT, bash, wait_until};
 
 use super::{DAY, RUNNING, job_line, longest, start};
 use crate::fixture::{Broker, REASON, UNIT, finished, reply, run};
+use crate::prompt::{blocks, forging_roots, quoted, quoted_list, shown_root};
 
 #[test]
 fn an_approved_job_is_recorded_and_launched() {
@@ -168,12 +169,6 @@ fn no_library_of_the_jail_is_loaded_into_what_the_broker_runs_for_a_job() {
 
 #[test]
 fn the_prompt_shows_what_the_job_gets_and_quotes_the_request() {
-    let with_git = "The job has the network and docker, and can write to these paths, except the \
-                    repository's .git:";
-    let without_git = "The directory has no .git, and the job can create one, which git on the \
-                       host would follow. The job has the network and docker, and can write to \
-                       these paths:";
-
     for (gpu, shown, git) in [("1", "yes", true), ("0", "no", false), ("", "no", true)] {
         let b = Broker::spawn(&bash(), |base, command| {
             command.env("HOME", base).env("CLAUDE_GPU", gpu);
@@ -186,7 +181,15 @@ fn the_prompt_shows_what_the_job_gets_and_quotes_the_request() {
             fs::write(b.root.join(".git"), "gitdir: /elsewhere\n").unwrap();
         }
 
-        let rights = if git { with_git } else { without_git };
+        let (warning, except) = if git {
+            ("", ", except the repository's .git")
+        } else {
+            (
+                " The directory has no .git, and the job can create one, which git on the host \
+                 would follow.",
+                "",
+            )
+        };
 
         for (cwd, dir) in [(b.root(), "."), (b.path("src"), "src")] {
             let raw = job_line(start("train", "python train.py", &cwd, REASON));
@@ -197,35 +200,69 @@ fn the_prompt_shows_what_the_job_gets_and_quotes_the_request() {
             );
 
             let prompt = b.zenity.prompts().pop().unwrap();
-            let (intro, rest) = prompt.split_once("\n\n").unwrap();
-            let rows: Vec<&str> = b
-                .root
-                .to_str()
-                .unwrap()
-                .as_bytes()
-                .chunks(71)
-                .map(|row| str::from_utf8(row).unwrap())
-                .collect();
+            let [who, command, place, reason, rights] = blocks(&prompt);
 
             assert_eq!(
-                intro.replace('\n', " "),
+                who.replace('\n', " "),
                 format!(
-                    "Claude jail {UNIT} asks to start a job that outlives the session. {rights} \
-                     ~/root, ~/.cache/claude-jail, ~/data."
+                    "Claude jail {UNIT} asks to start a job that outlives the session.{warning}"
+                )
+            );
+            assert_eq!(command, "» python train.py");
+            assert_eq!(
+                place,
+                format!(
+                    "Job:\n» train\nRepository:\n{}\nDirectory in the repository:\n» {dir}\n\
+                     GPU: {shown}",
+                    quoted(&b.root())
                 )
             );
             assert_eq!(
-                rest,
+                reason,
+                format!("Unchecked reason from the session:\n» {REASON}")
+            );
+            assert_eq!(
+                rights.replace('\n', " "),
                 format!(
-                    "GPU: {shown}\nJob:\n» train\nRepository:\n» {}\nDirectory in the \
-                     repository:\n» {dir}\n\n» python train.py\n\nUnchecked reason from the \
-                     session:\n» {REASON}",
-                    rows.join("\n» ")
+                    "The job has the network and docker, and can write to these paths{except}: \
+                     ~/root, ~/.cache/claude-jail, ~/data."
                 )
             );
         }
 
         assert!(!b.launched() && b.records().is_empty());
+    }
+}
+
+#[test]
+fn the_prompt_marks_every_row_of_writable_directories_that_could_forge_rows() {
+    for name in forging_roots() {
+        let b = Broker::spawn(&bash(), |base, command| {
+            fs::create_dir_all(base.join(&name)).unwrap();
+            symlink(base.join(&name), base.join("data")).unwrap();
+            command.env("HOME", base);
+        });
+
+        assert_eq!(b.start_job("train"), run(0, "started train\n", ""));
+
+        let prompt = &b.zenity.prompts()[0];
+        let [_, command, _, reason, rights] = blocks(prompt);
+
+        assert_eq!(command, "» python train.py");
+        assert_eq!(
+            reason,
+            format!("Unchecked reason from the session:\n» {REASON}")
+        );
+        assert_eq!(
+            quoted_list(rights),
+            (
+                "The job has the network and docker, and can write to these paths:".into(),
+                format!(
+                    "~/root, ~/.cache/claude-jail, ~/data, {}",
+                    shown_root(&name)
+                )
+            )
+        );
     }
 }
 

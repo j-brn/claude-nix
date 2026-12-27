@@ -13,7 +13,7 @@ use std::{env, mem, process, thread};
 
 use clap::Args;
 use host_service::job::{self, Record, State, Status};
-use host_service::{gone, json_string, open_held, task, wait, without_ld};
+use host_service::{gone, json_string, open_held, task, wait, without_ld, wrap_words};
 use serde::Deserialize;
 
 mod store;
@@ -21,7 +21,7 @@ mod store;
 use store::{remove_dir, unreadable};
 
 use crate::broker::{Broker, Client};
-use crate::request::{HostCommand, JobRequest, Refusal, wrap};
+use crate::request::{HostCommand, JobRequest, Refusal, WRAP, wrap};
 use crate::writable::{Writable, belongs_to_session};
 
 // Longer than the 120 s a unit gets to stop, which a launcher that fails late may wait for.
@@ -120,15 +120,21 @@ impl Jobs {
         command: &HostCommand,
     ) -> String {
         // The launcher mounts a .git read-only, but cannot keep the job from creating one.
-        let rights = if git {
-            "The job has the network and docker, and can write to these paths, except the \
-             repository's .git:"
+        let (warning, rights) = if git {
+            (
+                "",
+                "The job has the network and docker, and can write to these paths, except the \
+                 repository's .git:",
+            )
         } else {
-            "The directory has no .git, and the job can create one, which git on the host would \
-             follow. The job has the network and docker, and can write to these paths:"
+            (
+                " The directory has no .git, and the job can create one, which git on the host \
+                 would follow.",
+                "The job has the network and docker, and can write to these paths:",
+            )
         };
         let sentence =
-            format!("Claude jail {unit} asks to start a job that outlives the session. {rights}");
+            format!("Claude jail {unit} asks to start a job that outlives the session.{warning}");
         let dir = Path::new(real)
             .strip_prefix(&self.root)
             .ok()
@@ -137,15 +143,16 @@ impl Jobs {
             .unwrap_or(".");
 
         format!(
-            "{}\n\nGPU: {}\nJob:\n{}\nRepository:\n{}\nDirectory in the repository:\n{}\n\n{}\n\n\
-             Unchecked reason from the session:\n{}",
-            self.writable.list_after(&sentence),
-            if self.gpu { "yes" } else { "no" },
+            "{}\n\n{}\n\nJob:\n{}\nRepository:\n{}\nDirectory in the repository:\n{}\nGPU: {}\n\n\
+             Unchecked reason from the session:\n{}\n\n{}",
+            wrap_words(&sentence, WRAP),
+            wrap(&command.cmd),
             wrap(name),
             wrap(&self.root.to_string_lossy()),
             wrap(dir),
-            wrap(&command.cmd),
-            wrap(&command.reason)
+            if self.gpu { "yes" } else { "no" },
+            wrap(&command.reason),
+            self.writable.list_after(rights)
         )
     }
 

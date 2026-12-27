@@ -258,7 +258,7 @@ fn client_takes_a_reason_that_starts_with_a_hyphen() {
         .unwrap();
 
     assert_eq!(finished(out), run(0, "ran\n", ""));
-    assert!(b.zenity.prompts()[0].ends_with(&format!("\n» {reason}")));
+    assert!(b.zenity.prompts()[0].contains(&format!("\n» {reason}\n\n")));
 }
 
 #[test]
