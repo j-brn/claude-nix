@@ -35,6 +35,7 @@ port=$(python3 -Ic 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0))
 
 export HOME=$ROOT/home CLAUDE_GATEWAY_PORT=$port CLAUDE_GATEWAY_HETZNER_URL=http://127.0.0.1:$upstream_port
 export CLAUDE_GATEWAY_HETZNER_MODELS="zai-org/GLM-5.3 zai-org/GLM-5.3-Flash Aleph-Alpha/Bienenelfe-1 Qwen/Qwen4-35B-A3B"
+export CLAUDE_GATEWAY_HETZNER_VISION_MODELS="zai-org/GLM-5.3-Flash Qwen/Qwen4-35B-A3B"
 export CLAUDE_GATEWAY_HETZNER_KEY_FILE=$ROOT/hetzner-token
 printf '%s\n' "$TOKEN" >"$CLAUDE_GATEWAY_HETZNER_KEY_FILE"
 bash "$GATEWAY" key
@@ -115,6 +116,50 @@ path=$(jq -r .path <<<"$(last)")
 [[ $(jq -c . <<<"$out") == '{"input_tokens":42}' ]] || fail "count_tokens answer: $out"
 printf 'upstream request (count_tokens): %s\n' "$(last)"
 
+# The odd spacing shows that everything beside a replaced block keeps its bytes.
+image='{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}'
+document='{"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="}}'
+cached='"cache_control":{"type": "ephemeral"}'
+text='{"type":  "text", "text": "a \u00e9 <b>"}'
+no_image='{"type":"text","text":"An image was left out here because this model cannot see images. An agent whose model sees images can look at the file."}'
+no_document='{"type":"text","text":"A document was left out here because this model cannot read document blocks. Extract its text with a tool, or render its pages to images for an agent whose model sees images."}'
+result() { printf '{"type": "tool_result", "tool_use_id": "t1", "content": %s}' "$1"; }
+
+# Sends a history with the given user content on all three paths and compares the content that arrives, byte for byte.
+expect_content() {
+  local model=$1 content=$2 expected=$3 path stream body sent
+
+  for path in messages:false messages:true messages/count_tokens:false; do
+    stream=${path#*:}
+    body='{"model": "'$model'", "max_tokens": 64, "stream": '$stream', "messages": [{"role": "user", "content": "Hi"},
+      {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]},
+      {"role": "user", "content": '$content'}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "Go on"}]}'
+    gw "/v1/${path%:*}" -o /dev/null -d "$body" || fail "$model request on $path failed: $content"
+    sent=$(last)
+    [[ $(jq -r '.path | split("?")[0]' <<<"$sent") == "/v1/${path%:*}" ]] || fail "$model request on $path did not reach the upstream"
+    sent=$(jq -r .body <<<"$sent")
+    [[ $sent == *'"content": '"$expected"'}, {"role": "assistant", "content": "ok"}'* ]] || fail "$model on $path: $content became $sent"
+  done
+}
+
+for model in zai-org/GLM-5.3 Aleph-Alpha/Bienenelfe-1; do
+  expect_content "$model" "[$image]" "[$no_image]"
+  expect_content "$model" "[$text, $image, $text]" "[$text, $no_image, $text]"
+  expect_content "$model" "[$(result "[$image]")]" "[$(result "[$no_image]")]"
+  expect_content "$model" "[$(result "[$text, $image,  $image]"), $image]" "[$(result "[$text, $no_image,  $no_image]"), $no_image]"
+  expect_content "$model" "[$document, $(result "[$document]")]" "[$no_document, $(result "[$no_document]")]"
+  expect_content "$model" "[$text, ${image%\}},$cached}]" "[$text, ${no_image%\}},$cached}]"
+  expect_content "$model" "[$(result '"type: image"'), $text]" "[$(result '"type: image"'), $text]"
+done
+
+for model in zai-org/GLM-5.3-Flash Qwen/Qwen4-35B-A3B; do
+  expect_content "$model" "[$image, $document, $(result "[$image, $document]")]" "[$image, $no_document, $(result "[$image, $no_document]")]"
+done
+
+history=$(request zai-org/GLM-5.3 false | jq -c --argjson image "$image" '.messages[0].content = [$image]')
+for _ in 1 2; do gw /v1/messages -o /dev/null -d "$history" || fail "repeated request failed"; done
+[[ $(requests | tail -n 2 | jq -r .body | sort -u | wc -l) == 1 ]] || fail "the same history gave two different bodies"
+
 before=$(count)
 code=$(gw /v1/messages/count_tokens -o "$ROOT/claude-count.out" -w '%{http_code}' -d "$(request claude-sonnet-5-5 false | jq -c 'del(.max_tokens, .stream)')") || true
 [[ $(count) == "$before" ]] || fail "claude-sonnet-5-5 count_tokens reached the upstream"
@@ -159,6 +204,8 @@ for stream in false true; do
   gw /v1/messages -o /dev/null -d "$(request claude-sonnet-4-6 "$stream")" || fail "claude-sonnet-4-6 request failed"
   [[ $(jq -r .headers.authorization <<<"$(last)") == "Bearer claude-account" ]] || fail "claude-sonnet-4-6 did not reach the Claude account"
 done
+blocks="[$image, $document, $(result "[$image, $document]")]"
+expect_content claude-sonnet-4-6 "$blocks" "$blocks"
 : >"$ROOT/requests.jsonl.fail"
 sent=$(count)
 

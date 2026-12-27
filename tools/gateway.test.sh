@@ -97,6 +97,7 @@ exclusions='oauth-excluded-models:
 cp -- "$STATE/config.yaml" "$ROOT/plain.yaml"
 export CLAUDE_GATEWAY_HETZNER_URL=https://inference.hetzner.com
 export CLAUDE_GATEWAY_HETZNER_MODELS="zai-org/GLM-5.3 zai-org/GLM-5.3-Flash Aleph-Alpha/Bienenelfe-1 Qwen/Qwen4-35B-A3B"
+export CLAUDE_GATEWAY_HETZNER_VISION_MODELS="zai-org/GLM-5.3-Flash Qwen/Qwen4-35B-A3B"
 gw start 2>"$ROOT/stderr"
 cmp -s -- "$ROOT/plain.yaml" "$STATE/config.yaml" || fail "config changed without a key file"
 [[ ! -s $ROOT/stderr ]] || fail "stderr without a key file"
@@ -106,7 +107,8 @@ CLAUDE_GATEWAY_HETZNER_KEY_FILE=$ROOT/absent gw start 2>"$ROOT/stderr" || fail "
 cmp -s -- "$ROOT/plain.yaml" "$STATE/config.yaml" || fail "config changed with an absent key file"
 grep -qxF -- "claude-gateway: $ROOT/absent is not readable; starting without the Hetzner upstream." "$ROOT/stderr" ||
   fail "absent key file message"
-! grep -q -- '^CLAUDE_GATEWAY_' "$ROOT/env" || fail "gateway variables reached cli-proxy-api"
+[[ $(grep -- '^CLAUDE_GATEWAY_' "$ROOT/env" | sort) == "CLAUDE_GATEWAY_HETZNER_MODELS=$CLAUDE_GATEWAY_HETZNER_MODELS
+CLAUDE_GATEWAY_HETZNER_VISION_MODELS=$CLAUDE_GATEWAY_HETZNER_VISION_MODELS" ]] || fail "gateway variables of cli-proxy-api"
 
 printf 'test-token-not-a-secret\n' >"$ROOT/hetzner-token"
 rm -f -- "$STATE/config.yaml"

@@ -118,6 +118,8 @@ run() {
     PATH="$PATH" \
     SSL_CERT_FILE="${SSL_CERT_FILE:-/etc/ssl/certs/ca-bundle.crt}" \
     NIX_SSL_CERT_FILE="${NIX_SSL_CERT_FILE:-/etc/ssl/certs/ca-bundle.crt}" \
+    CLAUDE_GATEWAY_HETZNER_MODELS="${CLAUDE_GATEWAY_HETZNER_MODELS:-}" \
+    CLAUDE_GATEWAY_HETZNER_VISION_MODELS="${CLAUDE_GATEWAY_HETZNER_VISION_MODELS:-}" \
     cli-proxy-api -config "$config" -local-model "$@"
 }
 

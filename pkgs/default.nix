@@ -56,6 +56,9 @@ let
     # Keys with a base-url forward count_tokens, since that upstream counts its own models' tokens.
     postPatch = ''
       cp -- ${models} internal/registry/models/models.json
+      cp -- ${./cliproxyapi/text_only_models.go} internal/runtime/executor/text_only_models.go
+      substituteInPlace internal/runtime/executor/claude_executor.go \
+        --replace-fail 'return sanitizeClaudeWebSearchDomains(sanitized)' 'return replaceUnreadableBlocks(sanitizeClaudeWebSearchDomains(sanitized), baseModel)'
       substituteInPlace cmd/server/main.go \
         --replace-fail 'misc.StartAntigravityVersionUpdater(context.Background())' "" \
         --replace-fail 'managementasset.StartAutoUpdater(context.Background(), configFilePath)' ""
@@ -91,6 +94,7 @@ let
       CLAUDE_GATEWAY_PORT = toString net.gatewayPort;
       CLAUDE_GATEWAY_HETZNER_URL = hetzner.baseUrl;
       CLAUDE_GATEWAY_HETZNER_MODELS = toString (builtins.attrNames hetzner.models);
+      CLAUDE_GATEWAY_HETZNER_VISION_MODELS = toString (builtins.attrNames (lib.filterAttrs (_: model: model.vision or false) hetzner.models));
     };
     text = builtins.readFile ../tools/gateway.sh;
   };

@@ -135,6 +135,7 @@ let
   };
 
   routing = import ./routing.nix;
+  visionAgents = lib.attrNames (lib.filterAttrs (_: route: (import ../lib/hetzner.nix).models.${route.model}.vision or false) routing.hetzner.agents);
 
   # settingsDefaults only reach a new settings.json, so the preset env pins the model. CLAUDE_CODE_SUBAGENT_MODEL
   # serves unrouted delegations (the plugin agents); haiku is pinned as aliases move with Claude Code releases.
@@ -181,6 +182,7 @@ in {
             ANTHROPIC_DEFAULT_SONNET_MODEL = routing.hetzner.subagentDefault.model;
             CLAUDE_CODE_AUTO_MODE_MODEL = routing.hetzner.classifier;
             CLAUDE_CODE_AUTO_MODE_SERVER = "0";
+            CLAUDE_ROUTING_NOTE = "Send work that needs to look at an image to an agent whose model sees images: ${lib.concatStringsSep ", " visionAgents}.";
           };
           passEnv = [ "CLAUDE_MAIN_EDITS" ];
           sessionLoop = "${hooks}/bin/claude-handoff-loop";
@@ -272,7 +274,11 @@ in {
             SubagentStop = [ { hooks = [ (command "claude-agents-state") ]; } ];
             SessionEnd = [ { hooks = [ (command "claude-agents-state") ]; } ];
             UserPromptSubmit = [ { hooks = [ (command "claude-handoff-resume") (command "claude-context-guard") (command "claude-agents-state") ]; } ];
-            SessionStart = [ { matcher = "startup|clear"; hooks = [ (command "claude-handoff-resume") (command "claude-graphify-update") ]; } ];
+            SessionStart = [
+              { matcher = "startup|clear"; hooks = [ (command "claude-handoff-resume") (command "claude-graphify-update") ]; }
+              # Only a preset that needs a note on its routes sets the variable.
+              { matcher = "startup|resume|clear|compact"; hooks = [ { type = "command"; command = ''printf %s "$CLAUDE_ROUTING_NOTE"''; timeout = 5; } ]; }
+            ];
             Stop = [ { hooks = [ (command "claude-handoff-restart") (command "claude-agents-state") ]; } ];
           };
           statusLine = {

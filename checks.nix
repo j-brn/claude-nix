@@ -322,6 +322,8 @@ in
       "a model variable is set outside the preset env";
     assert lib.assertMsg ((presets.hetzner.env.CLAUDE_CODE_AUTO_MODE_SERVER or null) == "0")
       "the hetzner preset env does not set CLAUDE_CODE_AUTO_MODE_SERVER=0";
+    assert lib.assertMsg (lib.hasInfix "designer" (presets.hetzner.env.CLAUDE_ROUTING_NOTE or "") && !(presets.anthropic.env ? CLAUDE_ROUTING_NOTE))
+      "the hetzner preset env, and only it, does not name the agents whose model sees images";
     assert lib.assertMsg ((alice.claude.settings.env.DO_NOT_TRACK or null) == "1")
       "settings.env no longer sets DO_NOT_TRACK";
     assert lib.assertMsg ((alice.claude.settings.idleCompaction or null) == false)
