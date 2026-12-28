@@ -2,7 +2,7 @@ use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use test_support::{Client, connect, read_head};
+use test_support::{Client, WAIT, connect, read_head, wait_until};
 
 use crate::fixture::{EMPTY_DAY, Hub, day, day_with};
 
@@ -76,5 +76,9 @@ fn a_failed_write_is_logged_with_its_day_and_machine() {
 
     assert_eq!(reply.status, 500);
     assert_eq!(reply.body, "internal error");
-    assert!(hub.stderr.text().contains(&line), "{}", hub.stderr.text());
+    assert!(
+        wait_until(|| hub.stderr.text().contains(&line), WAIT),
+        "{}",
+        hub.stderr.text()
+    );
 }
