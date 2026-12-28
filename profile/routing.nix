@@ -47,7 +47,7 @@
       editor = { model = "zai-org/GLM-5.3-Flash"; effort = "high"; };
       engineer = { model = "zai-org/GLM-5.3"; effort = "high"; };
       illustrator = { model = "zai-org/GLM-5.3-Flash"; effort = "high"; };
-      illustration-reviewer = { model = "zai-org/GLM-5.3-Flash"; effort = "high"; };
+      illustration-reviewer = { model = "Qwen/Qwen4-35B-A3B"; effort = "high"; };
       reviewer = { model = "zai-org/GLM-5.3"; effort = "high"; };
       ponytail-reviewer = { model = "zai-org/GLM-5.3"; effort = "high"; };
       security-reviewer = { model = "zai-org/GLM-5.3"; effort = "high"; };
