@@ -50,6 +50,23 @@ let
     touch "$out"
   '';
 
+  # The platform that loads the dashboard may refuse such keys as secrets, and only when it is applied.
+  dashboard = pkgs.runCommand "claude-usage.json" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    jq -r '
+      (paths as $p | $p[-1]
+        | select(type == "string" and (test("token|password|secret|datasourceid"; "i") or . == "renameByName" or . == "excludeByName"))
+        | "forbidden key: \($p | map(tostring) | join("."))"),
+      (if has("id") then "forbidden top-level key: id" else empty end),
+      (.panels[] | ., .targets[]? | select(has("datasource") | not) | "no datasource: \(.title // .refId)"),
+      (.. | objects | select(has("datasource")) | .datasource
+        | if type == "object" then .uid else . end
+        | select(. != "''${datasource}")
+        | "fixed or missing datasource uid: \(.)")
+    ' ${../dashboards/claude-usage.json} > problems
+    if [ -s problems ]; then cat problems >&2; exit 1; fi
+    install -m 644 ${../dashboards/claude-usage.json} "$out"
+  '';
+
   tokens = { alpha = "invented-token-alpha"; beta = "invented-token-beta"; };
 
   vmTest = pkgs.testers.runNixOSTest {
@@ -134,6 +151,7 @@ in {
   claude-usage-hub = usageHub;
   claude-gateway-stats = gatewayStats;
   claude-prices = claudePrices;
+  claude-usage-dashboard = dashboard;
   gateway-stats-prices-test = pricesTest;
   usage-hub-vm-test = vmTest;
 }
