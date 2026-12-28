@@ -2,7 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use jiff::Timestamp;
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use jiff::tz::Offset;
 use serde::{Deserialize, Serialize};
 
@@ -12,14 +12,19 @@ use crate::invalid::Invalid;
 /// The first day that has totals.
 pub const FIRST_DAY: Date = Date::constant(2026, 12, 1);
 
-/// The UTC date at `seconds` since the epoch.
-pub fn utc_date(seconds: Int53) -> Date {
+/// The UTC date and time at `seconds` since the epoch.
+pub fn utc_time(seconds: Int53) -> DateTime {
     let time = i64::try_from(u64::from(seconds))
         .ok()
         .and_then(|seconds| Timestamp::from_second(seconds).ok())
         .unwrap_or(Timestamp::MAX);
 
-    Offset::UTC.to_datetime(time).date()
+    Offset::UTC.to_datetime(time)
+}
+
+/// The UTC date at `seconds` since the epoch.
+pub fn utc_date(seconds: Int53) -> Date {
+    utc_time(seconds).date()
 }
 
 /// A UTC day from [`FIRST_DAY`] on, written like `2026-12-31`, which is safe as a file name.
@@ -31,6 +36,11 @@ impl DayName {
     /// The date of the day.
     pub fn date(self) -> Date {
         self.0
+    }
+
+    /// How many days `today` is after the day, negative for a later day.
+    pub fn age(self, today: Date) -> i64 {
+        today.duration_since(self.0).as_hours() / 24
     }
 
     /// Returns the day when it is at most one day after `today`.
@@ -130,6 +140,8 @@ mod tests {
         let new_year: DayName = "2027-01-01".parse().unwrap();
 
         assert!(first.is_ok());
+        assert_eq!(new_year.age(date(2027, 3, 1)), 59);
+        assert_eq!(new_year.age(date(2026, 12, 31)), -1);
         assert_eq!(before, Err(Invalid::DayTooEarly));
         assert_eq!(new_year.until_tomorrow(date(2026, 12, 31)), Ok(new_year));
         assert_eq!(

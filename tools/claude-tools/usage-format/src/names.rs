@@ -63,12 +63,31 @@ macro_rules! text_type {
     };
 }
 
+/// The valid text nearest to `text`: at most `max` characters, each that is not allowed replaced.
+fn fitted(text: &str, max: usize, allowed: fn(u8) -> bool, replacement: char) -> String {
+    if text.is_empty() {
+        return replacement.to_string();
+    }
+
+    text.chars()
+        .take(max)
+        .map(|c| match u8::try_from(c) {
+            Ok(b) if c.is_ascii() && allowed(b) => c,
+            _ => replacement,
+        })
+        .collect()
+}
+
 fn account_byte(b: u8) -> bool {
     matches!(b, b' '..=b'~') && !matches!(b, b'"' | b'\\')
 }
 
 fn limit_name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b" ._()-".contains(&b)
+}
+
+fn project_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_-".contains(&b)
 }
 
 fn made_of(text: &str, max: usize, allowed: fn(u8) -> bool) -> bool {
@@ -92,9 +111,7 @@ text_type! {
 text_type! {
     /// The name of a project, or [`OTHER`], [`UNKNOWN`] or [`AMBIGUOUS`].
     Project,
-    |text| [OTHER, UNKNOWN, AMBIGUOUS].contains(&text) || made_of(text, MAX_PROJECT_LEN, |b| {
-        b.is_ascii_alphanumeric() || b"_-".contains(&b)
-    })
+    |text| [OTHER, UNKNOWN, AMBIGUOUS].contains(&text) || made_of(text, MAX_PROJECT_LEN, project_byte)
 }
 
 text_type! {
@@ -112,9 +129,107 @@ text_type! {
     })
 }
 
+impl Account {
+    /// The label nearest to `text`: cut to its length, with `?` for each character that a label
+    /// cannot hold.
+    pub fn fit(text: &str) -> Self {
+        Self(fitted(text, MAX_ACCOUNT_LEN, account_byte, '?'))
+    }
+
+    /// The account that stands for all those not named.
+    pub fn other() -> Self {
+        Self(OTHER.to_owned())
+    }
+}
+
+impl Model {
+    /// The model called `name`, or [`OTHER`] when that is no valid name.
+    pub fn fit(name: &str) -> Self {
+        Self::new(name).unwrap_or_else(|_| Self::other())
+    }
+
+    /// The model that stands for all those not named.
+    pub fn other() -> Self {
+        Self(OTHER.to_owned())
+    }
+}
+
+impl Project {
+    /// The project whose name is the end of `name`, or [`OTHER`] when `name` has a character that
+    /// a project cannot hold.
+    pub fn fit(name: &str) -> Self {
+        if name.is_empty() || !name.bytes().all(project_byte) {
+            return Self::other();
+        }
+
+        Self(name[name.len().saturating_sub(MAX_PROJECT_LEN)..].to_owned())
+    }
+
+    /// The project that stands for all those not named.
+    pub fn other() -> Self {
+        Self(OTHER.to_owned())
+    }
+
+    /// The project of a session that belongs to none.
+    pub fn unknown() -> Self {
+        Self(UNKNOWN.to_owned())
+    }
+
+    /// The project of a session that matches more than one.
+    pub fn ambiguous() -> Self {
+        Self(AMBIGUOUS.to_owned())
+    }
+}
+
+impl LimitName {
+    /// The name nearest to `text`: cut to its length, with `_` for each character that a limit
+    /// name cannot hold.
+    pub fn fit(text: &str) -> Self {
+        Self(fitted(text, MAX_LIMIT_NAME_LEN, limit_name_byte, '_'))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fitted_name_is_valid() {
+        let long = "x".repeat(200);
+        let hostile = [
+            "",
+            "a\"b\\c",
+            "\u{1b}[2J",
+            "é\n",
+            "../..",
+            "(unknown)",
+            &long,
+        ];
+
+        for text in hostile {
+            let account = Account::fit(text);
+            let model = Model::fit(text);
+            let project = Project::fit(text);
+            let limit = LimitName::fit(text);
+
+            assert_eq!(Account::new(account.as_str()), Ok(account));
+            assert_eq!(Model::new(model.as_str()), Ok(model));
+            assert_eq!(Project::new(project.as_str()), Ok(project));
+            assert_eq!(LimitName::new(limit.as_str()), Ok(limit));
+        }
+
+        assert_eq!(Account::fit("a\"é b").as_str(), "a?? b");
+        assert_eq!(LimitName::fit("weekly/é").as_str(), "weekly__");
+        assert_eq!(Model::fit("claude-x[1m]"), Model::other());
+        assert_eq!(Project::fit("a.b"), Project::other());
+        assert_eq!(Project::fit("(unknown)"), Project::other());
+        assert_eq!(Project::fit(&format!("{long}-end")).as_str().len(), 60);
+        assert!(
+            Project::fit(&format!("{long}-end"))
+                .as_str()
+                .ends_with("-end")
+        );
+    }
 
     fn check<T>(new: fn(String) -> Result<T, Invalid>, max: usize, good: &[&str], bad: &[&str]) {
         assert!(new("a".repeat(max)).is_ok());

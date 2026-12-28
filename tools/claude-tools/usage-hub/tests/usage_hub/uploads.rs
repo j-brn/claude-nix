@@ -18,6 +18,7 @@ fn start_upload(client: &Client) -> TcpStream {
     let mut conn = connect(client.port);
 
     conn.write_all(head.as_bytes()).unwrap();
+
     conn
 }
 

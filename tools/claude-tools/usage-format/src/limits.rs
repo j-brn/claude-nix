@@ -4,13 +4,15 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::int53::Int53;
-use crate::invalid::Invalid;
+use crate::invalid::{Invalid, canonical};
 use crate::names::{Account, LimitName};
 
 /// The most accounts of a limits report.
 pub const MAX_REPORT_ACCOUNTS: usize = 20;
 /// The most limits of an account in a limits report.
 pub const MAX_LIMITS_PER_ACCOUNT: usize = 10;
+/// The age in seconds from which a limits report no longer tells anything.
+pub const MAX_REPORT_AGE: u64 = 20 * 60;
 
 /// How much of a limit is used, a whole number of percent from 0 to 1000.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -20,6 +22,11 @@ pub struct Percent(u16);
 impl Percent {
     /// The largest value.
     pub const MAX: Self = Self(1000);
+
+    /// The percentage nearest to `value`.
+    pub fn fit(value: f64) -> Self {
+        Self(value.round().clamp(0.0, f64::from(Self::MAX.0)) as u16)
+    }
 }
 
 impl TryFrom<u16> for Percent {
@@ -42,7 +49,9 @@ impl fmt::Display for Percent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limit {
+    /// The name of the limit.
     pub name: LimitName,
+    /// How much of it is used.
     pub percent: Percent,
     /// When the limit resets, in seconds since the epoch, `None` when that is unknown.
     // Without the attribute a missing key would read as null.
@@ -54,7 +63,9 @@ pub struct Limit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountLimits {
+    /// The label of the account.
     pub account: Account,
+    /// Its limits, each name once.
     pub limits: Vec<Limit>,
 }
 
@@ -105,15 +116,53 @@ impl LimitsReport {
         })
     }
 
+    /// Takes the limits fetched at `fetched_at`, in seconds since the epoch, and leaves out what
+    /// [`LimitsReport::new`] would refuse: all but the first of each name, and whatever comes
+    /// after a bound is reached.
+    pub fn fit(fetched_at: Int53, accounts: impl IntoIterator<Item = AccountLimits>) -> Self {
+        let mut fitted: Vec<AccountLimits> = Vec::new();
+
+        for AccountLimits { account, limits } in accounts {
+            let known = fitted.iter().position(|known| known.account == account);
+            let index = match known {
+                Some(index) => index,
+                None if fitted.len() == MAX_REPORT_ACCOUNTS => continue,
+                None => {
+                    fitted.push(AccountLimits {
+                        account,
+                        limits: Vec::new(),
+                    });
+
+                    fitted.len() - 1
+                }
+            };
+            let kept = &mut fitted[index].limits;
+
+            for limit in limits {
+                if kept.len() < MAX_LIMITS_PER_ACCOUNT
+                    && !kept.iter().any(|known| known.name == limit.name)
+                {
+                    kept.push(limit);
+                }
+            }
+        }
+
+        Self {
+            fetched_at,
+            accounts: fitted,
+        }
+    }
+
     /// Reads a report from its JSON.
     ///
     /// # Errors
     ///
-    /// When `json` has another shape or its accounts are refused by [`LimitsReport::new`].
+    /// When `json` has another shape, its accounts are refused by [`LimitsReport::new`], or it is
+    /// not in the form that serializing the report gives.
     pub fn parse(json: &[u8]) -> Result<Self, Invalid> {
         let report: Unchecked = serde_json::from_slice(json)?;
 
-        Self::new(report.fetched_at, report.accounts)
+        canonical(Self::new(report.fetched_at, report.accounts)?, json)
     }
 
     /// When the limits were fetched, in seconds since the epoch.
@@ -172,6 +221,48 @@ mod tests {
                 "{bad}"
             );
         }
+
+        for (from, to) in [
+            (
+                json,
+                r#"{"fetched_at":1,"accounts":[["a",[["l",1000,null]]]]}"#,
+            ),
+            (json, r#"{"accounts":[],"fetched_at":1}"#),
+            (":1,", ":1, "),
+            (r#""a""#, r#""\u0061""#),
+        ] {
+            let bad = json.replacen(from, to, 1);
+
+            assert_ne!(bad, json);
+            assert_eq!(
+                LimitsReport::parse(bad.as_bytes()),
+                Err(Invalid::NotCanonical),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fitted_report_is_within_every_bound() {
+        let fit = |accounts: Vec<AccountLimits>| {
+            let report = LimitsReport::fit(Int53::MAX, accounts);
+
+            assert_eq!(
+                LimitsReport::new(report.fetched_at, report.accounts.clone()).as_ref(),
+                Ok(&report)
+            );
+            report.accounts
+        };
+
+        assert_eq!(fit((0..25).map(|i| account(i, 0..1)).collect()).len(), 20);
+        assert_eq!(fit(vec![account(0, 0..15)])[0].limits.len(), 10);
+        assert_eq!(
+            fit(vec![account(0, 0..2), account(0, 1..3)]),
+            [account(0, 0..3)]
+        );
+        assert_eq!(Percent::fit(-3.0), Percent(0));
+        assert_eq!(Percent::fit(76.5), Percent(77));
+        assert_eq!(Percent::fit(1e300), Percent::MAX);
     }
 
     #[test]

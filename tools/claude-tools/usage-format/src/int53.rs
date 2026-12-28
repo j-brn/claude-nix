@@ -14,8 +14,15 @@ use crate::invalid::Invalid;
 pub struct Int53(u64);
 
 impl Int53 {
+    /// The value 1.
+    pub const ONE: Self = Self(1);
     /// The largest value, 2^53.
     pub const MAX: Self = Self(1 << 53);
+
+    /// The sum, or [`Int53::MAX`] when it is larger.
+    pub fn saturating_add(self, other: Self) -> Self {
+        Self(self.0.saturating_add(other.0)).min(Self::MAX)
+    }
 }
 
 impl TryFrom<u64> for Int53 {

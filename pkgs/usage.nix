@@ -1,8 +1,53 @@
 { pkgs, claude-tools }:
 let
   # Copied out of claude-tools, so the server does not carry the other tools.
-  usageHub = pkgs.runCommand "claude-usage-hub" { meta.mainProgram = "claude-usage-hub"; } ''
-    install -D -m 755 -- ${claude-tools}/bin/claude-usage-hub "$out/bin/claude-usage-hub"
+  programOnly = name: pkgs.runCommand name { meta.mainProgram = name; } ''
+    install -D -m 755 -- ${claude-tools}/bin/${name} "$out/bin/${name}"
+  '';
+
+  usageHub = programOnly "claude-usage-hub";
+  gatewayStats = programOnly "claude-gateway-stats";
+
+  # LiteLLM is under the MIT licence.
+  litellmPrices = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/BerriAI/litellm/57b259bf418b4c1b5b4fb3736365055bc7293c38/model_prices_and_context_window.json";
+    hash = "sha256-YDairlA3SVNGJoDO36QUoXK3RI4ikjAXyt7B7mK3JMM=";
+  };
+
+  # In pico-dollars per token: {<model>: {rates: {in, out, cr, cw}, tier: {above: <tokens>, rates} or null}}.
+  claudePrices = pkgs.runCommand "claude-prices.json" { nativeBuildInputs = [ pkgs.jq ]; } ''
+    jq --sort-keys '
+      def pico: . * 1e12 | round;
+      def rates($above):
+        .["input_cost_per_token" + $above] as $in
+        | {
+            in: $in,
+            out: .["output_cost_per_token" + $above],
+            cr: .["cache_read_input_token_cost" + $above],
+            cw: (.["cache_creation_input_token_cost_above_1hr" + $above] // (2 * $in))
+          }
+        | map_values(pico);
+      with_entries(
+        select((.key | startswith("claude-")) and .value.input_cost_per_token > 0 and .value.output_cost_per_token > 0)
+        | .value |= (
+            [keys[] | capture("^input_cost_per_token_above_(?<thousands>[0-9]+)k_tokens$").thousands] as $tiers
+            | if ($tiers | length) > 1 then error("more than one tier") else . end
+            | {
+                rates: rates(""),
+                tier: (if $tiers == [] then null else {above: ($tiers[0] | tonumber * 1000), rates: rates("_above_\($tiers[0])k_tokens")} end)
+              }))
+      | if has("claude-opus-5-6") then . else error("no price of claude-opus-5-6") end
+    ' ${litellmPrices} > "$out"
+  '';
+
+  # Fails when the price file and what the program reads of it drift apart.
+  pricesTest = pkgs.runCommand "gateway-stats-prices-test" { nativeBuildInputs = [ gatewayStats pkgs.jq ]; } ''
+    mkdir -p state/usage/raw projects
+    echo '{"auth":"a.json","model":"claude-opus-5-6","sid":"","in":1000,"out":1000,"cr":1000,"cw":1000,"un":0}' \
+      > state/usage/raw/2026-12-28.jsonl
+    claude-gateway-stats tick --state state --projects projects --prices ${claudePrices} --report report
+    jq -e '.rows[0].usd_micro == 32200' state/usage/rollup/local/2026-12-28.json
+    touch "$out"
   '';
 
   tokens = { alpha = "invented-token-alpha"; beta = "invented-token-beta"; };
@@ -87,5 +132,8 @@ let
   };
 in {
   claude-usage-hub = usageHub;
+  claude-gateway-stats = gatewayStats;
+  claude-prices = claudePrices;
+  gateway-stats-prices-test = pricesTest;
   usage-hub-vm-test = vmTest;
 }

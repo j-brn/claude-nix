@@ -112,9 +112,7 @@ impl Usage {
     }
 
     fn within(&self, day: DayName, days: i64) -> bool {
-        let age = self.today.duration_since(day.date()).as_hours() / 24;
-
-        (0..days).contains(&age)
+        (0..days).contains(&day.age(self.today))
     }
 
     /// Adds a covered day of `machine`.

@@ -6,11 +6,9 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
-use usage_format::{Account, Int53, Limit, LimitsReport, Machine};
+use usage_format::{Account, Int53, Limit, LimitsReport, MAX_REPORT_AGE, Machine};
 
 use crate::files::{self, Replacement, StoreError};
-
-const MAX_AGE_SECONDS: u64 = 20 * 60;
 
 struct Received {
     at: Int53,
@@ -89,7 +87,7 @@ fn newest<'a>(
 
             (fetched_at, &received.report)
         })
-        .filter(|(fetched_at, _)| u64::from(now) - u64::from(*fetched_at) <= MAX_AGE_SECONDS)
+        .filter(|(fetched_at, _)| u64::from(now) - u64::from(*fetched_at) <= MAX_REPORT_AGE)
         .collect();
     let mut current = BTreeMap::new();
 
