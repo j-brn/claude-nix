@@ -86,6 +86,10 @@ let
     '';
   };
 
+  # gateway.sh ends in main, so it stays last.
+  gatewaySource = lib.concatMapStrings builtins.readFile [ ../tools/gateway-limits.sh ../tools/gateway.sh ];
+  gatewayFile = pkgs.writeText "gateway.sh" gatewaySource;
+
   gatewayScript = pkgs.writeShellApplication {
     name = "claude-gateway";
     runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.jq pkgs.systemd pkgs.util-linux cliproxyapi ];
@@ -96,7 +100,7 @@ let
       CLAUDE_GATEWAY_HETZNER_MODELS = toString (builtins.attrNames hetzner.models);
       CLAUDE_GATEWAY_HETZNER_VISION_MODELS = toString (builtins.attrNames (lib.filterAttrs (_: model: model.vision or false) hetzner.models));
     };
-    text = builtins.readFile ../tools/gateway.sh;
+    text = gatewaySource;
   };
 
   agentSweepWorker = pkgs.writeShellApplication {
@@ -283,7 +287,7 @@ in {
   '';
 
   claude-gateway = pkgs.runCommand "claude-gateway-checked" { nativeBuildInputs = [ pkgs.jq pkgs.util-linux ]; } ''
-    ${pkgs.bash}/bin/bash ${../tools/gateway.test.sh} ${../tools/gateway.sh}
+    ${pkgs.bash}/bin/bash ${../tools/gateway.test.sh} ${gatewayFile}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe gatewayScript} "$out/bin/"
   '';
@@ -291,7 +295,7 @@ in {
   claude-gateway-wire = pkgs.runCommand "claude-gateway-wire-checked" {
     nativeBuildInputs = [ cliproxyapi pkgs.curl pkgs.jq pkgs.python3 ];
   } ''
-    ${pkgs.bash}/bin/bash ${../tools/gateway-wire.test.sh} ${../tools/gateway.sh} ${../tools/fake-upstream.py}
+    ${pkgs.bash}/bin/bash ${../tools/gateway-wire.test.sh} ${gatewayFile} ${../tools/fake-upstream.py}
     touch -- "$out"
   '';
 
