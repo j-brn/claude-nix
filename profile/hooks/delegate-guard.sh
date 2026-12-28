@@ -30,6 +30,6 @@ case "$path" in
   *.md | */.claude/* | */.codex/*) exit 0 ;;
 esac
 
-reason="Delegate guard: the main session does not edit code, configuration or tests itself. Delegate this change to the drone, editor or engineer agent, with the spec, the path ${path} and the checks it must run, then read the diff and verify the result yourself. Plan files, handoffs and markdown are the only files you may write. The user can lift this for a session by setting CLAUDE_MAIN_EDITS=allow."
+reason="Delegate guard: the main session does not edit code, configuration or tests itself. Delegate this change to the drone, editor or engineer agent, or to the illustrator agent for a logo, icon or illustration, with the spec, the path ${path} and the checks it must run, then read the diff and verify the result yourself. Plan files, handoffs and markdown are the only files you may write. The user can lift this for a session by setting CLAUDE_MAIN_EDITS=allow."
 
 deny "$reason"

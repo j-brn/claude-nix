@@ -17,6 +17,8 @@
       drone = { model = "claude-haiku-5-5"; effort = "low"; };
       editor = { model = "claude-sonnet-5-6"; effort = "medium"; };
       engineer = { model = "claude-opus-5-6[1m]"; effort = "high"; };
+      illustrator = { model = "claude-opus-5-6[1m]"; effort = "high"; };
+      illustration-reviewer = { model = "claude-sonnet-5-6"; effort = "medium"; };
       reviewer = { model = "claude-opus-5-6[1m]"; effort = "medium"; };
       ponytail-reviewer = { model = "claude-sonnet-5-6"; effort = "medium"; };
       security-reviewer = { model = "claude-opus-5-6[1m]"; effort = "medium"; };
@@ -44,6 +46,8 @@
       drone = { model = "Aleph-Alpha/Bienenelfe-1"; effort = "low"; };
       editor = { model = "zai-org/GLM-5.3-Flash"; effort = "high"; };
       engineer = { model = "zai-org/GLM-5.3"; effort = "high"; };
+      illustrator = { model = "zai-org/GLM-5.3-Flash"; effort = "high"; };
+      illustration-reviewer = { model = "zai-org/GLM-5.3-Flash"; effort = "high"; };
       reviewer = { model = "zai-org/GLM-5.3"; effort = "high"; };
       ponytail-reviewer = { model = "zai-org/GLM-5.3"; effort = "high"; };
       security-reviewer = { model = "zai-org/GLM-5.3"; effort = "high"; };

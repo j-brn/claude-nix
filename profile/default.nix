@@ -393,6 +393,16 @@ in {
             skills = [ "ponytail" ];
             hooks = builderHooks;
           };
+          illustrator = {
+            description = "Draws a logo, icon or illustration as a final SVG file in the project, for screen or print, and corrects it from its own renders at the target sizes. Use it instead of the editor or engineer agent for every new or changed graphic, except charts. Vector only.";
+            tools = [ "Read" "Edit" "Write" "Bash" "Grep" "Glob" ];
+            hooks = bashGuardHook;
+          };
+          illustration-reviewer = {
+            description = "Judges a logo, icon or illustration from renders at its target sizes: recognisable shape, small sizes, clean paths and valid SVG, cut lines, match with the brief. Use it for any change to a logo, icon or illustration; how a page looks goes to the design-reviewer agent. Read-only.";
+            tools = [ "Read" "Grep" "Glob" "Bash" ];
+            hooks = bashGuardHook;
+          };
           reviewer = {
             description = "Independent review of a diff against the repository's standards and the spec with the code-review skill. Use it for the code review of the quality gate. Read-only.";
             tools = [ "Read" "Grep" "Glob" "LSP" "Bash" ];
