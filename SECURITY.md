@@ -32,6 +32,8 @@ The jail narrows what a session can write. It does not control everything a host
 - The listener rule is absent for running jails while `claude-egress` is stopped, or after a failed first reload. It misses listeners in the root cgroup, and another table's `notrack` rule bypasses it.
 - Any jail can name any project that is open in the IDE under `claude.projectsDir`.
 - The IDE filter checks a path before the IDE opens it, so the target can change in between.
+- The `ssh -L` command of a review page opens its port on the other machine's loopback too, where only the token in the URL keeps other users out.
+- That command is output of a session, so read it before you run it on the other machine.
 
 ## GitLab MCP
 
@@ -145,8 +147,45 @@ The jail narrows what a session can write. It does not control everything a host
 - With `claude.gateway.default` on, every session without `CLAUDE_GATEWAY=0` gets the gateway's key file and shares the gateway's accounts.
 - The gateway does not keep providers apart. Any session with its key can use every signed-in account by model name, so a Hetzner session can reach Anthropic, and the reverse. Codex is also reachable through routes that take no model name, which send the session's data to that provider.
 - Claude model names go only to Claude accounts, with two exceptions: `claude-fable-5-dd-<reversed id>` is decoded to the model it encodes, and Codex's realtime route accepts any name that contains `realtime-preview`.
-- `claude-gateway reset` runs on the host only, but every jail, also of a gateway or Hetzner session, can read the org login's token in `~/.claude/.credentials.json` and could call the same endpoint. The usage and reset endpoints are undocumented and can change.
-- With `claude.gateway.watch.enable` or `claude.gateway.stats.enable` on, every jail can read `~/.local/state/claude-gateway/report`, the only part of the gateway's state bound for it. `limits.txt` is there only with `watch` and holds the emails, organization names, limits and grant ids of the signed-in accounts. The gateway can write that directory, so a compromised gateway can put its own files there, account tokens included.
-- `claude-gateway login` prints the provider tool's output without filtering control characters.
+- `claude-gateway reset` and `offer` run on the host only, but every jail, also of a gateway or Hetzner session, can read the org login's token in `~/.claude/.credentials.json` and could call the same endpoint. The usage and reset endpoints are undocumented and can change.
+- `claude-gateway login` runs the provider tool on the host, outside the gateway's sandbox, in a private directory that the gateway does not see.
+- Of what the tool writes there, only the new account file goes into the gateway's directory.
+- `login` prints the tool's output without filtering control characters.
+- During a login the gateway shares the loopback with the login's callback port, so a compromised one can put text on your terminal or take the port.
+- A Claude login uses PKCE, so a gateway that takes the port cannot redeem the code. The `antigravity` login has no such verifier. A compromised gateway that catches its redirect, also on the IPv6 loopback where the login does not listen, gets that Google account's tokens, and you see only a failed login. After a failed `antigravity` login, revoke the app's access in the Google account. The other providers use device flows without a callback.
+- A compromised gateway can delete, replace or add account files, and can make `login` and `key` fail.
 - Under the Hetzner preset a small model judges auto mode permissions, through an undocumented variable that an update may drop.
 - A session started without the jail launcher gets no preset variables, so no pinned models or routes.
+
+## Usage report and statistics
+
+- With `claude.gateway.watch.enable` or `claude.gateway.stats.enable` on, every session can read `~/.local/state/claude-gateway-report`.
+- `limits.txt` there, from `watch`, holds the accounts' emails, organization names, limits and reset grant ids.
+- `stats.txt` there, from `stats`, holds emails, model and project names, token sums and estimated costs. Where two accounts share an email it also holds the organization, and for an account without a unique label the name of its account file.
+- With `claude.gateway.stats.push`, `stats.txt` also covers the other machines and names them.
+- Reading the reports calls no provider. A jail cannot open or confirm the reset offer.
+- A jail with the gateway's key can use up the accounts' quota and so bring about the offer. Using a reset still takes your choice.
+- A project name spells out the path of the directory the session started in, cut to 60 characters.
+- With `claude.gateway.stats.push`, the service gets for each day the account labels (usually the email), models, project names, token counts, call counts and estimated costs. With `watch` on too, it also gets the account labels with their limit names, percentages and reset times.
+- A jail chooses project names, since it can create directories under `~/.claude/projects`.
+- A session can send another session's id with its calls and so book its tokens on that session's project.
+- The gateway cannot see the report directory. It writes `~/.local/state/claude-gateway` and `claude-gateway-usage`, so a compromised gateway can fake the usage data.
+- The names and numbers in the reports come from files the gateway writes, so a compromised one can still pass text to every session, account tokens included.
+- A compromised gateway can read what your user can read below `/run`, outside `/run/user`.
+- The push token is hidden from the gateway, but a copy that a new secrets generation puts below `/run` while the gateway runs is readable.
+- `claude-gateway usage`, `offer` and `reset` follow links among the account files, which the gateway writes. A token found that way goes only to `api.anthropic.com`.
+- A FIFO among the account files makes these commands hang.
+- A jail can replace `~/.claude/projects` with a link, which the statistics unit follows. A directory there that holds a `<session id>.jsonl` of a recorded session then gives its name to the report. No content is read.
+- F6 runs `claude-gateway offer` on the host with your rights.
+- The watch unit connects to the tmux sockets in `$XDG_RUNTIME_DIR/claude-tmux` and `claude-task/*` to show the notice. Whoever controls that unit can run commands with your rights through them.
+- A process that can create a socket in those directories gets the watch unit's connection. A jail cannot reach them.
+
+## Usage service
+
+- A compromised machine can write only its own days, but it can read every machine's totals.
+- It can also report false limits for any account, since the newest report wins.
+- A compromised service sees the tokens presented to it.
+- It can send a machine false days of the others, and false days of the machine itself where that has none, as after a reinstall.
+- A compromised service or other machine can put text of its choice into account names in the report every session reads.
+- Machines check what they download and only display it. The reset offer uses only its own requests to the provider.
+- The metrics listener needs no token and shows account emails and project names.

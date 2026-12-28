@@ -6,9 +6,10 @@ The jail is configured through `claude.*` options. [SECURITY.md](SECURITY.md) li
 ## Flake outputs
 
 - `homeModules.default`: the jailed `claude` and its host services.
-- `homeModules.profile`: the same, plus instructions, agents, skills, hooks and settings.
+- `homeModules.profile`: the same, plus instructions, agents, skills, hooks and settings. Among the agents, `illustrator` draws logos, icons and illustrations as SVG files and `illustration-reviewer` judges them from renders.
 - `nixosModules.default`: the egress filter and the rootless docker daemon.
-- `packages`, `checks` and `devShells` for `x86_64-linux`.
+- `nixosModules.usage-hub`: the [usage service](#usage-service), `services.claude-usage-hub`. It does not need `claude.enable`, and it sets `package` to this flake's `claude-usage-hub`.
+- `packages`, `checks` and `devShells` for `x86_64-linux`. `claude-usage-dashboard` among the packages is the [Grafana dashboard](#dashboard).
 - `lib.crane-cargo.x86_64-linux`: the build plan and compiled bases that the `crane-cargo` command reads.
 
 The home module needs the NixOS module, which provides the egress filter.
@@ -20,10 +21,13 @@ Keep your user and its groups out of `nix.settings.trusted-users`, since the jai
 - `claude`: starts Claude Code in the jail.
 - `claude-meta [<task> [<repo>...]]`: starts a task across several repositories; `--from <handoff>` plans from a handoff, `--list` lists tasks, `--clear` deletes finished ones (needs `claude.task.enable`, which the profile sets).
 - `claude-attach [<word>]`, `claude-attach <task> <session>`: lists the running sessions, also over SSH, and attaches to the number you enter. It also lists the jobs of all repositories; a job's number follows its log, and Ctrl-C returns to the list while the job goes on. `<word>`, the start of a repository, task or job name, or a task id or socket pid, narrows the list, and a single running session or job opens at once. `prompt` marks a session where a host prompt waits; `working` and `idle` are guesses.
-- `claude-gateway login [claude|codex|antigravity|kimi|kimi-ai|xai]`: signs the model gateway in to a provider, `claude` by default.
+- `claude-gateway login [claude|codex|antigravity|kimi|kimi-ai|xai]`: signs the model gateway in to a provider, `claude` by default. It writes the account file anew, so keys you set there by hand, such as `disabled`, are gone after a renewal.
 - `claude-gateway usage`: prints account limits and the usage resets of Claude accounts.
 - `claude-gateway reset <account> [<grant>]`: uses up one usage reset for good, after you confirm it in a terminal. `<account>` is the account name `usage` shows, or an email that only one account has.
-- `claude-gateway key`: creates the gateway's client key without a login.
+- `claude-gateway key`: creates the gateway's client key without a login. It also replaces a key file that is malformed, a link, or has a second hard link. After it replaced the key of a running gateway, run `systemctl --user try-restart claude-gateway`, or the gateway refuses new sessions.
+- `claude-gateway watch`: reads the account limits once and writes the report, as the timer of `claude.gateway.watch.enable` does.
+- `claude-gateway offer`: in a host terminal, shows the usage resets that help now and uses the one you pick, as F6 does.
+- `claude-gateway stats [today|7d|30d|all] [--by account|model|project]`: prints the [token statistics](#usage-report-reset-offer-and-statistics), of 7 days by default. Without `--by` there is a table for each of the three.
 - `agent-sweep [--dry-run] <dir>`: reclaims disk space from idle worktrees and unused cargo output under `<dir>`; a timer also runs it hourly on `claude.projectsDir`. It leaves the repository of a running job or an open session alone ([Jobs](#jobs)).
 - `host-run --reason '<what it does and what for>' '<command>'`: inside the jail, runs a command on the host after you approve it; the reason is 10 to 120 printable ASCII characters.
 - `jail-job start --name <name> --reason '<what it does and what for>' '<command>'`, `jail-job list`, `jail-job logs <name> [-n N]`, `jail-job stop <name>`: inside the jail, runs work that outlives the session, such as a model training, after you approve `start` on the host ([Jobs](#jobs)).
@@ -41,7 +45,7 @@ A `claude` or `claude-meta` started in a terminal runs in a private tmux.
 - In `claude-meta`, F10 shows or hides the task panel, F12 steps through the child sessions and F11 returns. F9 in a child's view opens that child's shell.
 - A host prompt shows in an attached terminal and moves to the one that attached last. With none attached it waits, within `claude.jail.promptTimeout`. A prompt taller than the terminal scrolls with the arrow and page keys, and can be approved only once its last row is on screen.
 
-With `CLAUDE_PROMPT=dialog` or `claude.jail.promptMode = "dialog"`, or when stdin, stdout or stderr is not a terminal, a `claude` or `claude-meta` gets no tmux of its own: it ends with its terminal, is not listed and has no F7, F8 or F9. Child sessions always run in the task's tmux.
+With `CLAUDE_PROMPT=dialog` or `claude.jail.promptMode = "dialog"`, or when stdin, stdout or stderr is not a terminal, a `claude` or `claude-meta` gets no tmux of its own: it ends with its terminal, is not listed, has no F6, F7, F8 or F9 and does not show the notice of the reset offer. Child sessions always run in the task's tmux.
 
 ## Jobs
 
@@ -98,6 +102,95 @@ CLAUDE_PRESET=hetzner claude
 ```
 
 Restart `claude-gateway` when the token changes.
+
+## Usage report, reset offer and statistics
+
+All of this is off by default and concerns the accounts and calls of `claude-gateway`. [SECURITY.md](SECURITY.md#usage-report-and-statistics) lists what it opens to sessions.
+
+### Setup
+
+In the Home Manager configuration:
+
+```nix
+claude.gateway = {
+  watch.enable = true;
+  stats.enable = true;
+  stats.push = {
+    url = "https://usage.example.com";
+    tokenFile = "/run/agenix/claude-usage-token";
+  };
+};
+```
+
+- `watch` and `stats` work without each other. `push` needs `stats.enable` and a [usage service](#usage-service).
+- After switching, run `systemctl --user try-restart claude-gateway` and start new sessions. The timers run every 5 minutes, only while the gateway runs.
+- The state is in `~/.local/state/claude-gateway-{usage,stats,report,limits}`. systemd creates these below the user manager's `XDG_STATE_HOME`, so leave that at its default.
+- Every session can read the report in `claude-gateway-report`. With the profile, `/limits` in a session prints it without an approval.
+
+### Reset offer
+
+- It comes with `claude.gateway.watch.enable`. Once every Claude account is at 90 % or more of a limit and a usage reset would help, the terminals of the sessions show a notice, again every 5 minutes until you open the offer. After that it comes back when another limit reaches 90 % or the usable resets change. It stops by itself when the condition no longer holds.
+- F6 in a session's tmux opens the choice on the host, with the best reset preselected. Up and Down choose, Enter uses the reset after a second without a key, Esc closes. A used reset cannot be taken back.
+- The limits come from an undocumented endpoint. After an HTTP 429 the timer and F6 leave it alone for 30 minutes, so the report stays as it is and F6 offers nothing.
+
+### Statistics
+
+- Only calls through the gateway count.
+- Days are in UTC, and sums are by account, model and project. A project is named after the session's directory under `~/.claude/projects`, which spells out its path, and a session can influence it.
+- Costs are estimates at API prices. Cache writes count at the 1-hour price, so an estimate is rather too high, and tokens of unknown kind count at the input price. Only Claude models have prices. `?` means no known price; `>=` means a part has no known price and is not included.
+- The token file of `push` is read at every run and holds the token on one line.
+- After you rename a machine in the service's `tokenHashes`, the other machines keep the copy under the old name and count those days twice. Remove `~/.local/state/claude-gateway-stats/rollup/peers/<old-name>` on each of them. If the old name stays in `tokenHashes`, the renamed machine also gets it back as another machine.
+- A machine reinstalled in the middle of a day replaces that day's larger total on the service with what it has counted since.
+- A machine keeps the days of at most 15 other machines. When it needs room, it removes one that the service no longer lists.
+
+## Usage service
+
+The service stores the daily sums and account limits of several machines, gives each machine the others' sums and serves metrics for Prometheus.
+
+### Setup
+
+Make a token for each machine and print its hash, here for `laptop`:
+
+```sh
+(umask 077; nix run nixpkgs#openssl -- rand -hex 32 > laptop.token)
+tr -d '\n' < laptop.token | sha256sum | cut -d' ' -f1
+```
+
+Store the token as the secret that `claude.gateway.stats.push.tokenFile` names on that machine, and delete `laptop.token`. The hash covers the token without its newline.
+
+In the NixOS configuration of the server:
+
+```nix
+imports = [ inputs.claude-nix.nixosModules.usage-hub ];
+services.claude-usage-hub = {
+  enable = true;
+  port = 8123;
+  metricsPort = 8124;
+  tokenHashes.laptop = "<hash>";
+};
+```
+
+- The service speaks plain HTTP, on loopback unless `listenAddress` says otherwise. Put an HTTPS proxy in front of `port` that accepts request bodies of 1 MiB and does not redirect.
+- `metricsAddress` and `metricsPort` are a second listener without a token, for Prometheus only. It serves `/metrics`.
+- Per window, the metrics keep the 20 largest accounts of each machine, the 15 largest models and the 20 largest projects, and add up the rest as `(other)`.
+- The service needs no backup for the sums: each machine uploads again the days of its own that are missing.
+
+### Dashboard
+
+This prints the path of the dashboard's JSON file, to import into Grafana:
+
+```sh
+nix build --no-link --print-out-paths github:j-brn/claude-nix#claude-usage-dashboard
+```
+
+It asks for the Prometheus data source through its `datasource` variable.
+
+## Review pages over SSH
+
+`/human-review` and the `design-review` helper print an `ssh -N -L <port>:127.0.0.1:<port> <host>` command beside the page's URL.
+
+- For a browser on another machine, run the command there and open the URL unchanged.
+- `<host>` is this machine's hostname. Use the name under which you reach it.
 
 ## Memory sync
 
