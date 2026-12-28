@@ -52,6 +52,8 @@ let
       hash = "sha256-QS/Vf0Y0+tk4pANrCfwS957h6wrPMFIZ0nCqCPld95o=";
     };
     vendorHash = "sha256-r3yWkdMcM40G9jV7MxW/qNv3E9WrHavFilW24quEf+8=";
+    # Without cgo the binary has no plugin loader.
+    env.CGO_ENABLED = 0;
     # Callbacks bind to loopback; the updater and panel download are cut, so no setting enables them.
     # Keys with a base-url forward count_tokens, since that upstream counts its own models' tokens.
     postPatch = ''
@@ -85,6 +87,7 @@ let
         -o cli-proxy-api ./cmd/server
     '';
     installPhase = ''
+      grep -qF 'plugin loading requires cgo' cli-proxy-api || { echo "cli-proxy-api can load plugins" >&2; exit 1; }
       install -Dm755 -- cli-proxy-api "$out/bin/cli-proxy-api"
     '';
   };

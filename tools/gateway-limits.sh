@@ -225,20 +225,39 @@ store() {
     sync -- "${1%/*}"
 }
 
-# Writes the names of all accounts, also disabled ones, for the usage statistics. An unreadable file gives its stem alone.
-write_accounts() {
-  local f stem row accounts=''
+# Prints a file that the sandboxed gateway can replace, without following a link or waiting for a FIFO.
+read_state() {
+  dd iflag=nofollow,nonblock status=none if="$1"
+}
 
-  for f in "$STATE"/auth/*.json; do
+# Changes to a directory below $STATE and creates it if needed; fails when it is a link. For use in a subshell.
+enter_state() {
+  local real
+
+  real=$(cd -P -- "$STATE" && pwd -P) || return
+  { mkdir -p -- "$STATE/$1" && cd -P -- "$STATE/$1"; } || return
+  # The gateway can swap in a link at any time. bash's own pwd only repeats what cd resolved before it went there.
+  [[ $(env pwd -P) == "$real/$1" ]] || {
+    err "claude-gateway: $STATE/$1 is a link; remove it."
+    return 1
+  }
+}
+
+# Writes the names of all accounts, also disabled ones, for the usage statistics. An unreadable file gives its stem alone.
+write_accounts() (
+  accounts=''
+  enter_state auth || exit
+
+  for f in ./*.json; do
     [[ -e $f ]] || continue
-    stem=${f##*/} stem=${stem%.json}
-    row=$(jq -e --arg stem "$stem" "$JQ_LIB"'{$stem} + ({type, email, organization: .organization_name} | map_values(. // "" | clean))' "$f" 2>/dev/null) ||
-      row=$(jq -n --arg stem "$stem" '{$stem, type: "", email: "", organization: ""}') || return
+    name=${f##*/} name=${name%.json}
+    row=$(read_state "$f" 2>/dev/null | jq -e --arg stem "$name" "$JQ_LIB"'{$stem} + ({type, email, organization: .organization_name} | map_values(. // "" | clean))' 2>/dev/null) ||
+      row=$(jq -n --arg stem "$name" '{$stem, type: "", email: "", organization: ""}') || exit
     accounts+=$row
   done
-  accounts=$(jq -cs . <<<"$accounts") || return
+  accounts=$(jq -cs . <<<"$accounts") || exit
   store "$USAGE_DIR/accounts.json" "$accounts"
-}
+)
 
 unknown_result() {
   err "claude-gateway: $1"
@@ -280,13 +299,7 @@ pick_grant() {
 take_back() (
   trigger=./$1.json
 
-  real=$(cd -P -- "$STATE" && pwd -P) || exit
-  { mkdir -p -- "$STATE/takeback" && cd -P -- "$STATE/takeback"; } || exit
-  # The gateway can swap in a link at any time. bash's own pwd only repeats what cd resolved before it went there.
-  [[ $(env pwd -P) == "$real/takeback" ]] || {
-    err "claude-gateway: $STATE/takeback is a link; remove it."
-    exit 1
-  }
+  enter_state takeback || exit
   { rm -f -- "$trigger" && dd conv=excl status=none of="$trigger" </dev/null; } || exit
   trap 'rm -f -- "$trigger"' EXIT
 

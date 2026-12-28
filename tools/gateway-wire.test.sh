@@ -43,6 +43,13 @@ KEY=$(<"$HOME/.local/state/claude-gateway/api-key")
 readonly KEY
 jq -n --arg url "http://127.0.0.1:$upstream_port" '{type: "antigravity", email: "a@example.com", access_token: "antigravity-token",
   refresh_token: "x", project_id: "p", expired: "2099-01-01T00:00:00Z", base_url: $url}' >"$HOME/.local/state/claude-gateway/auth/antigravity-a@example.com.json"
+
+# The proxy reads .env from its working directory, which login must keep out of the gateway's state.
+printf '%s\n' "GITSTORE_GIT_URL=$ROOT/none.git" "GITSTORE_LOCAL_PATH=$ROOT/planted" >"$HOME/.local/state/claude-gateway/.env"
+! timeout 20 bash "$GATEWAY" login kimi >"$ROOT/gateway.log" 2>&1 || fail "a login without its provider succeeded"
+[[ ! -e $ROOT/planted ]] || fail "login took settings from a planted .env"
+rm -- "$HOME/.local/state/claude-gateway/.env"
+
 gw() {
   local path=$1
   shift

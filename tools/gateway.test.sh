@@ -7,16 +7,20 @@ GATEWAY=$1
 ROOT=$(mktemp -d)
 readonly GATEWAY ROOT
 trap 'rm -rf -- "$ROOT"' EXIT
-export HOME=$ROOT/home CLAUDE_GATEWAY_PORT=18317 LEAK=x
+export HOME=$ROOT/home XDG_RUNTIME_DIR=$ROOT/run CLAUDE_GATEWAY_PORT=18317 LEAK=x
 export SHELL=$BASH CLAUDE_GATEWAY_CLAUDE_VERSION=9.8.7
 export PATH=$ROOT/bin:$PATH
 readonly STATE=$HOME/.local/state/claude-gateway
-mkdir -p -- "$HOME" "$ROOT/bin"
+mkdir -p -- "$HOME" "$XDG_RUNTIME_DIR" "$ROOT/bin"
 cat >"$ROOT/bin/cli-proxy-api" <<EOF
 #!$BASH
 printf '%s\n' "\$@" >'$ROOT/argv'
 env >'$ROOT/env'
-[[ "\$*" != *-login* || ! -e '$ROOT/account' ]] || cat -- '$ROOT/account' >'$STATE/auth/new.json'
+[[ "\$*" == *-login* ]] || exit 0
+pwd -P >'$ROOT/login-dir'
+auth=\$(sed -n 's/^auth-dir: "\(.*\)"$/\1/p' "\$2")
+printf '%s\n' "\$auth" >'$ROOT/login-auth'
+[[ ! -e '$ROOT/account' ]] || cat -- '$ROOT/account' >"\$auth/new.json"
 EOF
 cat >"$ROOT/bin/systemctl" <<EOF
 #!$BASH
@@ -25,28 +29,36 @@ printf '%s\n' "\$*" >>'$ROOT/systemctl-argv'
 EOF
 chmod +x -- "$ROOT/bin/cli-proxy-api" "$ROOT/bin/systemctl"
 
-gw() { bash "$GATEWAY" "$@"; }
+gw() { timeout 20 bash "$GATEWAY" "$@"; }
 fail() {
   printf '%s\n' "FAIL: $*" >&2
   exit 1
 }
+
+login_dir_gone() { [[ -z $(ls -A -- "$XDG_RUNTIME_DIR") ]] || fail "$1 left its temporary directory"; }
 
 ! gw start 2>/dev/null || fail "start without a key succeeded"
 [[ ! -e $STATE/api-key ]] || fail "start created a key"
 
 printf '{"type": "claude", "access_token": "1"}' >"$ROOT/account"
 gw login
+login_dir_gone "a login"
 
 for d in "$STATE" "$STATE/auth" "$STATE/home"; do
   [[ $(stat -c %a -- "$d") == 700 ]] || fail "mode of $d"
 done
 
-for f in api-key login.yaml; do
+for f in api-key auth/new.json; do
   [[ $(stat -c %a -- "$STATE/$f") == 600 ]] || fail "mode of $f"
 done
+[[ $(<"$STATE/auth/new.json") == "$(<"$ROOT/account")" ]] || fail "content of the saved account"
+login_dir=$(<"$ROOT/login-dir")
+[[ $login_dir == "$XDG_RUNTIME_DIR"/* ]] || fail "login ran in $login_dir"
+grep -qxF -- "HOME=$login_dir/home" "$ROOT/env" || fail "home directory of login"
+[[ $(<"$ROOT/login-auth") == "$login_dir/auth" ]] || fail "account directory of login"
 key=$(<"$STATE/api-key")
 [[ $key =~ ^[0-9a-f]{64}$ ]] || fail "key format"
-[[ $(<"$ROOT/argv") == "-config"$'\n'"$STATE/login.yaml"$'\n'"-local-model"$'\n'"-claude-login"$'\n'"-no-browser" ]] || fail "login argv"
+[[ $(<"$ROOT/argv") == "-config"$'\n'"$login_dir/config.yaml"$'\n'"-local-model"$'\n'"-claude-login"$'\n'"-no-browser" ]] || fail "login argv"
 [[ $(<"$ROOT/systemctl-argv") == "--user try-restart claude-gateway" ]] || fail "login did not restart the gateway once"
 
 printf 'running config\n' >"$STATE/config.yaml"
@@ -63,20 +75,17 @@ done
 [[ $(<"$STATE/api-key") == "$key" ]] || fail "a later login changed the key"
 
 : >"$ROOT/systemctl-argv"
-! gw login xai 2>"$ROOT/stderr" || fail "a login that saved the same account again succeeded"
+! gw login codex 2>"$ROOT/stderr" || fail "a login that saved another provider's account succeeded"
 grep -qF -- 'added or renewed no account' "$ROOT/stderr" || fail "message of a login without an account"
-! gw login codex 2>/dev/null || fail "a login that saved another provider's account succeeded"
-mtime=$(stat -c %y -- "$STATE/auth/new.json")
+login_dir_gone "a failed login"
 rm -- "$ROOT/account"
 ! gw login xai 2>/dev/null || fail "a login that saved nothing succeeded"
 ! gw login gemini 2>/dev/null || fail "login accepted an unknown provider"
 [[ ! -s $ROOT/systemctl-argv ]] || fail "a failed login restarted the gateway"
 printf '{"type": "xai", "access_token": "renewed"}' >"$ROOT/account"
-sed -i -- "\$a touch -d '$mtime' -- '$STATE/auth/new.json'" "$ROOT/bin/cli-proxy-api"
 : >"$ROOT/systemctl-fails"
-gw login xai 2>"$ROOT/stderr" || fail "a renewed account with the same mtime, or a failed restart, failed the login"
+gw login xai 2>"$ROOT/stderr" || fail "a failed restart failed the login"
 grep -qF -- 'not restarted' "$ROOT/stderr" || fail "message of a failed restart"
-sed -i -- '$d' "$ROOT/bin/cli-proxy-api"
 rm -- "$ROOT/systemctl-fails" "$STATE/auth/new.json"
 [[ $(<"$STATE/config.yaml") == "running config" ]] || fail "login changed the running gateway's config"
 
@@ -199,6 +208,62 @@ printf '{"type": "kimi", "access_token": "tok-kimi"}' >"$ROOT/account"
 gw login kimi
 [[ $(<"$STATE-usage/accounts.json") == "$expected,"'{"stem":"new","type":"kimi","email":"","organization":""}]' ]] ||
   fail "accounts.json after a login: $(<"$STATE-usage/accounts.json")"
+
+# The sandboxed gateway can put links, FIFOs and other files anywhere below its state directory.
+mkdir -- "$ROOT/victims" "$ROOT/victims/empty"
+printf 'mine\n' >"$ROOT/victims/plain"
+printf '%s\n' "$key" >"$ROOT/victims/key"
+printf '{"type": "claude", "email": "victim@example.com"}' >"$ROOT/victims/account.json"
+cp -r -- "$ROOT/victims" "$ROOT/kept"
+victims() { diff -r -- "$ROOT/kept" "$ROOT/victims" >&2 || fail "$1 changed a file outside the state directory"; }
+own_key() { [[ ! -L $STATE/api-key && $(stat -c '%h %a' -- "$STATE/api-key") == "1 600" && $(<"$STATE/api-key") =~ ^[0-9a-f]{64}$ ]] || fail "$1 kept the planted key"; }
+printf '{"type": "claude", "access_token": "3"}' >"$ROOT/account"
+
+ln -sf -- "$ROOT/victims/key" "$STATE/api-key"
+! gw start 2>/dev/null || fail "start read the key through a link"
+for command in key login; do
+  for target in plain key; do
+    ln -sf -- "$ROOT/victims/$target" "$STATE/api-key"
+    gw "$command" || fail "$command with a link at api-key failed"
+    victims "$command with a link at api-key"
+    own_key "$command with a link at api-key"
+  done
+done
+rm -- "$STATE/api-key"
+mkfifo -- "$STATE/api-key"
+gw key || fail "key with a FIFO at api-key failed"
+[[ -f $STATE/api-key ]] || fail "key kept a FIFO at api-key"
+ln -f -- "$STATE/api-key" "$ROOT/second-link"
+gw key
+own_key "key with a second link to api-key"
+
+ln -sf -- "$ROOT/victims/plain" "$STATE/login.yaml"
+gw login
+victims "login with a link at login.yaml"
+ln -sf -- "$ROOT/victims/account.json" "$STATE/auth/new.json"
+gw login
+victims "login with a link at an account file"
+[[ ! -L $STATE/auth/new.json && $(<"$STATE/auth/new.json") == "$(<"$ROOT/account")" ]] || fail "login did not replace a link at an account file"
+
+ln -sf -- "$ROOT/victims/account.json" "$STATE/auth/new.json"
+mkfifo -- "$STATE/auth/pipe.json"
+CLAUDE_GATEWAY_STATS=1 gw start || fail "start with a link and a FIFO as account files failed"
+[[ $(<"$STATE-usage/accounts.json") == "$expected,"'{"stem":"new","type":"","email":"","organization":""},{"stem":"pipe","type":"","email":"","organization":""}]' ]] ||
+  fail "accounts.json with a link and a FIFO as account files: $(<"$STATE-usage/accounts.json")"
+rm -- "$STATE/auth/new.json" "$STATE/auth/pipe.json"
+
+mv -- "$STATE/auth" "$ROOT/auth"
+ln -s -- "$ROOT/victims/empty" "$STATE/auth"
+! gw login 2>"$ROOT/stderr" || fail "login with a link at auth succeeded"
+victims "login with a link at auth"
+grep -qxF -- "claude-gateway: $STATE/auth is a link; remove it." "$ROOT/stderr" || fail "message of login with a link at auth"
+ln -sfn -- "$ROOT/victims" "$STATE/auth"
+rm -- "$ROOT/argv"
+CLAUDE_GATEWAY_STATS=1 gw start 2>/dev/null || fail "start with a link at auth failed"
+[[ -e $ROOT/argv ]] || fail "gateway did not run with a link at auth"
+! grep -qF -- victim@example.com "$STATE-usage/accounts.json" || fail "accounts.json names an account behind a link at auth"
+rm -- "$STATE/auth"
+mv -- "$ROOT/auth" "$STATE/auth"
 
 mkdir -- "$STATE-usage/accounts.json.tmp"
 rm -- "$ROOT/argv"

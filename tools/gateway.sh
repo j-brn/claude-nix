@@ -2,10 +2,9 @@
 # Holds the config, login and commands; gateway-limits.sh and gateway-offer.sh are joined in front of it.
 
 write_config() {
-  local config=$1 key token='' url models file=${CLAUDE_GATEWAY_HETZNER_KEY_FILE:-}
+  local config=$1 auth=$2 key token='' url models file=${CLAUDE_GATEWAY_HETZNER_KEY_FILE:-}
 
-  key=$(<"$STATE/api-key")
-  [[ $key =~ ^[0-9a-f]{64}$ ]] || {
+  { key=$(read_state "$STATE/api-key") && [[ $key =~ ^[0-9a-f]{64}$ ]]; } || {
     err "claude-gateway: $STATE/api-key is malformed."
     exit 1
   }
@@ -30,7 +29,7 @@ write_config() {
     '  disable-control-panel: true' \
     '  disable-auto-update-panel: true' \
     'ws-auth: true' \
-    "auth-dir: \"$STATE/auth\"" \
+    "auth-dir: \"$auth\"" \
     'api-keys:' \
     "  - \"$key\"" \
     'debug: false' \
@@ -67,35 +66,41 @@ write_config() {
 }
 
 run() {
-  local config=$1 stats=()
+  local dir=$1 stats=()
 
   shift
   [[ ${CLAUDE_GATEWAY_STATS:-} != 1 ]] || stats=(CLAUDE_GATEWAY_STATS=1)
-  cd -- "$STATE" || exit
+  cd -- "$dir" || exit
   exec env -i \
-    HOME="$STATE/home" \
+    HOME="$dir/home" \
     PATH="$PATH" \
     SSL_CERT_FILE="${SSL_CERT_FILE:-/etc/ssl/certs/ca-bundle.crt}" \
     NIX_SSL_CERT_FILE="${NIX_SSL_CERT_FILE:-/etc/ssl/certs/ca-bundle.crt}" \
     CLAUDE_GATEWAY_HETZNER_MODELS="${CLAUDE_GATEWAY_HETZNER_MODELS:-}" \
     CLAUDE_GATEWAY_HETZNER_VISION_MODELS="${CLAUDE_GATEWAY_HETZNER_VISION_MODELS:-}" \
     "${stats[@]}" \
-    cli-proxy-api -config "$config" -local-model "$@"
+    cli-proxy-api -config "$dir/config.yaml" -local-model "$@"
 }
 
-# Prints a digest line for each account file of one provider.
-# shortcut: a token refresh by the running gateway changes a file too, so match the saved path if that ever hides a failed login.
-account_digests() {
-  local f
+# Copies the accounts of one provider from a directory to the gateway's; fails when there is none.
+install_accounts() (
+  found=
+  enter_state auth || exit
 
-  for f in "$STATE"/auth/*.json; do
-    [[ $(jq -r '.type' "$f" 2>/dev/null) == "$1" ]] || continue
-    sha256sum -- "$f"
-  done | sort
-}
+  for f in "$1"/*.json; do
+    [[ $(jq -r '.type' "$f" 2>/dev/null) == "$2" ]] || continue
+    store "./${f##*/}" "$(<"$f")" || exit
+    found=1
+  done
+  # cli-proxy-api also exits 0 after a failed login.
+  [[ -n $found ]] || {
+    err "claude-gateway: the $2 login added or renewed no account in $STATE/auth."
+    exit 1
+  }
+)
 
 login() {
-  local provider=$1 flag=-$1-login before after
+  local provider=$1 flag=-$1-login
 
   case $provider in
     claude | antigravity | kimi | kimi-ai | xai) ;;
@@ -103,27 +108,29 @@ login() {
     *) usage ;;
   esac
   create_key
-  # Its own file: the running gateway reloads config.yaml by itself, and here the Hetzner key file is not known.
-  write_config "$STATE/login.yaml"
-  before=$(account_digests "$provider")
-  (run "$STATE/login.yaml" "$flag" -no-browser) || {
+  # Out of the sandboxed gateway's reach, since cli-proxy-api takes settings from its working directory and writes through links.
+  # Global, since the trap runs after this function has ended.
+  login_dir=$(mktemp -d -p "${XDG_RUNTIME_DIR:-/tmp}")
+  trap 'rm -rf -- "$login_dir"' EXIT
+  mkdir -- "$login_dir/auth" "$login_dir/home"
+  write_config "$login_dir/config.yaml" "$login_dir/auth"
+  (run "$login_dir" "$flag" -no-browser) || {
     err "claude-gateway: the $provider login failed."
     exit 1
   }
-  after=$(account_digests "$provider")
-  # cli-proxy-api also exits 0 after a failed login.
-  [[ -n $(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after")) ]] || {
-    err "claude-gateway: the $provider login added or renewed no account in $STATE/auth."
-    exit 1
-  }
+  install_accounts "$login_dir/auth" "$provider" || exit
   [[ ! -d $USAGE_DIR ]] || write_accounts || err "claude-gateway: the account is saved, but $USAGE_DIR/accounts.json was not written."
   systemctl --user try-restart claude-gateway ||
     err "claude-gateway: the account is saved, but the running gateway was not restarted; run systemctl --user try-restart claude-gateway."
 }
 
+# Also replaces a key that the launcher refuses: a link, a file with a second link or anything else but a file.
 create_key() {
+  local file=$STATE/api-key
+
   mkdir -p -- "$STATE/auth" "$STATE/home"
-  [[ $(cat -- "$STATE/api-key" 2>/dev/null) =~ ^[0-9a-f]{64}$ ]] || od -An -vtx1 -N32 /dev/urandom | tr -d ' \n' >"$STATE/api-key"
+  [[ ! -L $file && -f $file && $(stat -c %h -- "$file") == 1 && $(read_state "$file") =~ ^[0-9a-f]{64}$ ]] ||
+    store "$file" "$(od -An -vtx1 -N32 /dev/urandom | tr -d ' \n')"
 }
 
 usage() {
@@ -145,12 +152,12 @@ main() {
         err "claude-gateway: no $STATE/api-key; run claude-gateway key or login first."
         exit 1
       }
-      write_config "$STATE/config.yaml"
+      write_config "$STATE/config.yaml" "$STATE/auth"
       if [[ ${CLAUDE_GATEWAY_STATS:-} == 1 || ${CLAUDE_GATEWAY_WATCH:-} == 1 ]]; then
         { mkdir -p -- "$USAGE_DIR" && write_accounts; } ||
           err "claude-gateway: $USAGE_DIR/accounts.json was not written; the statistics may name accounts by their files."
       fi
-      run "$STATE/config.yaml"
+      run "$STATE"
       ;;
     usage)
       show_usage
