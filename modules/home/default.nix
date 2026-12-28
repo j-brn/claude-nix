@@ -125,6 +125,7 @@ let
     gitSsh = "${p.claude-git-ssh}/bin/claude-git-ssh";
     httpsFetch = httpsFetchConfig;
     gatewayDefault = cfg.gateway.default;
+    gatewayReport = cfg.gateway.watch.enable || cfg.gateway.stats.enable;
     inherit (cfg.jail) env passEnv sshAgentMode sshAgentUnlock sshFetchMode hostExecMode promptMode promptTimeout;
     inherit (cfg) projectsDir;
     extraBindPaths = lib.unique cfg.jail.extraBindPaths;

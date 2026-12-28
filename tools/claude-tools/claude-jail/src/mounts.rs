@@ -1,14 +1,16 @@
 //! What the jail's unit binds, each entry held from its check on.
 
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
+use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
 use host_service::job;
 
 use crate::config::Config;
 use crate::exit::fatal;
-use crate::held::{Access, Kind, guard, identify, open_path};
+use crate::held::{Access, Kind, guard, hold, identify, open_path};
 use crate::repository::{git_entries, whole_git};
 use crate::root::job_root;
 use crate::task_binds::TaskBinds;
@@ -55,6 +57,13 @@ impl Mounts {
                 Access::ReadOnly => read_only.push(path.clone()),
             }
 
+            held.push((path, file));
+        }
+
+        if config.gateway_report
+            && let Some((path, file)) = gateway_report(home, warn)
+        {
+            read_only.push(path.clone());
             held.push((path, file));
         }
 
@@ -165,6 +174,34 @@ fn mounts(
     }
 
     (bind, read_only, file)
+}
+
+/// The directory where the gateway leaves its reports for the jails. A session starts without it when
+/// it cannot be created or is not a real directory.
+fn gateway_report(home: &Path, warn: bool) -> Option<(PathBuf, File)> {
+    let report = home.join(".local/state/claude-gateway/report");
+
+    // Its parent holds the account tokens.
+    let created = DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&report);
+
+    // The gateway can write that parent, so it could leave a symlink to the tokens here.
+    match created.and_then(|()| {
+        hold(&report)
+            .filter(|file| file.metadata().is_ok_and(|meta| meta.is_dir()))
+            .ok_or_else(|| io::Error::other("is or passes through a symlink, so it is not bound"))
+    }) {
+        Ok(file) => Some((report, file)),
+        Err(e) => {
+            if warn {
+                eprintln!("claude-jail: {}: {e}", report.display());
+            }
+
+            None
+        }
+    }
 }
 
 fn held_binds(

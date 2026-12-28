@@ -172,7 +172,7 @@ HOME=$ROOT/fresh gw key
 [[ $(<"$fresh/api-key") == "$fresh_key" ]] || fail "second key changed the key"
 [[ ! -e $ROOT/argv ]] || fail "key ran cli-proxy-api"
 
-CLAUDE_GATEWAY_STATS=0 gw start
+CLAUDE_GATEWAY_STATS=0 CLAUDE_GATEWAY_WATCH=0 gw start
 [[ ! -e $STATE/usage && ! -e $STATE/report ]] || fail "directories for statistics that are off"
 ! grep -q -- '^CLAUDE_GATEWAY_STATS=' "$ROOT/env" || fail "statistics that are off reach cli-proxy-api"
 
@@ -189,6 +189,16 @@ CLAUDE_GATEWAY_STATS=1 gw start
 grep -qx -- 'CLAUDE_GATEWAY_STATS=1' "$ROOT/env" || fail "statistics that are on do not reach cli-proxy-api"
 [[ $(stat -c %a -- "$STATE/usage" "$STATE/report/stats" "$STATE/usage/accounts.json" | paste -sd ' ') == "700 700 600" ]] ||
   fail "modes of the statistics files"
+
+rm -r -- "$STATE/usage" "$STATE/report"
+CLAUDE_GATEWAY_WATCH=1 gw start
+[[ $(<"$STATE/usage/accounts.json") == "$expected]" && -d $STATE/report ]] || fail "accounts.json for the usage report alone"
+! grep -q -- '^CLAUDE_GATEWAY_\(WATCH\|STATS\)=' "$ROOT/env" || fail "the usage report reaches cli-proxy-api"
+: >"$STATE/report/limits.txt"
+CLAUDE_GATEWAY_WATCH=1 gw start
+[[ -e $STATE/report/limits.txt ]] || fail "a start with the usage report on removed it"
+CLAUDE_GATEWAY_STATS=1 gw start
+[[ ! -e $STATE/report/limits.txt && -d $STATE/report/stats ]] || fail "the usage report is left after it was turned off"
 
 printf '{"type": "kimi", "access_token": "tok-kimi"}' >"$ROOT/account"
 gw login kimi

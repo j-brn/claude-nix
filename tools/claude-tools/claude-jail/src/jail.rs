@@ -514,6 +514,7 @@ mod tests {
             helper_timeout: NonZeroU32::new(5).unwrap(),
             gateway_port: 18317,
             gateway_default: false,
+            gateway_report: false,
             env: BTreeMap::from([
                 ("A".into(), "1".into()),
                 ("B".into(), "x y".into()),

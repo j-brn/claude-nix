@@ -10,6 +10,7 @@ err() {
 }
 
 readonly API=https://api.anthropic.com
+readonly RATE_LIMITED=75
 readonly USAGE_WITH_RESETS="/api/oauth/usage?cedar_ember=1&skip_spend=1"
 
 # Rows are joined with U+001F, which clean removes from every value.
@@ -20,24 +21,39 @@ def brief: clean | gsub("\\p{Zs}+"; " ") | .[0:60];
 def row: map(. // "" | clean) | join("\u001f");
 def window: {five_hour: "5-hour", seven_day: "weekly", seven_day_opus: "weekly Opus",
   seven_day_sonnet: "weekly Sonnet", seven_day_overage_included: "weekly Fable"}[tostring] // .;
-def windows: [.[]? | window | clean] | join(", ");
+def windows: [.[]? | window | clean] | join(", ") | brief;
 def account:
   [if .disabled == true then "disabled" else .type end, .email, .organization_name,
     (.organization_uuid | strings | select(test("\\A[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"))) // "",
     (.access_token | select(. != "")) // (.token.access_token | select(. != "")) // ""] | row;
-def limits:
+def epoch:
+  (capture("\\A(?<time>[0-9-]{10}T[0-9:]{8})([.][0-9]+)?(?<sign>[Z+-])((?<hours>[0-9]{2}):(?<minutes>[0-9]{2}))?\\z")
+    | (.time + "Z" | fromdateiso8601)
+      - (if .sign == "Z" then 0 else (.hours | tonumber) * 3600 + (.minutes | tonumber) * 60 end) * (if .sign == "-" then -1 else 1 end))?
+  // null;
+# The windows, at most 20, as [name, percent or null, reset time].
+def limit_list:
   [.limits[]? | objects | select(.kind | type == "string") | [
     if .kind == "session" then "5-hour"
     elif .kind == "weekly_all" then "weekly"
     elif .kind == "weekly_scoped" then "weekly " + ((.scope.model.display_name)? // "?" | tostring)
     else .kind end, .percent, .resets_at]] as $limits
-  | if $limits != [] then $limits[]
-    else to_entries[] | select(.value | type == "object" and .utilization != null) | [.key, .value.utilization, .value.resets_at] end
-  | [.[0], (.[1] | if type == "number" then "\(round)%" else "--" end), .[2]] | row;
+  | limit(20; if $limits != [] then $limits[]
+    else to_entries[] | select(.value | type == "object" and .utilization != null) | [(.key | window), .value.utilization, .value.resets_at] end)
+  | [(.[0] | clean), (.[1] | if type == "number" then round else null end), .[2]];
+def limits: limit_list | [(.[0] | brief), (.[1] | if . == null then "--" else "\(.)%" end), .[2]] | row;
+# The content of limits.json, from one answer per file, named for its account. The fullest of the windows that share a name
+# stands for them, so an early reset of only one of them can go unseen.
+def snapshot($now):
+  {fetched_at: $now, accounts: [inputs | {
+    stem: (input_filename | sub(".*/"; "") | sub("[.]json$"; "")),
+    limits: [limit_list | select(.[1] != null) | {name: .[0], percent: .[1], resets_at: (.[2] | epoch)}]
+      | group_by(.name) | map(max_by([.percent, .resets_at]))
+  }]};
 def grants:
-  .cedar_ember | objects | . as $status | .grants[]? | objects
-  | select((.id | type == "string" and test("\\A[a-z0-9_-]{1,40}\\z")) and (.resets_left | type == "number" and . == floor and . >= 0 and . < 1e9))
-  | [.id, .label, (.resets_left | floor), .ends_at, (.clears | windows),
+  .cedar_ember | objects | . as $status | limit(20; .grants[]? | objects
+  | select((.id | type == "string" and test("\\A[a-z0-9_-]{1,40}\\z")) and (.resets_left | type == "number" and . == floor and . >= 0 and . < 1e9)))
+  | [.id, (.label // "" | brief), (.resets_left | floor), .ends_at, (.clears | windows),
     if .paused == true then "not usable now: paused"
     elif .resets_left == 0 then "not usable now: none left"
     elif .usable_now == true and $status.eligible != false then "usable now"
@@ -45,7 +61,7 @@ def grants:
       // (if $status.cooldown_until != null then "cooldown"
         elif $status.eligible == false then $status.ineligible_reason // "not eligible"
         elif .use_requires_limit != false then "needs limit"
-        else "unavailable" end) | tostring | gsub("_"; " ")) end] | row;
+        else "unavailable" end) | tostring | gsub("_"; " ") | brief) end] | row;
 '
 
 clean() {
@@ -90,7 +106,7 @@ api() {
 # Asks for the limits with the reset grants, and without them when that fails.
 fetch_usage() {
   if api "$USAGE_WITH_RESETS"; then
-    [[ $code != 401 ]] || return 0
+    [[ $code != 401 && $code != 429 ]] || return 0
     [[ $code != 200 || -z $(jq -r "$JQ_LIB limits" <<<"$out" 2>/dev/null) ]] || return 0
   fi
   api /api/oauth/usage
@@ -106,8 +122,10 @@ show_grants() {
   done <<<"$1"
 }
 
+# Prints the limits of all accounts. Given a directory, it keeps each readable answer there as <stem>.json,
+# stops with RATE_LIMITED at a 429 and leaves out the text of other errors, since jailed sessions read the report.
 show_usage() {
-  local f stem type email org_name org lines label pct reset found=
+  local answers=${1:-} f stem type email org_name org lines label pct reset found=
   local +x token out code
 
   for f in "$STATE"/auth/*.json; do
@@ -121,7 +139,7 @@ show_usage() {
     fi
     [[ $type != disabled ]] || continue
     found=1
-    printf '%s (%s), account %s\n' "${email:-no email}" "$type${org_name:+, $org_name}" "$(clean "$stem")"
+    printf '%s (%s), account %s\n' "$(brief "${email:-no email}")" "$type${org_name:+, $(brief "$org_name")}" "$(clean "$stem")"
 
     if [[ $type != claude ]]; then
       echo "  signed in; limits not shown"
@@ -139,7 +157,9 @@ show_usage() {
         continue
         ;;
       *)
-        printf '  request failed: HTTP %s: %s\n' "$code" "$(clean "${out:0:200}")"
+        [[ $code != 429 || -z $answers ]] || return "$RATE_LIMITED"
+        [[ -n $answers ]] || code+=": $(clean "${out:0:200}")"
+        printf '  request failed: HTTP %s\n' "$code"
         continue
         ;;
     esac
@@ -148,6 +168,7 @@ show_usage() {
       echo "  unexpected response"
       continue
     fi
+    [[ -z $answers ]] || printf '%s\n' "$out" >"$answers/$stem.json"
 
     while IFS=$'\x1f' read -r label pct reset; do
       printf '  %-18s %4s%s\n' "$label" "$pct" "${reset:+  resets $(when "$reset")}"

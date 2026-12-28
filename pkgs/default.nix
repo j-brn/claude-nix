@@ -90,7 +90,7 @@ let
   };
 
   # gateway.sh ends in main, so it stays last.
-  gatewaySource = lib.concatMapStrings builtins.readFile [ ../tools/gateway-limits.sh ../tools/gateway.sh ];
+  gatewaySource = lib.concatMapStrings builtins.readFile [ ../tools/gateway-limits.sh ../tools/gateway-offer.sh ../tools/gateway.sh ];
   gatewayFile = pkgs.writeText "gateway.sh" gatewaySource;
 
   gatewayScript = pkgs.writeShellApplication {
@@ -292,6 +292,7 @@ in {
   claude-gateway = pkgs.runCommand "claude-gateway-checked" { nativeBuildInputs = [ pkgs.jq pkgs.util-linux ]; } ''
     ${pkgs.bash}/bin/bash ${../tools/gateway.test.sh} ${gatewayFile}
     ${pkgs.bash}/bin/bash ${../tools/gateway-limits.test.sh} ${gatewayFile}
+    ${pkgs.bash}/bin/bash ${../tools/gateway-offer.test.sh} ${gatewayFile}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe gatewayScript} "$out/bin/"
   '';

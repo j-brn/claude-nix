@@ -1,10 +1,12 @@
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::time::{Duration, Instant};
 
 use test_support::WAIT;
 
-use crate::fixture::{FAKE_UNUSED, Launch, READ_ONLY_TAIL, checked, fake, property, sibling};
+use crate::fixture::{
+    FAKE_UNUSED, Launch, READ_ONLY_TAIL, checked, fake, numbers, property, sibling,
+};
 
 // A helper killed after its parent died may stay a zombie until its new parent reaps it.
 fn is_running(pid: i32) -> bool {
@@ -96,6 +98,65 @@ fn runs_claude_in_the_jail_with_both_helpers() {
                 f.job_options(),
             ),
         ]
+    );
+}
+
+#[test]
+fn binds_only_the_report_of_the_gateway_state() {
+    let mut f = Launch::new();
+    let state = f.home.join(".local/state/claude-gateway");
+    let report = state.join("report");
+
+    f.config["gatewayReport"] = true.into();
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+    let argv = f.run_argv();
+
+    assert_eq!(
+        property(&argv, "BindReadOnlyPaths"),
+        format!(
+            "/nix {} {} {READ_ONLY_TAIL}",
+            f.read_only_binds(&[&f.repo]),
+            report.display()
+        )
+    );
+    assert!(!property(&argv, "BindPaths").contains("claude-gateway"));
+    assert!(checked(&argv).contains(&format!("{}:{}", numbers(&report), report.display())));
+
+    for dir in [&state, &report] {
+        assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o700);
+    }
+}
+
+#[test]
+fn starts_without_a_report_directory_it_cannot_create() {
+    let mut f = Launch::new();
+    let state = f.home.join(".local/state/claude-gateway");
+
+    fs::write(&state, "").unwrap();
+    f.config["gatewayReport"] = true.into();
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+    assert!(!property(&f.run_argv(), "BindReadOnlyPaths").contains("claude-gateway"));
+    assert!(f.read("stderr").contains("claude-gateway/report"));
+}
+
+#[test]
+fn starts_without_a_report_directory_that_is_a_symlink() {
+    let mut f = Launch::new();
+    let state = f.home.join(".local/state/claude-gateway");
+
+    fs::create_dir_all(state.join("auth")).unwrap();
+    symlink("auth", state.join("report")).unwrap();
+    f.config["gatewayReport"] = true.into();
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+    let argv = f.run_argv();
+
+    assert!(!property(&argv, "BindReadOnlyPaths").contains("claude-gateway"));
+    assert!(!checked(&argv).join("\n").contains("claude-gateway"));
+    assert!(
+        f.read("stderr")
+            .contains("claude-gateway/report: is or passes through a symlink")
     );
 }
 

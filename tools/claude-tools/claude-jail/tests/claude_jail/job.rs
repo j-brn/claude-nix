@@ -283,6 +283,7 @@ fn gets_nothing_that_belongs_to_a_session() {
     f.launch.config["passEnv"] = serde_json::json!(names);
     f.launch.config["env"] = serde_json::json!({ "CLAUDE_PRESET": "/leak" });
     f.launch.config["gatewayDefault"] = serde_json::json!(true);
+    f.launch.config["gatewayReport"] = serde_json::json!(true);
 
     assert_eq!(f.run(), (Some(0), String::new()));
 
@@ -299,6 +300,7 @@ fn gets_nothing_that_belongs_to_a_session() {
         "{argv:?}"
     );
     assert!(!argv.join("\n").contains("host-run"), "{argv:?}");
+    assert!(!argv.join("\n").contains("claude-gateway"), "{argv:?}");
 }
 
 #[test]

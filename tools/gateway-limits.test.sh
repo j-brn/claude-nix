@@ -104,8 +104,8 @@ grants@example.com (claude, Exa[31mmple Org), account claude-grants
 nested@example.com (claude), account claude-nested@example.com
   request failed: HTTP 500: {\"error\": \"bo[2Jom\"}
 ok@example.com (claude), account claude-ok@example.com
-  five_hour           37%  resets Fri 2026-11-06 18:00 UTC
-  seven_day            8%  resets Wed 2026-11-11 09:00 UTC
+  5-hour              37%  resets Fri 2026-11-06 18:00 UTC
+  weekly               8%  resets Wed 2026-11-11 09:00 UTC
 claude-typeless
   unreadable auth file
 no email (claude), account claude-weird
@@ -224,7 +224,8 @@ grep -qF -- '2 usable resets, so name one' "$ROOT/screen" || fail "message for t
 
 printf -v pad '%70s' ''
 printf -v dots '%070d' 0
-jq --arg pad "$pad" --arg dots "$dots" '.cedar_ember.grants[0] |= (.label = "La\($pad)bel\($dots)" | .clears = ["Cl\($pad)ear\($dots)"])' \
+jq --arg pad "$pad" --arg dots "$dots" '.cedar_ember.grants[0] |= (.label = "La\($pad)bel\($dots)" | .clears = ["Cl\($pad)ear\($dots)"])
+  | .limits[2].scope.model.display_name = "Li\($pad)mit\($dots)"' \
   "$ROOT/grants.bak" >"$ROOT/grants.json"
 jq --arg pad "$pad" --arg dots "$dots" '.email = "Em\($pad)ail\($dots)" | .organization_name = "Or\($pad)g\($dots)"' \
   "$STATE/auth/claude-grants.json" >"$STATE/auth/claude-long.json"
@@ -235,6 +236,17 @@ for line in "Account:       Em ail$zeros (claude-long)" "Organization:  Or g${ze
   "Clears:        Cl ear$zeros"; do
   grep -qxF -- "$line"$'\r' "$ROOT/screen" || fail "the confirmation does not show: $line"
 done
+out=$(gw usage 2>/dev/null)
+
+for text in "Em ail$zeros (claude, Or g${zeros}00), account claude-long" "  weekly Li mit${dots:0:47} 100%" "  reset grant-a: La bel$zeros, 2 left" \
+  ", clears Cl ear$zeros, usable now"; do
+  grep -qF -- "$text" <<<"$out" || fail "usage does not cut a long name: $text"
+done
+jq '.limits = [range(30) | {kind: "kind-\(.)", percent: 1}]
+  | .cedar_ember.grants = [range(30) | {id: "many-\(.)", resets_left: 1, clears: [range(30) | "window-\(.)"]}]' "$ROOT/grants.bak" >"$ROOT/grants.json"
+out=$(gw usage 2>/dev/null | sed -n '/account claude-long$/,/^[^ ]/p')
+[[ $(grep -c '^  kind-' <<<"$out") == 20 && $(grep -c '^  reset many-' <<<"$out") == 20 ]] || fail "usage does not stop at 20 rows: $out"
+grep -qF -- 'clears window-0, window-1, window-2, window-3, window-4, window-5, , not' <<<"$out" || fail "usage does not cut a long list of windows: $out"
 jq --arg pad "$pad" --arg dots "$dots" '.cedar_ember.grants[0] |= (.usable_now = false | .unavailable_reason = "St\($pad)ate\($dots)")' \
   "$ROOT/grants.bak" >"$ROOT/grants.json"
 mkdir -p -- "$STATE/resets"

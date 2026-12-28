@@ -51,6 +51,7 @@ pub(crate) struct Config {
     pub(crate) helper_timeout: NonZeroU32,
     pub(crate) gateway_port: u16,
     pub(crate) gateway_default: bool,
+    pub(crate) gateway_report: bool,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) pass_env: Vec<String>,
     pub(crate) extra_bind_paths: Vec<String>,

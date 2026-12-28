@@ -1,5 +1,5 @@
 # claude-gateway: run CLIProxyAPI on 127.0.0.1 for jailed sessions.
-# Holds the config, login and commands; gateway-limits.sh is joined in front of it.
+# Holds the config, login and commands; gateway-limits.sh and gateway-offer.sh are joined in front of it.
 
 write_config() {
   local config=$1 key token='' url models file=${CLAUDE_GATEWAY_HETZNER_KEY_FILE:-}
@@ -127,7 +127,7 @@ create_key() {
 }
 
 usage() {
-  err "usage: claude-gateway key|start|usage|login [claude|codex|antigravity|kimi|kimi-ai|xai]|reset <account> [<grant>]"
+  err "usage: claude-gateway key|start|usage|watch|login [claude|codex|antigravity|kimi|kimi-ai|xai]|reset <account> [<grant>]"
   exit 2
 }
 
@@ -146,8 +146,10 @@ main() {
         exit 1
       }
       write_config "$STATE/config.yaml"
+      [[ ${CLAUDE_GATEWAY_WATCH:-} == 1 ]] || rm -f -- "$STATE/report/limits.txt"{,.tmp} ||
+        err "claude-gateway: the old $STATE/report/limits.txt was not removed, and jailed sessions can still read it."
 
-      if [[ ${CLAUDE_GATEWAY_STATS:-} == 1 ]]; then
+      if [[ ${CLAUDE_GATEWAY_STATS:-} == 1 || ${CLAUDE_GATEWAY_WATCH:-} == 1 ]]; then
         { mkdir -p -- "$STATE/usage" "$STATE/report/stats" && write_accounts; } ||
           err "claude-gateway: $STATE/usage/accounts.json was not written; the statistics may name accounts by their files."
       fi
@@ -155,6 +157,9 @@ main() {
       ;;
     usage)
       show_usage
+      ;;
+    watch)
+      watch_usage
       ;;
     reset)
       (($# == 2 || $# == 3)) || usage
