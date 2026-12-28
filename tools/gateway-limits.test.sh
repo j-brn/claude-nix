@@ -175,7 +175,7 @@ restart_hint='keeps refusing the account until systemctl --user restart claude-g
 posts() { wc -l <"$ROOT/posts"; }
 ids() { jq -r .request_id "$ROOT/posts" | sort -u | wc -l; }
 : >"$ROOT/posts"
-pending=$STATE/resets/claude-grants.grant-a
+pending=$STATE-limits/resets/claude-grants.grant-a
 status() {
   local want=$1 got=0
 
@@ -249,7 +249,7 @@ out=$(gw usage 2>/dev/null | sed -n '/account claude-long$/,/^[^ ]/p')
 grep -qF -- 'clears window-0, window-1, window-2, window-3, window-4, window-5, , not' <<<"$out" || fail "usage does not cut a long list of windows: $out"
 jq --arg pad "$pad" --arg dots "$dots" '.cedar_ember.grants[0] |= (.usable_now = false | .unavailable_reason = "St\($pad)ate\($dots)")' \
   "$ROOT/grants.bak" >"$ROOT/grants.json"
-mkdir -p -- "$STATE/resets"
+mkdir -p -- "$STATE-limits/resets"
 printf '%s 2\n' 00000000-0000-4000-8000-000000000000 >"$pending"
 status 1 reset_tty '' claude-grants
 state="not usable now: St ate$dots"
@@ -265,17 +265,17 @@ rm -- "$pending" "$STATE/auth/claude-long.json"
 # A grant id that looks like a request id must not stand in for a stored one that cannot be read.
 uuid=0a1b2c3d-0000-4000-8000-000000000001
 jq --arg id "$uuid" '.cedar_ember.grants |= [.[0] | .id = $id]' "$ROOT/grants.bak" >"$ROOT/grants.json"
-: >"$STATE/resets/claude-grants.$uuid"
-chmod 000 -- "$STATE/resets/claude-grants.$uuid"
+: >"$STATE-limits/resets/claude-grants.$uuid"
+chmod 000 -- "$STATE-limits/resets/claude-grants.$uuid"
 status 1 reset_tty "$uuid" claude-grants
 grep -qF -- 'is damaged' "$ROOT/screen" || fail "message for an unreadable stored request"
-rm -f -- "$STATE/resets/claude-grants.$uuid"
+rm -f -- "$STATE-limits/resets/claude-grants.$uuid"
 mv -- "$ROOT/grants.bak" "$ROOT/grants.json"
 
-: >"$STATE/resets/claude-grants.grant-z"
+: >"$STATE-limits/resets/claude-grants.grant-z"
 status 2 reset_tty grant-z claude-grants grant-z
 grep -qF -- 'the grant is no longer listed' "$ROOT/screen" || fail "message for a stored request whose grant is gone"
-rm -- "$STATE/resets/claude-grants.grant-z"
+rm -- "$STATE-limits/resets/claude-grants.grant-z"
 [[ $(posts) == 0 ]] || fail "a damaged or outdated stored request was sent"
 mkdir -- "$pending.tmp"
 status 1 reset_tty grant-a claude-grants
@@ -284,7 +284,7 @@ rmdir -- "$pending.tmp"
 
 status 1 reset_tty grant-a claude-grants
 [[ $(posts) == 1 ]] || fail "a timeout sent $(posts) requests"
-[[ $(stat -c %a -- "$STATE/resets") == 700 && $(stat -c %a -- "$pending") == 600 ]] || fail "mode of the stored request"
+[[ $(stat -c %a -- "$STATE-limits" "$STATE-limits/resets" | paste -sd " ") == "700 700" && $(stat -c %a -- "$pending") == 600 ]] || fail "mode of the stored request"
 [[ $(<"$pending") == "$(jq -r .request_id "$ROOT/posts") 2" ]] || fail "stored request"
 [[ $(jq -c 'del(.request_id)' "$ROOT/posts") == '{"program":"cedar_ember","grant_id":"grant-a"}' ]] || fail "request body"
 grep -qx -- "https://api.anthropic.com/api/organizations/$org/reset_rate_limits" "$ROOT/curl-argv" || fail "reset URL"

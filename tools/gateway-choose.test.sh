@@ -10,7 +10,11 @@ readonly GATEWAY ROOT
 export HOME=$ROOT/home SHELL=$BASH CLAUDE_GATEWAY_CLAUDE_VERSION=9.8.7 TZ=UTC LC_ALL=C.UTF-8
 export PATH=$ROOT/bin:$PATH
 readonly STATE=$HOME/.local/state/claude-gateway
-mkdir -p -- "$STATE/auth" "$ROOT/bin" "$ROOT/answers"
+mkdir -p -- "$STATE/auth" "$ROOT/bin" "$ROOT/answers" "$ROOT/victims"
+# The sandboxed gateway can put links into its own state.
+ln -s "$ROOT/victims" "$STATE/watch"
+ln -s "$ROOT/victims" "$STATE/resets"
+ln -s "$ROOT/victims/offer.lock" "$STATE/offer.lock"
 launched=
 trap 'kill -s KILL -- "$launched" 2>/dev/null || true; rm -rf -- "$ROOT"' EXIT
 fail() {
@@ -51,7 +55,7 @@ answer() {
   printf '\n200' >>"$ROOT/answers/tok-$1"
 }
 fresh() {
-  rm -rf -- "$STATE/resets" "$STATE/offer" "$STATE/watch"
+  rm -rf -- "$STATE-limits"
   : >"$ROOT/posts"
   printf '{"result": "reset", "resets_left": 1}\n200' >"$ROOT/answer"
   answer a 99 2 true
@@ -104,7 +108,7 @@ enter() {
 ends() {
   wait_for gone || fail "$1 did not end the program"
   [[ $(posts) == 0 ]] || fail "$1 sent $(<"$ROOT/posts")"
-  [[ -z $(find "$STATE/resets" -type f ! -name lock 2>/dev/null) ]] || fail "$1 stored a request"
+  [[ -z $(find "$STATE-limits/resets" -type f ! -name lock 2>/dev/null) ]] || fail "$1 stored a request"
 }
 says() {
   wait_for shows "$1" || fail "it does not say: $1"
@@ -121,7 +125,7 @@ for text in 'The first is the best: its limit is used most.' '> grant of a@examp
   "back by itself $(date -u -d "$week" '+%a %F %H:%M %Z'), saves 3 d 0 h" 'A used reset is final.'; do
   shows "$text" || fail "the list does not show: $text"
 done
-wait_for grep -qs '^seen ' "$STATE/offer" || fail "an opened offer is not marked"
+wait_for grep -qs '^seen ' "$STATE-limits/offer" || fail "an opened offer is not marked"
 sleep 1.2
 press '\e'
 ends 'a lone Esc'
@@ -185,8 +189,8 @@ wait_for closable || fail "no word on how to close"
 [[ $(cut -d ' ' -f 2- "$ROOT/posts" | jq -c 'del(.request_id)') == '{"program":"cedar_ember","grant_id":"grant"}' ]] || fail "the request"
 [[ $(<"$ROOT/organization") == organizations/0a1b2c3d-0000-4000-8000-000000000002 ]] || fail "the wrong organization: $(<"$ROOT/organization")"
 [[ $(sort "$ROOT/looks" | uniq -c | tr -s ' ' | paste -sd ,) == ' 2 tok-a, 2 tok-b, 2 tok-c' ]] || fail "the accounts were not read twice"
-[[ ! -e $STATE/resets/b.grant ]] || fail "a definite answer did not settle the request"
-flock -n "$STATE/resets/lock" true || fail "the message holds back other resets"
+[[ ! -e $STATE-limits/resets/b.grant ]] || fail "a definite answer did not settle the request"
+flock -n "$STATE-limits/resets/lock" true || fail "the message holds back other resets"
 sleep 1.2
 press '\r'
 sleep 0.5
@@ -321,8 +325,8 @@ ends 'an HTTP 429'
 
 fresh
 opens
-mkdir -p -- "$STATE/resets"
-exec 4>"$STATE/resets/lock"
+mkdir -p -- "$STATE-limits/resets"
+exec 4>"$STATE-limits/resets/lock"
 flock 4
 enter
 says 'another reset is running'
@@ -331,14 +335,14 @@ exec 4>&-
 ends 'a reset that runs elsewhere'
 
 fresh
-mkdir -p -- "$STATE/watch"
-printf '%s\n' "$((EPOCHSECONDS + 600))" >"$STATE/watch/paused-until"
+mkdir -p -- "$STATE-limits/watch"
+printf '%s\n' "$((EPOCHSECONDS + 600))" >"$STATE-limits/watch/paused-until"
 start
 says 'the limits cannot be read now, as in the 30 minutes after an HTTP 429; nothing was sent.'
 ends 'the pause after an HTTP 429'
 [[ ! -s $ROOT/looks ]] || fail "a request in the pause after an HTTP 429"
 
-# The account file now holds another login. A link in place of the lock empties no file.
+# The account file now holds another login.
 cp -- "$STATE/auth/a.json" "$ROOT/a.json"
 fresh
 opens
@@ -350,13 +354,8 @@ cp -- "$ROOT/a.json" "$STATE/auth/a.json"
 fresh
 opens
 jq '.organization_uuid = "0a1b2c3d-0000-4000-8000-000000000009"' "$ROOT/a.json" >"$STATE/auth/a.json"
-mkdir -p -- "$STATE/resets"
-echo mine >"$ROOT/victim"
-ln -s "$ROOT/victim" "$STATE/resets/lock"
 enter
 says 'the account file names another email or organization now; nothing was sent.'
-[[ $(<"$ROOT/victim") == mine ]] || fail "the lock emptied a file outside the state directory"
-rm -- "$STATE/resets/lock"
 ends 'another organization'
 mv -- "$ROOT/a.json" "$STATE/auth/a.json"
 
@@ -382,11 +381,11 @@ kill -s HUP -- "$(<"$ROOT/pid")"
 sleep 0.5
 rm -- "$ROOT/hold-post"
 wait_for gone || fail "the loss of the terminal did not end the program"
-[[ $(<"$STATE/resets/a.grant") == "$(cut -d ' ' -f 2- "$ROOT/posts" | jq -r .request_id) 2" ]] || fail "the loss of the terminal lost the request id"
+[[ $(<"$STATE-limits/resets/a.grant") == "$(cut -d ' ' -f 2- "$ROOT/posts" | jq -r .request_id) 2" ]] || fail "the loss of the terminal lost the request id"
 
 fresh
 opens
-mkdir -p -- "$STATE/resets/a.grant.tmp"
+mkdir -p -- "$STATE-limits/resets/a.grant.tmp"
 enter
 says 'Resets left:   2'
 wait_for gone || fail "a request that cannot be stored did not end the program"
@@ -399,7 +398,7 @@ opens
 enter
 says 'The result is unknown'
 wait_for gone || fail "a lost answer did not end the program"
-[[ $(<"$STATE/resets/a.grant") == "$(cut -d ' ' -f 2- "$ROOT/posts" | jq -r .request_id) 2" ]] || fail "the request id was not kept"
+[[ $(<"$STATE-limits/resets/a.grant") == "$(cut -d ' ' -f 2- "$ROOT/posts" | jq -r .request_id) 2" ]] || fail "the request id was not kept"
 printf '{"result": "already_used", "resets_left": 1}\n200' >"$ROOT/answer"
 opens
 enter
@@ -412,7 +411,7 @@ answer c 10 2 true
 start
 says 'Not every Claude account is near a limit'
 ends 'no offer'
-[[ ! -e $STATE/offer ]] || fail "a look without a list changed the state"
+[[ ! -e $STATE-limits/offer ]] || fail "a look without a list changed the state"
 fresh
 rm -- "$ROOT/answers/tok-c"
 start
@@ -435,5 +434,6 @@ done
 kill -s HUP -- "$(<"$ROOT/pid")"
 ends 'the loss of the terminal'
 ! grep -aq -- tok- "$ROOT/screen" || fail "a token on the screen"
+[[ -z $(ls -A -- "$ROOT/victims") ]] || fail "a file was created behind a link in the gateway's state"
 
 printf '%s\n' "gateway-choose.test.sh: ok"

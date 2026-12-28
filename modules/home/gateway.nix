@@ -127,7 +127,7 @@ in
         ExecStart = "${claude-gateway}/bin/claude-gateway watch";
         # The end of the gateway during a look is no failure, which systemd would see in a oneshot.
         SuccessExitStatus = "SIGTERM";
-        StateDirectory = "claude-gateway-usage claude-gateway-report";
+        StateDirectory = "claude-gateway-usage claude-gateway-report claude-gateway-limits";
         StateDirectoryMode = "0700";
         BindReadOnlyPaths = [ "-%t/claude-tmux" "-%t/claude-task" ];
         InaccessiblePaths = withoutPushToken;

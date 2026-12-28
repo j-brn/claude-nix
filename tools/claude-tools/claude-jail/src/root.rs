@@ -145,7 +145,7 @@ pub(crate) fn job_root(home: &Path) -> PathBuf {
     resolved(&home.join(job::ROOT))
 }
 
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => resolved(parent).join(name),
         _ => path.to_path_buf(),

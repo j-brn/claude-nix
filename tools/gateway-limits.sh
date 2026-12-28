@@ -4,7 +4,7 @@ set +ax -euo pipefail
 
 umask 077
 readonly STATE=$HOME/.local/state/claude-gateway
-readonly USAGE_DIR=$STATE-usage REPORT_DIR=$STATE-report
+readonly USAGE_DIR=$STATE-usage REPORT_DIR=$STATE-report LIMITS_DIR=$STATE-limits
 
 err() {
   printf '%s\n' "$*" >&2
@@ -214,11 +214,12 @@ select_account() {
   }
 }
 
-# Replaces a file; a crash leaves the old or the new content, never a part. The sandboxed gateway can write to $STATE and
-# $USAGE_DIR too, so noclobber refuses a link that it puts in place of the temporary file, and -T one to a directory.
+# Replaces a file; a crash leaves the old or the new content, never a part. The sandboxed gateway can write to $USAGE_DIR
+# too: it may put a link in place of the temporary file or the target. conv=excl refuses every link at the former,
+# noclobber not one to a device or FIFO; -T refuses a link to a directory at the latter.
 store() {
   rm -f -- "$1.tmp" &&
-    (set -C && printf '%s\n' "$2" >"$1.tmp") &&
+    printf '%s\n' "$2" | dd conv=excl status=none of="$1.tmp" &&
     sync -- "$1.tmp" &&
     mv -fT -- "$1.tmp" "$1" &&
     sync -- "${1%/*}"
@@ -255,7 +256,7 @@ pick_grant() {
     IFS=$'\x1f' read -r id label left ends clears state <<<"$row"
     [[ -n $id ]] || continue
     # An unanswered request may be the very reason why its grant is no longer usable.
-    [[ $state == "usable now" || -e $STATE/resets/$stem.$id ]] || continue
+    [[ $state == "usable now" || -e $LIMITS_DIR/resets/$stem.$id ]] || continue
     [[ -n $grant && $id != "$grant" ]] || candidates+=("$row")
   done <<<"$rows"
 
@@ -267,7 +268,7 @@ pick_grant() {
     fi
     show_grants "$rows" >&2
     [[ -n $rows ]] || err "  none"
-    [[ -z $grant || ! -e $STATE/resets/$stem.$grant ]] ||
+    [[ -z $grant || ! -e $LIMITS_DIR/resets/$stem.$grant ]] ||
       err "An earlier request for $grant got no definite answer, and the grant is no longer listed: it was probably used."
     exit 2
   fi
@@ -277,10 +278,16 @@ pick_grant() {
 # Makes the running gateway use the account with this file stem again; fails when it does not react within 10 s.
 # A subshell, so that the trap removes the trigger also when a signal ends the wait.
 take_back() (
-  trigger=$STATE/takeback/$1.json
+  trigger=./$1.json
 
-  set -C
-  { mkdir -p -- "$STATE/takeback" && rm -f -- "$trigger" && : >"$trigger"; } || exit
+  real=$(cd -P -- "$STATE" && pwd -P) || exit
+  { mkdir -p -- "$STATE/takeback" && cd -P -- "$STATE/takeback"; } || exit
+  # The gateway can swap in a link at any time. bash's own pwd only repeats what cd resolved before it went there.
+  [[ $(env pwd -P) == "$real/takeback" ]] || {
+    err "claude-gateway: $STATE/takeback is a link; remove it."
+    exit 1
+  }
+  { rm -f -- "$trigger" && dd conv=excl status=none of="$trigger" </dev/null; } || exit
   trap 'rm -f -- "$trigger"' EXIT
 
   for ((i = 0; i < 20; i++)); do
@@ -352,9 +359,8 @@ require_org() {
 
 # Lets one reset run at a time, until the program ends or closes the global lock.
 lock_resets() {
-  mkdir -p -- "$STATE/resets"
-  # Appending, here and for the other locks, so that a link in its place empties no file.
-  exec {lock}>>"$STATE/resets/lock"
+  mkdir -p -- "$LIMITS_DIR/resets"
+  exec {lock}>>"$LIMITS_DIR/resets/lock"
   flock -n "$lock" || {
     err "claude-gateway: another reset is running."
     exit 1
@@ -364,7 +370,7 @@ lock_resets() {
 # Sets the caller's pending, before, earlier and request_id for the reset in its stem, grant and left.
 # shellcheck disable=SC2034 # send_reset uses them
 load_request() {
-  pending=$STATE/resets/$stem.$grant before=$left
+  pending=$LIMITS_DIR/resets/$stem.$grant before=$left
 
   if [[ -e $pending ]]; then
     earlier=1

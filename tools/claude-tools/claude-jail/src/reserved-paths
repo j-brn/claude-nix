@@ -9,4 +9,5 @@
 .local/state/claude-gateway-usage
 .local/state/claude-gateway-stats
 .local/state/claude-gateway-report
+.local/state/claude-gateway-limits
 .local/state/nix

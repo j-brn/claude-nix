@@ -12,6 +12,7 @@ use host_service::{job, task, without_ld};
 use crate::config::{Config, fetch_mode, host_exec_mode, prompt_mode, ssh_mode, task_role};
 use crate::exit::{fail, fatal};
 use crate::gpu::gpu_nodes;
+use crate::held::identify;
 use crate::jail::Jail;
 use crate::job::name_running;
 use crate::mcp_servers::refuse_undeclared_mcp_servers;
@@ -55,9 +56,12 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
     let mut mounts = Mounts::assemble(&config, &home, &git_root, root, task_binds, !wraps);
     let (preset, gateway_key) = preset(&config, &home, &role);
 
-    if let Some(key) = &gateway_key {
+    let gateway_key = gateway_key.map(|(key, file)| {
         mounts.read_only.push(key.clone());
-    }
+        mounts.held.extend(identify(vec![(key.clone(), file)]));
+
+        key
+    });
 
     let runtime = runtime_dir();
     let pid = process::id();

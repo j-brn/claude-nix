@@ -375,7 +375,7 @@ in
     assert lib.assertMsg (lib.all (unit: unit.InaccessiblePaths == "-${usagePush.tokenFile}" && unit.StateDirectoryMode == "0700" && unit.BindPaths == plainGatewayService.BindPaths)
         (map (name: alice.systemd.user.services.${name}.Service) [ "claude-gateway" "claude-gateway-watch" ])
       && alice.systemd.user.services.claude-gateway.Service.StateDirectory == "claude-gateway-usage"
-      && alice.systemd.user.services.claude-gateway-watch.Service.StateDirectory == "claude-gateway-usage claude-gateway-report"
+      && alice.systemd.user.services.claude-gateway-watch.Service.StateDirectory == "claude-gateway-usage claude-gateway-report claude-gateway-limits"
       && !(statsAlice.systemd.user.services.claude-gateway.Service ? InaccessiblePaths))
       "the gateway or the watch unit sees the service's token, or more or less of the statistics than it writes";
     assert lib.assertMsg (statsUnit.ProtectHome == "tmpfs" && statsUnit.InaccessiblePaths == "-/run/secrets/hetzner/inference-token"

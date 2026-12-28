@@ -1,5 +1,6 @@
 //! The provider preset of a launch, and the gateway it may route through.
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,9 @@ use host_service::task;
 
 use crate::config::{Config, Preset, setting};
 use crate::exit::fatal;
+use crate::held::{Kind, guard};
 use crate::jail::TICK;
+use crate::root::resolved;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const GATEWAY_TRIES: u32 = 50;
@@ -19,7 +22,7 @@ pub(crate) fn preset<'a>(
     config: &'a Config,
     home: &Path,
     role: &str,
-) -> (&'a Preset, Option<PathBuf>) {
+) -> (&'a Preset, Option<(PathBuf, File)>) {
     let requested = match setting(task::ENV_GATEWAY, "").as_str() {
         "" => None,
         "0" => Some(false),
@@ -57,16 +60,15 @@ pub(crate) fn preset<'a>(
 
     let key = (preset.gateway || requested.unwrap_or(config.gateway_default)).then(|| {
         let key = home.join(".local/state/claude-gateway/api-key");
+        let file = start_gateway(config, &key, preset.gateway.then_some(name.as_str()));
 
-        start_gateway(config, &key, preset.gateway.then_some(name.as_str()));
-
-        key
+        (key, file)
     });
 
     (preset, key)
 }
 
-fn start_gateway(config: &Config, key: &Path, preset: Option<&str>) {
+fn start_gateway(config: &Config, key: &Path, preset: Option<&str>) -> File {
     let port = config.gateway_port;
     let (command, fallback) = match preset {
         None => (
@@ -79,11 +81,18 @@ fn start_gateway(config: &Config, key: &Path, preset: Option<&str>) {
         ),
     };
 
-    if !key.is_file() {
+    if fs::symlink_metadata(key).is_err() {
         fatal(&format!(
             "no gateway key; run claude-gateway {command} outside the jail; or {fallback}."
         ));
     }
+
+    // The gateway could put a link to a secret of the host there; a link above its directory is
+    // the user's own.
+    let (_, file) = guard(
+        resolved(key.parent().unwrap_or(key)).join("api-key"),
+        Kind::File,
+    );
 
     if preset.is_none() && !has_claude_account(&key.with_file_name("auth")) {
         fatal(&format!(
@@ -100,7 +109,7 @@ fn start_gateway(config: &Config, key: &Path, preset: Option<&str>) {
     for _ in 0..GATEWAY_TRIES {
         if config.systemctl(&["--user", "is-active", "--quiet", "claude-gateway"]) && answers(port)
         {
-            return;
+            return file;
         }
 
         thread::sleep(TICK);

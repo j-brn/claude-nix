@@ -80,9 +80,9 @@ done
 [[ $(jq -c --argjson from "$began" '.fetched_at |= (. >= $from and . <= now)' "$STATE-usage/limits.json") == \
   '{"fetched_at":true,"accounts":[{"stem":"claude-ok","limits":[{"name":"5-hour","percent":38,"resets_at":1793988000},{"name":"weekly Fable","percent":0,"resets_at":null}]}]}' ]] ||
   fail "limits.json: $(<"$STATE-usage/limits.json")"
-[[ $(stat -c %a -- "$STATE-report" "$STATE-usage" "$STATE/watch" "$STATE-report/limits.txt" "$STATE-usage/limits.json" | paste -sd ' ') == \
+[[ $(stat -c %a -- "$STATE-report" "$STATE-usage" "$STATE-limits/watch" "$STATE-report/limits.txt" "$STATE-usage/limits.json" | paste -sd ' ') == \
   "700 700 700 600 600" ]] || fail "modes of the written files"
-! grep -rq -- tok- "$STATE-report" "$STATE-usage" "$STATE/watch" "$ROOT/stderr" || fail "a token was written"
+! grep -rq -- tok- "$STATE-report" "$STATE-usage" "$STATE-limits/watch" "$ROOT/stderr" || fail "a token was written"
 
 rm -- "$STATE"/auth/*
 account a
@@ -139,9 +139,9 @@ look
 for dir in report usage; do
   diff -r -- "$ROOT/claude-gateway-$dir" "$STATE-$dir" || fail "a 429 changed $dir"
 done
-left=$(($(<"$STATE/watch/paused-until") - EPOCHSECONDS))
+left=$(($(<"$STATE-limits/watch/paused-until") - EPOCHSECONDS))
 ((left > 1700 && left <= 1800)) || fail "the pause after a 429 lasts $left s"
-printf '%s\n' "$EPOCHSECONDS" >"$STATE/watch/paused-until"
+printf '%s\n' "$EPOCHSECONDS" >"$STATE-limits/watch/paused-until"
 look
 [[ $calls == 2 && $(jq -c '[.accounts[].limits[].percent]' "$STATE-usage/limits.json") == '[3,2]' ]] || fail "no request after the pause"
 
@@ -150,7 +150,7 @@ jq -n --arg soon "$soon" --arg later "$later" '{limits: [[100, $soon], [100, "20
   >"$ROOT/answers/tok-a"
 printf '\n200' >>"$ROOT/answers/tok-a"
 look
-[[ $(jq '."claude-a"."weekly ?" | todate' "$STATE/watch/full.json") == "\"$soon\"" ]] || fail "reset time of windows with one name: $(<"$STATE/watch/full.json")"
+[[ $(jq '."claude-a"."weekly ?" | todate' "$STATE-limits/watch/full.json") == "\"$soon\"" ]] || fail "reset time of windows with one name: $(<"$STATE-limits/watch/full.json")"
 [[ $(jq -c '[.accounts[0].limits[] | [.name, .percent, (.resets_at | todate)]]' "$STATE-usage/limits.json") == "[[\"weekly ?\",100,\"$soon\"]]" ]] ||
   fail "windows with one name in limits.json: $(<"$STATE-usage/limits.json")"
 look
@@ -165,8 +165,8 @@ session a 1 '+5 hours'
 printf '{}\n429' >"$ROOT/answers/tok-b"
 look
 [[ $calls == 2 && $taken == claude-a.json ]] || fail "take-back from the answers before a 429: $calls requests, $taken"
-[[ $(jq -c 'map_values(has("5-hour"))' "$STATE/watch/full.json") == '{"claude-a":false,"claude-b":true}' ]] ||
-  fail "full windows after a 429: $(<"$STATE/watch/full.json")"
+[[ $(jq -c 'map_values(has("5-hour"))' "$STATE-limits/watch/full.json") == '{"claude-a":false,"claude-b":true}' ]] ||
+  fail "full windows after a 429: $(<"$STATE-limits/watch/full.json")"
 
 for dir in report usage; do
   diff -r -- "$ROOT/claude-gateway-$dir" "$STATE-$dir" || fail "a 429 after an answer changed $dir"
@@ -174,8 +174,8 @@ done
 look
 [[ $calls == 0 && $taken == claude-a.json ]] || fail "no second take-back during the pause: $calls requests, $taken"
 
-printf '%s\n' "$EPOCHSECONDS" >"$STATE/watch/paused-until"
-exec {lock}>"$STATE/watch/lock"
+printf '%s\n' "$EPOCHSECONDS" >"$STATE-limits/watch/paused-until"
+exec {lock}>"$STATE-limits/watch/lock"
 flock "$lock"
 look
 [[ $calls == 0 && $(<"$ROOT/stderr") == 'claude-gateway: another watch is running.' ]] || fail "a second watch at the same time: $(<"$ROOT/stderr")"

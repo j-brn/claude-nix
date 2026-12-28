@@ -204,7 +204,7 @@ state() {
   local got
 
   look
-  got=$(cat -- "$STATE/offer" 2>/dev/null) || got=
+  got=$(cat -- "$STATE-limits/offer" 2>/dev/null) || got=
   [[ $got == "$2" ]] || fail "state after $1: got $got, expected $2"
 }
 
@@ -232,40 +232,60 @@ key='{"full":["a:weekly","b:weekly"],"resets":["a:g"]}'
 state 'the first offer' "pending $key"
 [[ $(notices) == 4 ]] || fail "the notice is not shown 5 times at 2 s: $(<"$ROOT/sleeps")"
 ! grep -q 'No reset usable yet' "$STATE-report/limits.txt" || fail "the report denies a usable reset"
-[[ $(stat -c %a -- "$STATE/offer") == 600 ]] || fail "mode of the state"
+[[ $(stat -c %a -- "$STATE-limits/offer") == 600 ]] || fail "mode of the state"
 state 'a second look' "pending $key"
 
-# The sandboxed gateway can put links into the state directory.
+# The sandboxed gateway can put links into its own state and into the usage directory.
 mkdir -- "$ROOT/victims"
-for name in tmp offer watch; do echo mine >"$ROOT/victims/$name"; done
-victims() { [[ $(cat -- "$ROOT/victims"/*) == $'mine\nmine\nmine' ]] || fail "$1 changed a file outside the state directory"; }
-rm -- "$STATE/offer" "$STATE/offer.lock" "$STATE/watch/lock"
-ln -s "$ROOT/victims/tmp" "$STATE/offer.tmp"
-ln -s "$ROOT/victims/offer" "$STATE/offer.lock"
-ln -s "$ROOT/victims/watch" "$STATE/watch/lock"
+for name in tmp a.json; do echo mine >"$ROOT/victims/$name"; done
+cp -r -- "$ROOT/victims" "$ROOT/kept"
+victims() { diff -r -- "$ROOT/kept" "$ROOT/victims" >&2 || fail "$1 changed a file outside the state directories"; }
+ln -s "$ROOT/victims" "$STATE/watch"
+ln -s "$ROOT/victims" "$STATE/resets"
+ln -s "$ROOT/victims/offer.lock" "$STATE/offer.lock"
+ln -s "$ROOT/victims/tmp" "$STATE-usage/limits.json.tmp"
 state 'a look with links in the state directory' "pending $key"
 victims 'a look'
-rm -- "$STATE/offer.lock" "$STATE/watch/lock"
 (
   # shellcheck source=/dev/null
   source "$ROOT/functions"
-  mkdir -p -- "$STATE/takeback"
+  lock_resets
+  victims 'the lock of the resets'
+
+  for target in victims victims/new; do
+    ln -s "$ROOT/$target" "$STATE/takeback"
+    ! take_back a 2>/dev/null || fail "a take-back through a link to $target succeeded"
+    victims "a take-back through a link to $target"
+    rm -- "$STATE/takeback"
+  done
+  mkdir -- "$STATE/takeback"
   ln -s "$ROOT/victims/tmp" "$STATE/takeback/a.json"
   ! take_back a || fail "a take-back without a gateway succeeded"
   victims 'a take-back'
-  rm -f -- "$STATE/offer"
-  ln -s "$ROOT/victims" "$STATE/offer"
-  store "$STATE/offer" "pending $key"
-  [[ -f $STATE/offer && ! -L $STATE/offer ]] || fail "store wrote into the directory behind a link"
+  target=$USAGE_DIR/limits.json
+  rm -f -- "$target"
+  ln -s "$ROOT/victims" "$target"
+  store "$target" new
+  [[ -f $target && ! -L $target ]] || fail "store wrote into the directory behind a link"
   # As if the link came back after it was removed.
   # shellcheck disable=SC2329 # store calls it
   rm() { :; }
-  ln -s "$ROOT/victims/tmp" "$STATE/offer.tmp"
-  ! store "$STATE/offer" theirs 2>/dev/null || fail "store followed a link"
+  ln -s "$ROOT/victims/tmp" "$target.tmp"
+  ! store "$target" theirs 2>/dev/null || fail "store followed a link"
   victims 'store'
 )
-rm -- "$STATE/offer.tmp"
-printf 'seen %s\n' "$key" >"$STATE/offer"
+rm -- "$STATE-usage/limits.json.tmp"
+(
+  ln -s "$HOME" "$ROOT/link"
+  HOME=$ROOT/link
+  # shellcheck source=/dev/null
+  source "$ROOT/functions"
+  # Stands in for the gateway.
+  # shellcheck disable=SC2329 # take_back calls it
+  sleep() { rm -- "$STATE/takeback/--a b.json"; }
+  take_back '--a b' || fail "no take-back below a home that is a link"
+)
+printf 'seen %s\n' "$key" >"$STATE-limits/offer"
 : >"$ROOT/sleeps"
 state 'an offer that was opened' "seen $key"
 [[ $(notices) == 0 ]] || fail "a notice after the offer was opened"
@@ -275,12 +295,12 @@ cp -- "$ROOT/b" "$ROOT/answers/b"
 state 'the request after a failed one' "seen $key"
 printf '{}\n429' >"$ROOT/answers/b"
 state 'an HTTP 429' "seen $key"
-rm -- "$STATE/watch/paused-until"
-printf 'pending %s\n' "$key" >"$STATE/offer"
+rm -- "$STATE-limits/watch/paused-until"
+printf 'pending %s\n' "$key" >"$STATE-limits/offer"
 state 'an HTTP 429 after an offer that was not opened' "pending $key"
 [[ $(notices) == 0 ]] || fail "a notice after an HTTP 429"
-rm -- "$STATE/watch/paused-until"
-printf 'seen %s\n' "$key" >"$STATE/offer"
+rm -- "$STATE-limits/watch/paused-until"
+printf 'seen %s\n' "$key" >"$STATE-limits/offer"
 answer b w:w:10:50 w:s:null:1
 state 'an account below 90 % with a window without a percentage' "seen $key"
 cp -- "$ROOT/b" "$ROOT/answers/b"
@@ -324,12 +344,13 @@ servers+=("$!")
 wait_for eval '[[ $(t "$plain" list-clients | wc -l) == 2 && $(t "$task" list-clients | wc -l) == 1 ]]' || fail "a client is missing"
 answer b "${blocked[@]}"
 # With the real sleep, a take-back left over from above would hold back the notice.
-rm -r -- "$ROOT/bin/sleep" "$STATE/watch"
+rm -r -- "$ROOT/bin/sleep" "$STATE-limits/watch"
 
 # As in the unit: a read-only system, a home and a runtime directory with only the binds, no new privileges. The filters of
 # system calls and address families are missing here.
 sandbox=(bwrap --unshare-user --unshare-ipc --die-with-parent --ro-bind / / --dev /dev --tmpfs "$ROOT" --bind "$STATE" "$STATE"
   --bind "$STATE-usage" "$STATE-usage" --bind "$STATE-report" "$STATE-report"
+  --bind "$STATE-limits" "$STATE-limits"
   --ro-bind "$ROOT/bin" "$ROOT/bin" --ro-bind "$ROOT/answers" "$ROOT/answers" --ro-bind "$GATEWAY" "$ROOT/gateway"
   --ro-bind "${plain%/*}" "${plain%/*}" --ro-bind "${task%/*/*}" "${task%/*/*}" --setenv TMPDIR "$ROOT")
 [[ $("${sandbox[@]}" find "$ROOT" -name '*.sock' -o -name outer | sort) == "$task"$'\n'"$plain" ]] || fail "the sandbox shows other sockets"
@@ -342,13 +363,13 @@ wait_for grep -qx x "$plain.keys" || fail "the notice holds back keys"
 # Opening the offer ends the notice.
 (
   flock 9
-  sed -i 's/^pending/seen/' "$STATE/offer"
-) 9>"$STATE/offer.lock"
+  sed -i 's/^pending/seen/' "$STATE-limits/offer"
+) 9>"$STATE-limits/offer.lock"
 opened=$EPOCHSECONDS
 wait "$watch" || fail "the sandboxed look failed: $(<"$ROOT/stderr")"
 ((EPOCHSECONDS - opened <= 4)) || fail "the notice went on after the offer was opened"
 wait_for clean plain || fail "the notice stays"
-[[ $(<"$STATE/offer") == "seen "* ]] || fail "the look overwrote the opened offer"
+[[ $(<"$STATE-limits/offer") == "seen "* ]] || fail "the look overwrote the opened offer"
 ! grep -q 'near a limit' "$ROOT/control.log" || fail "a client in control mode got the notice"
 
 printf '%s\n' "gateway-reset-offer.test.sh: ok"

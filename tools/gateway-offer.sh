@@ -83,11 +83,11 @@ take_back_all() {
 take_back_emptied() {
   local old result stems
 
-  old=$(jq -ce objects "$STATE/watch/full.json" 2>/dev/null) || old={}
+  old=$(jq -ce objects "$LIMITS_DIR/watch/full.json" 2>/dev/null) || old={}
   result=$(jq -c --argjson old "$old" "$JQ_FULL" <<<"$1")
   mapfile -t stems < <(jq -r '.fell[]' <<<"$result")
-  ((${#stems[@]} == 0)) || store "$STATE/watch/again" "$(printf '%s\n' "${stems[@]}")"
-  store "$STATE/watch/full.json" "$(jq -c .full <<<"$result")"
+  ((${#stems[@]} == 0)) || store "$LIMITS_DIR/watch/again" "$(printf '%s\n' "${stems[@]}")"
+  store "$LIMITS_DIR/watch/full.json" "$(jq -c .full <<<"$result")"
   take_back_all "${stems[@]}"
 }
 
@@ -111,7 +111,7 @@ compute_offer() {
 usage_paused() {
   local paused
 
-  paused=$(cat -- "$STATE/watch/paused-until" 2>/dev/null) || paused=0
+  paused=$(cat -- "$LIMITS_DIR/watch/paused-until" 2>/dev/null) || paused=0
   [[ $paused =~ ^[0-9]+$ ]] || paused=0
   ((EPOCHSECONDS < paused))
 }
@@ -124,7 +124,7 @@ read_limits() {
   # shellcheck disable=SC2034 # the callers use it
   text=$(show_usage "$1") || rc=$?
   ((rc == RATE_LIMITED)) || return 0
-  { mkdir -p -- "$STATE/watch" && store "$STATE/watch/paused-until" "$((EPOCHSECONDS + 1800))"; } || return 1
+  { mkdir -p -- "$LIMITS_DIR/watch" && store "$LIMITS_DIR/watch/paused-until" "$((EPOCHSECONDS + 1800))"; } || return 1
   err "claude-gateway: the usage endpoint answered 429; the next request follows in 30 minutes, and the report stays as it is."
   return "$RATE_LIMITED"
 }
@@ -150,17 +150,17 @@ update_offer() {
   if jq -e '.readable and (.met | not)' <<<"$offer" >/dev/null; then
     (
       flock 9
-      rm -f -- "$STATE/offer"
-    ) 9>>"$STATE/offer.lock"
+      rm -f -- "$LIMITS_DIR/offer"
+    ) 9>>"$LIMITS_DIR/offer.lock"
   fi
   jq -e '.rows != []' <<<"$offer" >/dev/null || return 0
   (
     flock 9
-    [[ $(cat -- "$STATE/offer" 2>/dev/null) == @(pending|seen)" $key" ]] || store "$STATE/offer" "pending $key"
-  ) 9>>"$STATE/offer.lock"
+    [[ $(cat -- "$LIMITS_DIR/offer" 2>/dev/null) == @(pending|seen)" $key" ]] || store "$LIMITS_DIR/offer" "pending $key"
+  ) 9>>"$LIMITS_DIR/offer.lock"
 
   for ((i = 0; i < 5; i++)); do
-    [[ $(cat -- "$STATE/offer" 2>/dev/null) == "pending "* ]] || return 0
+    [[ $(cat -- "$LIMITS_DIR/offer" 2>/dev/null) == "pending "* ]] || return 0
     ((i == 0)) || sleep 2
     notify_terminals
   done
@@ -170,16 +170,16 @@ update_offer() {
 watch_usage() {
   local text rc=0 snapshot files again lock offer line
 
-  mkdir -p -- "$USAGE_DIR" "$REPORT_DIR" "$STATE/watch"
-  exec {lock}>>"$STATE/watch/lock"
+  mkdir -p -- "$USAGE_DIR" "$REPORT_DIR" "$LIMITS_DIR/watch"
+  exec {lock}>>"$LIMITS_DIR/watch/lock"
   flock -n "$lock" || {
     err "claude-gateway: another watch is running."
     return 0
   }
 
-  if [[ -e $STATE/watch/again ]]; then
-    mapfile -t again <"$STATE/watch/again"
-    rm -- "$STATE/watch/again"
+  if [[ -e $LIMITS_DIR/watch/again ]]; then
+    mapfile -t again <"$LIMITS_DIR/watch/again"
+    rm -- "$LIMITS_DIR/watch/again"
     take_back_all "${again[@]}"
   fi
 
@@ -409,10 +409,11 @@ offer_reset() {
   reason=$(jq -r .reason <<<"$offer")
   drain_input
   draw_offer
+  mkdir -p -- "$LIMITS_DIR"
   (
     flock 9
-    store "$STATE/offer" "seen $(jq -r .key <<<"$offer")"
-  ) 9>>"$STATE/offer.lock"
+    store "$LIMITS_DIR/offer" "seen $(jq -r .key <<<"$offer")"
+  ) 9>>"$LIMITS_DIR/offer.lock"
   choose_reset
 
   # From here on the outcome of the request must reach the user.

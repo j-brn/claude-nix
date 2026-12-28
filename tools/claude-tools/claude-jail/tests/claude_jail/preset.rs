@@ -1,10 +1,11 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::thread;
 
-use crate::fixture::{Launch, property};
+use crate::fixture::{Launch, checked, numbers, property};
 
 const PRESET_CLASH: &str = "Fatal: CLAUDE_GATEWAY=1 and the hetzner preset route through the \
                             gateway to different upstream accounts; set CLAUDE_GATEWAY=0 or \
@@ -137,8 +138,46 @@ fn assert_routes_through_the_gateway(f: &Launch, port: u16) -> Vec<String> {
         property(&argv, "BindReadOnlyPaths").contains(&format!(" {} ", key.display())),
         "{argv:?}"
     );
+    assert!(checked(&argv).contains(&format!("{}:{}", numbers(&key), key.display())));
 
     argv
+}
+
+#[test]
+fn refuses_a_gateway_key_that_is_not_a_file_of_its_own() {
+    type Plant = fn(&Path, &Path);
+
+    let cases: [(&str, Plant); 4] = [
+        ("a link", |secret, key| symlink(secret, key).unwrap()),
+        ("a dangling link", |secret, key| {
+            symlink(secret.with_file_name("none"), key).unwrap();
+        }),
+        ("a hard link", |secret, key| {
+            fs::hard_link(secret, key).unwrap();
+        }),
+        ("a directory", |_, key| fs::create_dir(key).unwrap()),
+    ];
+
+    for (case, plant) in cases {
+        eprintln!("{case}");
+
+        let mut f = Launch::new();
+
+        serve_gateway(&mut f);
+        add_claude_account(&f);
+
+        let key = f.home.join(".local/state/claude-gateway/api-key");
+        let secret = f.home.join("secret");
+
+        fs::write(&secret, "s").unwrap();
+        fs::remove_file(&key).unwrap();
+        plant(&secret, &key);
+        f.set("CLAUDE_GATEWAY", Some("1"));
+        f.assert_refused(&format!(
+            "Fatal: {key:?} is a symlink, was replaced while it was checked, or is not a file \
+             with a single link owned by you.\n"
+        ));
+    }
 }
 
 #[test]
@@ -147,6 +186,19 @@ fn routes_through_the_gateway_once_it_answers() {
     let port = serve_gateway(&mut f);
 
     add_claude_account(&f);
+    f.set("CLAUDE_GATEWAY", Some("1"));
+    assert_routes_through_the_gateway(&f, port);
+}
+
+#[test]
+fn takes_the_gateway_key_below_a_linked_state_directory() {
+    let mut f = Launch::new();
+    let port = serve_gateway(&mut f);
+    let state = f.home.join(".local/state/claude-gateway");
+
+    add_claude_account(&f);
+    fs::rename(&state, f.home.join("state")).unwrap();
+    symlink(f.home.join("state"), &state).unwrap();
     f.set("CLAUDE_GATEWAY", Some("1"));
     assert_routes_through_the_gateway(&f, port);
 }
