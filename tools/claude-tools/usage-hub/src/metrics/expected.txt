@@ -1,0 +1,40 @@
+# HELP claude_usage_tokens Tokens of the window's UTC days.
+# TYPE claude_usage_tokens gauge
+claude_usage_tokens{window="today",machine="one",account="a (b)",model="m",kind="input"} 2
+claude_usage_tokens{window="today",machine="one",account="a (b)",model="m",kind="output"} 4
+claude_usage_tokens{window="today",machine="one",account="a (b)",model="m",kind="cache_read"} 6
+claude_usage_tokens{window="today",machine="one",account="a (b)",model="m",kind="cache_write"} 8
+claude_usage_tokens{window="today",machine="one",account="a (b)",model="m",kind="unclassified"} 10
+# HELP claude_usage_calls Calls of the window's UTC days.
+# TYPE claude_usage_calls gauge
+claude_usage_calls{window="today",machine="one",account="a (b)",model="m"} 2
+# HELP claude_usage_cost_usd Estimated cost at API prices, without the calls that have no known price.
+# TYPE claude_usage_cost_usd gauge
+claude_usage_cost_usd{window="today",machine="one",account="a (b)",model="m"} 1.234567
+# HELP claude_usage_unpriced_tokens Tokens without a known price.
+# TYPE claude_usage_unpriced_tokens gauge
+claude_usage_unpriced_tokens{window="today"} 15
+# HELP claude_usage_project_tokens Tokens of a project in the window's UTC days.
+# TYPE claude_usage_project_tokens gauge
+claude_usage_project_tokens{window="today",project="p"} 15
+claude_usage_project_tokens{window="today",project="q"} 15
+# HELP claude_usage_project_cost_usd Estimated cost of a project, without the calls that have no known price.
+# TYPE claude_usage_project_cost_usd gauge
+claude_usage_project_cost_usd{window="today",project="p"} 1.234567
+# HELP claude_usage_day_tokens Tokens of a UTC day.
+# TYPE claude_usage_day_tokens gauge
+claude_usage_day_tokens{day="2027-01-30",machine="one",kind="input"} 2
+claude_usage_day_tokens{day="2027-01-30",machine="one",kind="output"} 4
+claude_usage_day_tokens{day="2027-01-30",machine="one",kind="cache_read"} 6
+claude_usage_day_tokens{day="2027-01-30",machine="one",kind="cache_write"} 8
+claude_usage_day_tokens{day="2027-01-30",machine="one",kind="unclassified"} 10
+# HELP claude_limit_percent How much of the account's limit is used.
+# TYPE claude_limit_percent gauge
+claude_limit_percent{account="a (b)",limit="5-hour"} 90
+claude_limit_percent{account="a (b)",limit="week"} 7
+# HELP claude_limit_resets_at_seconds When the account's limit resets.
+# TYPE claude_limit_resets_at_seconds gauge
+claude_limit_resets_at_seconds{account="a (b)",limit="5-hour"} 1800000000
+# HELP claude_usage_last_push_timestamp_seconds When the machine last stored anything.
+# TYPE claude_usage_last_push_timestamp_seconds gauge
+claude_usage_last_push_timestamp_seconds{machine="one"} 1799999999

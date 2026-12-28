@@ -171,6 +171,7 @@ mod tests {
             ("human-review-proxy/src/main.rs", "runs in a container"),
             ("mcp-filter/src/main.rs", "starts no program"),
             ("ssh-filter/src/bin/claude-git-ssh.rs", "runs in the jail"),
+            ("usage-hub/src/main.rs", "starts no program"),
         ];
         let tools = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut found = Vec::new();
