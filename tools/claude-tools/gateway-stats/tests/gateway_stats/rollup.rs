@@ -41,6 +41,23 @@ fn records_become_a_priced_day() {
 }
 
 #[test]
+fn a_call_without_counts_by_kind_is_counted() {
+    let host = Host::new();
+    let mismatch = json!({"in": 0, "out": 0, "cr": 0, "cw": 0, "un": 1000});
+    let failed = json!({"in": 0, "out": 0, "cr": 0, "cw": 0, "un": 0, "sid": "", "ok": false});
+
+    host.transcript("demo", SESSION);
+    host.record(day(0), &[record_with(mismatch), record_with(failed)]);
+
+    assert_eq!(host.tick(&[]), "");
+    // The unclassified tokens cost the input rate: 1000 * 4 millionths of a dollar.
+    assert_eq!(
+        fs::read_to_string(host.local(day(0))).unwrap(),
+        r#"{"rows":[{"account":"one@example.com","model":"claude-opus-5-6","project":"(unknown)","in":0,"out":0,"cr":0,"cw":0,"un":0,"calls":1,"usd_micro":0},{"account":"one@example.com","model":"claude-opus-5-6","project":"demo","in":0,"out":0,"cr":0,"cw":0,"un":1000,"calls":1,"usd_micro":4000}]}"#
+    );
+}
+
+#[test]
 fn a_late_record_is_added_and_an_equal_day_is_not_written_again() {
     let host = Host::new();
     let written = |host: &Host| {
