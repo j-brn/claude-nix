@@ -214,7 +214,7 @@ antigravity_requests() { requests | grep -c "Bearer antigravity-token" || true; 
 out=$(listed)
 antigravity_model=$(grep -m 1 "^gemini-" <<<"$out") || fail "no Antigravity model is listed under its plain name: $out"
 ! grep -q "^claude-" <<<"$out" || fail "names starting with claude- are listed without a Claude account: $out"
-gw /v1/messages -o /dev/null -d "$(request "$antigravity_model" false)" || true
+gw /v1/messages -o /dev/null -d "$(request "$antigravity_model" true)" || true
 [[ $(antigravity_requests) != 0 ]] || fail "the Antigravity account does not reach the upstream"
 before=$(antigravity_requests)
 code=$(gw /v1/messages -o /dev/null -w "%{http_code}" -d "$(request claude-sonnet-4-6 false)") || true
@@ -252,4 +252,47 @@ for path in /v1/messages /v1/messages/count_tokens; do
 done
 [[ $(count) != "$sent" ]] || fail "the failing Claude account was not asked"
 [[ $(antigravity_requests) == "$before" ]] || fail "claude-sonnet-4-6 reached Antigravity"
+
+# A take-back ends the cooldown of an account, and a stream that is already running goes on.
+takeback=$HOME/.local/state/claude-gateway/takeback
+antigravity_code() { gw /v1/messages -o /dev/null -w "%{http_code}" -d "$(request "$antigravity_model" true)"; }
+streamed_text() { sed -n 's/^data: *//p' "$ROOT/stream.out" | jq -j 'select(.type == "content_block_delta") | .delta.text // empty'; }
+rm -- "$ROOT/requests.jsonl.fail"
+: >"$ROOT/requests.jsonl.hold"
+gw /v1/messages -N --max-time 60 -o "$ROOT/stream.out" -d "$(request "$antigravity_model" true | jq -c '.messages[0].content = "Wait"')" &
+stream=$!
+pids+=("$stream")
+for _ in {1..100}; do
+  ! grep -qs Hello "$ROOT/stream.out" || break
+  sleep 0.1
+done
+[[ $(streamed_text) == Hello ]] || fail "the slow stream did not start"
+
+: >"$ROOT/requests.jsonl.fail"
+code=$(antigravity_code) || true
+[[ $code == 429 ]] || fail "the Antigravity account at its limit answered $code"
+rm -- "$ROOT/requests.jsonl.fail"
+before=$(antigravity_requests)
+code=$(antigravity_code) || true
+[[ $code == 429 && $(antigravity_requests) == "$before" ]] || fail "the Antigravity account is not in cooldown: HTTP $code"
+
+mkdir -- "$takeback"
+# The first two sort before the account, so the poll that takes the account back has already seen them.
+: >"$takeback/antigravity-0.json"
+: >"$takeback/antigravity-0.json.tmp"
+: >"$takeback/antigravity-a@example.com.json"
+for _ in {1..100}; do
+  [[ -e $takeback/antigravity-a@example.com.json ]] || break
+  sleep 0.1
+done
+left=("$takeback"/*)
+[[ ${left[*]##*/} == "antigravity-0.json antigravity-0.json.tmp" ]] || fail "files after the take-back: ${left[*]##*/}"
+# The slow stream still runs here, since its successful end would clear the cooldown too.
+code=$(antigravity_code) || true
+[[ $code == 200 && $(antigravity_requests) == $((before + 1)) ]] || fail "the Antigravity account is not used after the take-back: HTTP $code"
+[[ $(streamed_text) == Hello ]] || fail "the slow stream ended early"
+rm -- "$ROOT/requests.jsonl.hold"
+wait "$stream" || fail "the take-back cut the running stream"
+[[ $(streamed_text) == "Hello world" ]] || fail "the running stream lost text: $(<"$ROOT/stream.out")"
+grep -q "^event: message_stop" "$ROOT/stream.out" || fail "the running stream did not complete: $(<"$ROOT/stream.out")"
 echo "gateway wire checks passed"

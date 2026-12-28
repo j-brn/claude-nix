@@ -314,6 +314,17 @@ reset_tty() {
     exit "$rc"
   }
 }
+# Stands in for the gateway's poller: logs what is in the take-back directory and empties it while the gateway "runs".
+real_sleep=$(type -P sleep)
+cat >"$ROOT/bin/sleep" <<EOF
+#!$BASH
+[[ \$1 == 0.5 ]] || exec '$real_sleep' "\$@"
+stat -c '%a %n' -- '$STATE/takeback' '$STATE'/takeback/* >>'$ROOT/triggers'
+[[ ! -e '$ROOT/running' ]] || rm -- '$STATE'/takeback/*
+EOF
+chmod +x -- "$ROOT/bin/sleep"
+: >"$ROOT/running"
+restart_hint='keeps refusing the account until systemctl --user restart claude-gateway.'
 posts() { wc -l <"$ROOT/posts"; }
 ids() { jq -r .request_id "$ROOT/posts" | sort -u | wc -l; }
 : >"$ROOT/posts"
@@ -443,6 +454,10 @@ status 0 reset_tty grant-a claude-grants grant-a
 grep -qF -- 'nothing new was used now. Left before: 2, left now: 1.' "$ROOT/screen" || fail "result of an earlier request that went through"
 ! grep -qF -- 'Reset used' "$ROOT/screen" || fail "an earlier reset is reported as a new one"
 [[ $(ids) == 1 && ! -e $pending ]] || fail "a definite answer did not settle the request"
+[[ $(<"$ROOT/triggers") == "700 $STATE/takeback"$'\n'"600 $STATE/takeback/claude-grants.json" ]] || fail "take-back after an earlier reset"
+grep -qF -- 'The running gateway uses the account again.' "$ROOT/screen" || fail "message of a take-back"
+! grep -qF -- "$restart_hint" "$ROOT/screen" || fail "restart hint after a take-back"
+rm -- "$ROOT/triggers" "$ROOT/running"
 
 sed -i -- 's/"usable_now": false}/"usable_now": true}/' "$ROOT/grants.json"
 n=1
@@ -459,9 +474,13 @@ status 1 reset_tty grant-a grants@example.com
 grep -qF -- 'The result is unknown' "$ROOT/screen" || fail "message of HTTP 403"
 [[ -e $pending ]] || fail "HTTP 403 dropped the request id"
 rm -- "$pending"
+[[ ! -e $ROOT/triggers ]] || fail "take-back although nothing was reset"
 printf '{"result": "reset", "resets_left": 0, "cleared": ["five_hour"]}\n200' >"$ROOT/answer"
 status 0 reset_tty grant-a grants@example.com
 grep -qF -- 'Reset used. Left before: 1, left now: 0.' "$ROOT/screen" || fail "result of a reset"
+[[ $(wc -l <"$ROOT/triggers") == 40 && -z $(ls -- "$STATE/takeback") ]] || fail "take-back without a running gateway"
+grep -qF -- "$restart_hint" "$ROOT/screen" || fail "message without a running gateway"
+! grep -qF -- 'uses the account again' "$ROOT/screen" || fail "a take-back is reported without a running gateway"
 ! grep -q -- $'\033' "$ROOT/screen" || fail "control characters on the screen"
 ! grep -q -- tok- "$ROOT/curl-argv" "$ROOT/curl-env" "$ROOT/stderr" "$ROOT/screen" "$ROOT/posts" || fail "a token left the header"
 

@@ -5,11 +5,14 @@ Usage: fake-upstream.py <port-file> <log-file>
 Binds a free 127.0.0.1 port, writes it to <port-file>, and appends every request
 (method, path, headers, body) as one JSON line to <log-file>. --dump-stream prints
 the SSE stream it answers a streaming request for <model> with. While <log-file>.fail
-exists, every request is answered with 429.
+exists, every request is answered with 429 and a retry delay of an hour in Antigravity's form.
+An Antigravity stream whose request says "Wait" pauses after its first event while
+<log-file>.hold exists.
 """
 
 import json
 import sys
+import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -48,6 +51,24 @@ def sse(model):
     return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events(model))
 
 
+FAILURE = {
+    "type": "error",
+    "error": {
+        "type": "rate_limit_error",
+        "message": "limit",
+        "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "3600s"}],
+    },
+}
+
+
+def antigravity_event(text, **candidate):
+    response = {
+        "candidates": [{"content": {"role": "model", "parts": [{"text": text}]}} | candidate],
+        "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 13, "totalTokenCount": 24},
+    }
+    return f"data: {json.dumps({'response': response})}\n\n".encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -61,6 +82,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_antigravity_stream(self, slow):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(antigravity_event("Hello"))
+
+        while slow and Path(f"{LOG}.hold").exists():
+            time.sleep(0.05)
+        self.wfile.write(antigravity_event(" world", finishReason="STOP"))
+
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         with LOG.open("a", encoding="utf-8") as f:
@@ -73,7 +105,9 @@ class Handler(BaseHTTPRequestHandler):
         route = self.path.split("?")[0]
         body = json.loads(raw or b"{}")
         if Path(f"{LOG}.fail").exists():
-            self.send(429, "application/json", b'{"type":"error","error":{"type":"rate_limit_error","message":"limit"}}')
+            self.send(429, "application/json", json.dumps(FAILURE).encode())
+        elif route == "/v1internal:streamGenerateContent":
+            self.send_antigravity_stream(slow=b'"Wait"' in raw)
         elif route == "/v1/messages/count_tokens":
             self.send(200, "application/json", json.dumps({"input_tokens": 42}).encode())
         elif route == "/v1/messages" and body.get("stream"):

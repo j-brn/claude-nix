@@ -57,6 +57,9 @@ let
     postPatch = ''
       cp -- ${models} internal/registry/models/models.json
       cp -- ${./cliproxyapi/text_only_models.go} internal/runtime/executor/text_only_models.go
+      cp -- ${./cliproxyapi/gateway_local.go} sdk/cliproxy/gateway_local.go
+      substituteInPlace sdk/cliproxy/service_lifecycle.go \
+        --replace-fail 'usage.StartDefault(ctx)' 'startGatewayLocal(ctx, s.coreManager); usage.StartDefault(ctx)'
       substituteInPlace internal/runtime/executor/claude_executor.go \
         --replace-fail 'return sanitizeClaudeWebSearchDomains(sanitized)' 'return replaceUnreadableBlocks(sanitizeClaudeWebSearchDomains(sanitized), baseModel)'
       substituteInPlace cmd/server/main.go \

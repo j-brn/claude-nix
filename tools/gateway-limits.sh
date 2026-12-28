@@ -232,6 +232,23 @@ pick_grant() {
   IFS=$'\x1f' read -r grant label left ends clears state <<<"${candidates[0]}"
 }
 
+# Makes the running gateway use the account with this file stem again; fails when it does not react within 10 s.
+# A subshell, so that the trap removes the trigger also when a signal ends the wait.
+take_back() (
+  trigger=$STATE/takeback/$1.json
+
+  { mkdir -p -- "$STATE/takeback" && : >"$trigger"; } || exit
+  trap 'rm -f -- "$trigger"' EXIT
+
+  for ((i = 0; i < 20; i++)); do
+    sleep 0.5
+    [[ -e $trigger ]] || exit 0
+  done
+
+  # A trigger that is gone by now was taken at the last moment.
+  ! rm -- "$trigger" 2>/dev/null
+)
+
 # Sends the confirmed reset of the caller. The request id is stored first and kept until an answer is definite,
 # so that a rerun repeats the same request.
 send_reset() {
@@ -271,7 +288,12 @@ send_reset() {
     else
       echo "The earlier request had already used this reset; nothing new was used now. Left before: $before, left now: $left. Run the command again to use another."
     fi
-    echo "A gateway that already hit the limit keeps refusing the account until systemctl --user restart claude-gateway."
+
+    if take_back "$stem"; then
+      echo "The running gateway uses the account again."
+    else
+      echo "A gateway that already hit the limit keeps refusing the account until systemctl --user restart claude-gateway."
+    fi
     return
   fi
   err "claude-gateway: refused: $result${reason:+ ($reason)}; this request used nothing."
