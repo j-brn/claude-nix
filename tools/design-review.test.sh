@@ -8,6 +8,7 @@ ROOT=$(mktemp -d)
 readonly DR ROOT
 trap 'rm -rf -- "$ROOT"' EXIT
 export FAKE=$ROOT/fake HOME=$ROOT/home PATH=$ROOT/bin:$PATH
+export HOSTNAME=box-1.example
 export DESIGN_REVIEW_IMAGE=design-review:test DESIGN_REVIEW_IMAGE_STREAM=$ROOT/bin/stream
 mkdir -p -- "$FAKE" "$HOME" "$ROOT/bin"
 
@@ -118,12 +119,13 @@ mkdir -p -- "$task/layout"
 printf '<p>a</p>\n' >"$task/layout/a.html"
 name=design-review-$(printf '%s' "$task" | sha256sum | cut -c1-12)
 manifest='{"title":"t","stage":"layout","artifacts":[{"file":"layout/a.html","stage":"layout","title":"A"}]}'
+tunnel='design-review: to open the URL on another machine, run there: ssh -N -L 29123:127.0.0.1:29123 box-1.example'
 url_re='^http://[0-9a-f]{16}\.localhost:29123/\?t=[0-9a-f]{64}$'
 
 reset
 out=$(dr publish "$task" <<<"$manifest" 2>"$ROOT/err") || fail "publish exit status: $(<"$ROOT/err")"
 [[ $out =~ $url_re ]] || fail "publish stdout: $out"
-[[ $(tail -n1 -- "$ROOT/err") == 'revision 1 published' ]] || fail "publish stderr: $(<"$ROOT/err")"
+[[ $(tail -n2 -- "$ROOT/err") == $'revision 1 published\n'"$tunnel" ]] || fail "publish stderr: $(<"$ROOT/err")"
 [[ $out == "http://$(<"$FAKE/id").localhost:29123/?t=$(<"$FAKE/token")" ]] || fail "url does not carry the container's values"
 [[ $(<"$FAKE/token") =~ ^[0-9a-f]{64}$ ]] || fail "DR_TOKEN: $(<"$FAKE/token")"
 [[ $(<"$FAKE/id") =~ ^[0-9a-f]{16}$ ]] || fail "DR_ID: $(<"$FAKE/id")"
@@ -143,7 +145,7 @@ first=$out
 rm -rf -- "$FAKE/argv" "$FAKE/incoming"
 out=$(dr publish "$task" <<<"$manifest" 2>"$ROOT/err") || fail "second publish exit status"
 [[ $out == "$first" ]] || fail "second publish url: $out (first: $first)"
-[[ $(tail -n1 -- "$ROOT/err") == 'revision 2 published' ]] || fail "second publish stderr: $(<"$ROOT/err")"
+[[ $(tail -n2 -- "$ROOT/err") == $'revision 2 published\n'"$tunnel" ]] || fail "second publish stderr: $(<"$ROOT/err")"
 ! grep -q -- '^create' "$FAKE/argv" || fail "second publish created a container"
 [[ -f $FAKE/incoming/review.json ]] || fail "second publish copied nothing"
 

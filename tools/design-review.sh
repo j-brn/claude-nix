@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # design-review publish|wait|finish <task dir>: a design page in the sandboxed docker daemon.
-# publish takes the manifest on stdin; task directories live below ~/.cache/claude-design/.
+# publish takes the manifest on stdin and prints the URL on stdout and the SSH tunnel command for it on stderr.
+# Task directories live below ~/.cache/claude-design/.
 set -euo pipefail
 
 umask 077
@@ -48,7 +49,7 @@ publish() {
   docker cp "$dir/." "$name:/data/incoming" >&2
   revision=$(docker exec "$name" design-review-server ctl publish)
   err "revision $revision published"
-  review_url "$(container_env "$name" DR_ID)" "$port" "$(container_env "$name" DR_TOKEN)"
+  print_access "$(container_env "$name" DR_ID)" "$port" "$(container_env "$name" DR_TOKEN)"
 }
 
 wait_review() {

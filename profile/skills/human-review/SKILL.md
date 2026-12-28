@@ -17,10 +17,11 @@ Run `@humanReview@ start`, with the user's argument as one quoted argument when 
 - A revision: the working tree against that revision.
 - A range with `..`: exactly that range.
 
-On success the only line on stdout is the review URL. Then:
+On success the only line on stdout is the review URL. A line on stderr ends with the command `ssh -N -L <port>:127.0.0.1:<port> <host>`, for a browser on another machine. Then:
 
-1. Give the user the URL as it is, on a line of its own, and tell them:
-   - Open it in the browser on the host, by clicking it in the terminal or pasting it.
+1. Give the user the URL and the `ssh` command as they are, each on a line of its own, and tell them:
+   - Open the URL in the browser on the host, by clicking it in the terminal or pasting it.
+   - When the browser is on another machine, run the `ssh` command on that machine, leave it running, and open the same URL there. Do not change the URL, because the page checks the name `<id>.localhost`. The command names this machine by its host name; replace it when SSH knows the machine by another name, or when it says `HOST`, which stands for a host name that cannot be put into a command.
    - Add comments on lines of the diff and press Submit on each one. Text that was not submitted is not sent.
    - "Send feedback" ends the review and sends the comments.
    - "Approve" ends the review, accepts the diff as shown and sends the comments too.
@@ -31,7 +32,7 @@ On success the only line on stdout is the review URL. Then:
 
 Other outcomes of `start`:
 
-- Exit 1 with a URL on stdout: a review of this repository is already running. Give the user that URL again. Start a background `wait` only if this session has none running.
+- Exit 1 with a URL on stdout: a review of this repository is already running. Give the user that URL and the `ssh` command again. Start a background `wait` only if this session has none running.
 - Exit 1 with "nothing to review": the diff is empty. Tell the user and stop.
 - Any other failure: report the helper's message. Do not retry without a changed cause.
 

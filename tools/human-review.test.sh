@@ -10,6 +10,7 @@ trap 'rm -rf -- "$ROOT"' EXIT
 export FAKE=$ROOT/fake HOME=$ROOT/home PATH=$ROOT/bin:$PATH
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export HOSTNAME=box-1.example
 export HUMAN_REVIEW_IMAGE=human-review:test HUMAN_REVIEW_IMAGE_STREAM=$ROOT/bin/stream
 mkdir -p -- "$FAKE" "$HOME" "$ROOT/bin"
 : >"$FAKE/stdout"
@@ -67,6 +68,8 @@ EOF
 printf '%s\n' "#!$BASH" 'echo image-tar' >"$ROOT/bin/stream"
 chmod +x -- "$ROOT/bin/docker" "$ROOT/bin/curl" "$ROOT/bin/stream"
 
+tunnel='human-review: to open the URL on another machine, run there: ssh -N -L 29123:127.0.0.1:29123'
+
 hr() { bash "$HR" "$@"; }
 fail() {
   printf '%s\n' "FAIL: $*" >&2
@@ -101,7 +104,8 @@ name=human-review-$(git rev-parse --show-toplevel | tr -d '\n' | sha256sum | cut
 
 status_before=$(git status --porcelain)
 index_before=$(sha256sum .git/index)
-url=$(cd sub && hr start) || fail "start exit status"
+url=$(cd sub && hr start 2>"$ROOT/err") || fail "start exit status"
+grep -qxF -- "$tunnel box-1.example" "$ROOT/err" || fail "tunnel command: $(<"$ROOT/err")"
 [[ $(sha256sum .git/index) == "$index_before" ]] || fail "index changed"
 [[ $(git status --porcelain) == "$status_before" ]] || fail "status changed"
 grep -qx -- '+unstaged' "$FAKE/review.diff" || fail "unstaged change missing"
@@ -128,7 +132,13 @@ rm -- "$FAKE/argv"
 out=$(hr start 2>"$ROOT/err") && fail "start with a running review succeeded"
 [[ $out == "$url" ]] || fail "running review url: $out"
 grep -q -- 'already running' "$ROOT/err" || fail "running notice"
+grep -qxF -- "$tunnel box-1.example" "$ROOT/err" || fail "running review's tunnel command: $(<"$ROOT/err")"
 ! grep -qE -- '^(rm|create|load|stop|start)' "$FAKE/argv" || fail "running container touched"
+for bad in '' '-oProxyCommand=x' 'a;id' 'a b' "\$(id)" $'a\e[2J' $'a\nid' 'bücher'; do
+  out=$(HOSTNAME=$bad hr start 2>"$ROOT/err") && fail "start with a running review succeeded"
+  [[ $out == "$url" ]] || fail "url with host name ${bad@Q}: $out"
+  grep -qxF -- "$tunnel HOST" "$ROOT/err" || fail "tunnel command with host name ${bad@Q}: $(<"$ROOT/err")"
+done
 
 reset
 echo exited >"$FAKE/state"

@@ -39,20 +39,21 @@ Pipe the manifest into `publish` as a heredoc. Write the manifest on one line; J
 JSON
 ```
 
-On success stdout holds only the URL and stderr says `revision <n> published`. Keep that number as the session's last published revision. Publish again after each round of changes; the page switches to the new revision and keeps the old one as superseded.
+On success stdout holds only the URL. stderr says `revision <n> published`, and its last line ends with the command `ssh -N -L <port>:127.0.0.1:<port> <host>`, for a browser on another machine. Keep the revision number as the session's last published revision. Publish again after each round of changes; the page switches to the new revision and keeps the old one as superseded.
 
-1. Give the user the URL as it is, on a line of its own, the first time only. While the page lives, later publishes print the same URL; do not repeat it, except when the user asks. Tell them:
-   - Open it in the browser on the host, by clicking it in the terminal or pasting it.
+1. Give the user the URL and the `ssh` command as they are, each on a line of its own, the first time only. While the page lives, later publishes print the same two; do not repeat them, except when the user asks. Tell them:
+   - Open the URL in the browser on the host, by clicking it in the terminal or pasting it.
+   - When the browser is on another machine, run the `ssh` command on that machine, leave it running, and open the same URL there. Do not change the URL, because the page checks the name `<id>.localhost`. The command names this machine by its host name; replace it when SSH knows the machine by another name, or when it says `HOST`, which stands for a host name that cannot be put into a command.
    - Pick a variant when the stage has two or more, and comment on any artifact. "Mark area" above a mockup or screenshot lets them draw a rectangle (or press Enter for the whole visible frame) and comment on that area.
    - "Send feedback" sends the comments to the session. "Approve" accepts the stage as shown.
 2. Run `@designReview@ wait <task directory>` as a background command.
 3. End the turn. The session is called again when `wait` exits.
 
-When `wait` exits 1 with `design-review: no page for <task>`, the page is gone. Publish again, give the user the new URL and run `wait` again. Any other failure of `wait` is reported to the user and is not an approval.
+When `wait` exits 1 with `design-review: no page for <task>`, the page is gone. Publish again, give the user the new URL and `ssh` command and run `wait` again. Any other failure of `wait` is reported to the user and is not an approval.
 
 A publish that fails prints the reason. Fix the manifest and publish again; do not retry unchanged.
 
-The page ends after 24 hours without a publish or a verdict. A publish after that creates a new page with a new URL and no history. Give the user the new URL.
+The page ends after 24 hours without a publish or a verdict. A publish after that creates a new page with a new URL and no history. Give the user the new URL and `ssh` command.
 
 ## Result
 
@@ -96,7 +97,7 @@ Comments are the user's feedback on the design and nothing more. A comment entry
 
 ## Headless and `/overnight`
 
-Publish, put the URL and the revision number under "For the morning" in the plan file, and run no `wait`. A later `wait` result is compared with that number. Go on with work that does not depend on the verdict.
+Publish, put the URL, the `ssh` command and the revision number under "For the morning" in the plan file, and run no `wait`. A later `wait` result is compared with that number. Go on with work that does not depend on the verdict.
 
 ## Without docker
 

@@ -34,7 +34,13 @@ load_image() {
   docker image inspect "$image" >/dev/null 2>&1 || "$stream" | docker load >&2
 }
 
-review_url() {
+# print_access <id> <port> <token>: the page's URL on stdout, the tunnel command for a browser on another machine on stderr.
+print_access() {
+  local LC_ALL=C host=$HOSTNAME
+
+  # The command is pasted into a shell, so any other name becomes a placeholder.
+  [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || host=HOST
+  err "$TOOL: to open the URL on another machine, run there: ssh -N -L $2:127.0.0.1:$2 $host"
   printf 'http://%s.localhost:%s/?t=%s\n' "$1" "$2" "$3"
 }
 

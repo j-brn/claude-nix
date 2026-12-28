@@ -1,5 +1,6 @@
 # human-review: show a diff in difit, behind a token proxy in a container of the sandboxed docker daemon.
-# `start [rev]` prints the review URL, `wait` prints the result as one JSON line, `finish` ends the review.
+# `start [rev]` prints the review URL on stdout and the SSH tunnel command for it on stderr,
+# `wait` prints the result as one JSON line, `finish` ends the review.
 set -euo pipefail
 
 umask 077
@@ -35,7 +36,7 @@ start_review() {
       id=$(container_env "$name" HR_ID)
       token=$(container_env "$name" HR_TOKEN)
       port=$(host_port "$name")
-      review_url "$id" "$port" "$token"
+      print_access "$id" "$port" "$token"
       err "human-review: a review is already running; use wait or finish."
       exit 1
       ;;
@@ -64,7 +65,7 @@ start_review() {
     ((SECONDS < deadline)) || fail "$name" "the review container did not answer within 30 s"
     sleep 0.5
   done
-  review_url "$id" "$port" "$token"
+  print_access "$id" "$port" "$token"
 }
 
 wait_review() {
