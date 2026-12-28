@@ -55,11 +55,11 @@ start_gateway() {
   pids+=("$gateway")
 
   for _ in {1..200}; do
-    [[ $(gw /v1/models -o /dev/null -w '%{http_code}' 2>/dev/null) == 200 ]] && break
+    [[ $(gw /v1/models 2>/dev/null) == *'"gemini-'* ]] && break
     kill -0 -- "$gateway" 2>/dev/null || fail "gateway exited"
     sleep 0.1
   done
-  [[ $(gw /v1/models -o /dev/null -w '%{http_code}') == 200 ]] || fail "gateway does not answer on $port"
+  [[ $(gw /v1/models) == *'"gemini-'* ]] || fail "gateway does not list the models of the Antigravity account on $port"
 }
 start_gateway
 
