@@ -1,4 +1,4 @@
-# claude-gateway: the shared start and its limits, grants and resets; joined in front of gateway.sh.
+# claude-gateway: the shared start, the limits, grants and resets, and the account list; joined in front of gateway.sh.
 # +ax: an inherited xtrace or allexport would put account tokens in a trace or in other programs' environment.
 set +ax -euo pipefail
 
@@ -191,10 +191,25 @@ select_account() {
 
 # Replaces a file; a crash leaves the old or the new content, never a part.
 store() {
-  printf '%s\n' "$2" >"$1.tmp"
-  sync -- "$1.tmp"
-  mv -f -- "$1.tmp" "$1"
-  sync -- "${1%/*}"
+  printf '%s\n' "$2" >"$1.tmp" &&
+    sync -- "$1.tmp" &&
+    mv -f -- "$1.tmp" "$1" &&
+    sync -- "${1%/*}"
+}
+
+# Writes the names of all accounts, also disabled ones, for the usage statistics. An unreadable file gives its stem alone.
+write_accounts() {
+  local f stem row accounts=''
+
+  for f in "$STATE"/auth/*.json; do
+    [[ -e $f ]] || continue
+    stem=${f##*/} stem=${stem%.json}
+    row=$(jq -e --arg stem "$stem" "$JQ_LIB"'{$stem} + ({type, email, organization: .organization_name} | map_values(. // "" | clean))' "$f" 2>/dev/null) ||
+      row=$(jq -n --arg stem "$stem" '{$stem, type: "", email: "", organization: ""}') || return
+    accounts+=$row
+  done
+  accounts=$(jq -cs . <<<"$accounts") || return
+  store "$STATE/usage/accounts.json" "$accounts"
 }
 
 unknown_result() {

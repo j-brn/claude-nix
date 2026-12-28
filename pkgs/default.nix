@@ -291,6 +291,7 @@ in {
 
   claude-gateway = pkgs.runCommand "claude-gateway-checked" { nativeBuildInputs = [ pkgs.jq pkgs.util-linux ]; } ''
     ${pkgs.bash}/bin/bash ${../tools/gateway.test.sh} ${gatewayFile}
+    ${pkgs.bash}/bin/bash ${../tools/gateway-limits.test.sh} ${gatewayFile}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe gatewayScript} "$out/bin/"
   '';

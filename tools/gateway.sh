@@ -67,9 +67,10 @@ write_config() {
 }
 
 run() {
-  local config=$1
+  local config=$1 stats=()
 
   shift
+  [[ ${CLAUDE_GATEWAY_STATS:-} != 1 ]] || stats=(CLAUDE_GATEWAY_STATS=1)
   cd -- "$STATE" || exit
   exec env -i \
     HOME="$STATE/home" \
@@ -78,6 +79,7 @@ run() {
     NIX_SSL_CERT_FILE="${NIX_SSL_CERT_FILE:-/etc/ssl/certs/ca-bundle.crt}" \
     CLAUDE_GATEWAY_HETZNER_MODELS="${CLAUDE_GATEWAY_HETZNER_MODELS:-}" \
     CLAUDE_GATEWAY_HETZNER_VISION_MODELS="${CLAUDE_GATEWAY_HETZNER_VISION_MODELS:-}" \
+    "${stats[@]}" \
     cli-proxy-api -config "$config" -local-model "$@"
 }
 
@@ -114,6 +116,7 @@ login() {
     err "claude-gateway: the $provider login added or renewed no account in $STATE/auth."
     exit 1
   }
+  [[ ! -d $STATE/usage ]] || write_accounts || err "claude-gateway: the account is saved, but $STATE/usage/accounts.json was not written."
   systemctl --user try-restart claude-gateway ||
     err "claude-gateway: the account is saved, but the running gateway was not restarted; run systemctl --user try-restart claude-gateway."
 }
@@ -143,6 +146,11 @@ main() {
         exit 1
       }
       write_config "$STATE/config.yaml"
+
+      if [[ ${CLAUDE_GATEWAY_STATS:-} == 1 ]]; then
+        { mkdir -p -- "$STATE/usage" "$STATE/report/stats" && write_accounts; } ||
+          err "claude-gateway: $STATE/usage/accounts.json was not written; the statistics may name accounts by their files."
+      fi
       run "$STATE/config.yaml"
       ;;
     usage)

@@ -4,12 +4,17 @@
 { config, lib, ... }:
 let
   inherit (config.claude.hetzner) keyFile;
+  inherit (config.claude.gateway) stats;
 in
 {
   options.claude.gateway.default = lib.mkOption {
     type = lib.types.bool;
     default = false;
     description = "Whether a session with the anthropic preset goes through the gateway when `CLAUDE_GATEWAY` is unset or empty, which needs a Claude account signed in with `claude-gateway login`. `CLAUDE_GATEWAY=0` uses the org login for one launch, `CLAUDE_GATEWAY=1` the gateway.";
+  };
+
+  options.claude.gateway.stats.enable = lib.mkEnableOption "" // {
+    description = "Whether the gateway records the token use of each request in `~/.local/state/claude-gateway/usage`: time, account, provider, model, token counts, session id and whether it succeeded, but nothing of what was sent or answered. `accounts.json` there holds the email and organization of each account.";
   };
 
   options.claude.hetzner.keyFile = lib.mkOption {
@@ -39,7 +44,8 @@ in
         BindPaths = "%h/.local/state/claude-gateway";
         # Optional, so a missing secret leaves the claude.ai upstream running.
         BindReadOnlyPaths = lib.mkIf (keyFile != null) "-${keyFile}";
-        Environment = lib.mkIf (keyFile != null) "CLAUDE_GATEWAY_HETZNER_KEY_FILE=${keyFile}";
+        Environment = lib.optional (keyFile != null) "CLAUDE_GATEWAY_HETZNER_KEY_FILE=${keyFile}"
+          ++ lib.optional stats.enable "CLAUDE_GATEWAY_STATS=1";
         PrivateTmp = true;
         NoNewPrivileges = true;
         RestrictAddressFamilies = "AF_INET AF_INET6 AF_UNIX";

@@ -43,20 +43,25 @@ KEY=$(<"$HOME/.local/state/claude-gateway/api-key")
 readonly KEY
 jq -n --arg url "http://127.0.0.1:$upstream_port" '{type: "antigravity", email: "a@example.com", access_token: "antigravity-token",
   refresh_token: "x", project_id: "p", expired: "2099-01-01T00:00:00Z", base_url: $url}' >"$HOME/.local/state/claude-gateway/auth/antigravity-a@example.com.json"
-bash "$GATEWAY" start >"$ROOT/gateway.log" 2>&1 &
-pids+=($!)
 gw() {
   local path=$1
   shift
   curl -sS --max-time 20 -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
     -H 'anthropic-version: 2023-06-01' "$@" "http://127.0.0.1:$port$path"
 }
-for _ in {1..200}; do
-  [[ $(gw /v1/models -o /dev/null -w '%{http_code}' 2>/dev/null) == 200 ]] && break
-  kill -0 -- "${pids[1]}" 2>/dev/null || fail "gateway exited"
-  sleep 0.1
-done
-[[ $(gw /v1/models -o /dev/null -w '%{http_code}') == 200 ]] || fail "gateway does not answer on $port"
+start_gateway() {
+  bash "$GATEWAY" start >"$ROOT/gateway.log" 2>&1 &
+  gateway=$!
+  pids+=("$gateway")
+
+  for _ in {1..200}; do
+    [[ $(gw /v1/models -o /dev/null -w '%{http_code}' 2>/dev/null) == 200 ]] && break
+    kill -0 -- "$gateway" 2>/dev/null || fail "gateway exited"
+    sleep 0.1
+  done
+  [[ $(gw /v1/models -o /dev/null -w '%{http_code}') == 200 ]] || fail "gateway does not answer on $port"
+}
+start_gateway
 
 request() {
   jq -nc --arg model "$1" --argjson stream "$2" \
@@ -295,4 +300,73 @@ rm -- "$ROOT/requests.jsonl.hold"
 wait "$stream" || fail "the take-back cut the running stream"
 [[ $(streamed_text) == "Hello world" ]] || fail "the running stream lost text: $(<"$ROOT/stream.out")"
 grep -q "^event: message_stop" "$ROOT/stream.out" || fail "the running stream did not complete: $(<"$ROOT/stream.out")"
+[[ ! -e $HOME/.local/state/claude-gateway/usage ]] || fail "usage was recorded although the statistics are off"
+
+# With the statistics on, each call to an upstream gives one line. The config still says usage-statistics-enabled: false.
+kill -- "$gateway"
+wait "$gateway" || true
+began=$(date +%s)
+export CLAUDE_GATEWAY_STATS=1
+start_gateway
+raw=$HOME/.local/state/claude-gateway/usage/raw
+session=0a1b2c3d-0000-4000-8000-000000000002
+disguised=claude-fable-5-dd-$(jq -rn --arg model "$antigravity_model" '$model | explode | reverse | implode')
+usage_lines() { cat -- "$raw"/*.jsonl 2>/dev/null; }
+# Sends a request as Claude Code does, with its session id and maybe an agent id in the metadata, and prints the HTTP status.
+session_request() {
+  gw /v1/messages -o /dev/null -w "%{http_code}" -d "$(request "$1" "$2" | jq -c --arg text "$3" --arg session "$4" --arg agent "${5:-}" \
+    '.messages[0].content = $text | .metadata.user_id = ({device_id: "d", session_id: $session, agent_id: $agent} | tojson)')" || true
+}
+wait_for_lines() {
+  for _ in {1..100}; do
+    [[ $(usage_lines | wc -l) -lt $1 ]] || return 0
+    sleep 0.1
+  done
+  fail "$1 lines of usage expected: $(usage_lines)"
+}
+
+codes=$(session_request zai-org/GLM-5.3 false Hi "$session")
+codes+=" $(session_request zai-org/GLM-5.3 true Hi "$session" agent-text)"
+codes+=" $(gw /v1/messages -o /dev/null -w "%{http_code}" -d "$(request "$disguised" true)")"
+codes+=" $(session_request "$antigravity_model" true Odd "$session-client-text")"
+: >"$ROOT/requests.jsonl.fail"
+codes+=" $(session_request zai-org/GLM-5.3 false Hi "$session")"
+rm -- "$ROOT/requests.jsonl.fail"
+[[ $codes == "200 200 200 200 429" ]] || fail "HTTP statuses with the statistics on: $codes"
+wait_for_lines 5
+glm='{"t":true,"auth":"claude:apikey:<hash>","provider":"claude","model":"zai-org/GLM-5.3",'
+gemini='{"t":true,"auth":"antigravity-a@example.com.json","provider":"antigravity","model":"'$antigravity_model'",'
+expected=$glm'"in":11,"out":13,"cr":5,"cw":7,"un":0,"sid":"claude:'$session'","ok":true}
+'$glm'"in":11,"out":13,"cr":5,"cw":7,"un":0,"sid":"claude:'$session'","ok":true}
+'$gemini'"in":7,"out":15,"cr":4,"cw":0,"un":0,"sid":"","ok":true}
+'$gemini'"in":0,"out":0,"cr":0,"cw":0,"un":30,"sid":"","ok":true}
+'$glm'"in":0,"out":0,"cr":0,"cw":0,"un":0,"sid":"claude:'$session'","ok":false}'
+got=$(usage_lines | jq -c --argjson from "$began" '.t |= (. >= $from and . <= now) | .auth |= sub("^claude:apikey:[0-9a-f]+$"; "claude:apikey:<hash>")')
+[[ $got == "$expected" ]] || fail "usage lines: $(usage_lines)"
+! grep -rqF -e "$KEY" -e "$TOKEN" -e antigravity-token -- "${raw%/raw}" || fail "a key or token reached the usage files"
+names=("$raw"/*)
+[[ ${names[*]##*/} == "$(usage_lines | jq -rs 'map(.t | strftime("%F.jsonl")) | unique | join(" ")')" ]] || fail "names of the usage files: ${names[*]##*/}"
+[[ $(stat -c %a -- "$raw" "$raw"/*.jsonl | sort -u | paste -sd ' ') == "600 700" ]] || fail "modes of the usage files"
+
+# Failed writes are logged once and lose their records, and the next line stands on its own.
+file=${names[-1]} before=$(usage_lines | wc -l)
+mv -- "$file" "$ROOT/usage.jsonl"
+ln -s -- /dev/full "$file"
+for _ in 1 2; do [[ $(session_request "$antigravity_model" true Hi "$session") == 200 ]] || fail "a failed usage write stopped a request"; done
+for _ in {1..100}; do
+  ! grep -q "usage statistics: " "$ROOT/gateway.log" || break
+  sleep 0.1
+done
+mv -- "$ROOT/usage.jsonl" "$file"
+last_session=0a1b2c3d-0000-4000-8000-000000000003
+[[ $(session_request "$antigravity_model" true Hi "$last_session") == 200 ]] || fail "request after a failed usage write"
+for _ in {1..100}; do
+  ! usage_lines | grep -q "$last_session" || break
+  sleep 0.1
+done
+[[ $(grep -c "usage statistics: " "$ROOT/gateway.log") == 1 ]] || fail "failed usage writes were not logged once"
+# On a slow machine the second line can still find the restored file, so there are one or two after the empty one.
+usage_lines | tail -n "+$((before + 1))" | jq -Rse --arg last "claude:$last_session" 'split("\n")
+  | .[0] == "" and .[-1] == "" and (.[1:-1] | map(fromjson.sid) | .[-1] == $last and length <= 2)' >/dev/null ||
+  fail "lines after a failed usage write: $(usage_lines)"
 echo "gateway wire checks passed"

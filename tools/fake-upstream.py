@@ -7,7 +7,7 @@ Binds a free 127.0.0.1 port, writes it to <port-file>, and appends every request
 the SSE stream it answers a streaming request for <model> with. While <log-file>.fail
 exists, every request is answered with 429 and a retry delay of an hour in Antigravity's form.
 An Antigravity stream whose request says "Wait" pauses after its first event while
-<log-file>.hold exists.
+<log-file>.hold exists, and one that says "Odd" reports a token total that its parts do not add up to.
 """
 
 import json
@@ -61,10 +61,16 @@ FAILURE = {
 }
 
 
-def antigravity_event(text, **candidate):
+def antigravity_event(text, total=26, **candidate):
     response = {
         "candidates": [{"content": {"role": "model", "parts": [{"text": text}]}} | candidate],
-        "usageMetadata": {"promptTokenCount": 11, "candidatesTokenCount": 13, "totalTokenCount": 24},
+        "usageMetadata": {
+            "promptTokenCount": 11,
+            "cachedContentTokenCount": 4,
+            "candidatesTokenCount": 13,
+            "thoughtsTokenCount": 2,
+            "totalTokenCount": total,
+        },
     }
     return f"data: {json.dumps({'response': response})}\n\n".encode()
 
@@ -82,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_antigravity_stream(self, slow):
+    def send_antigravity_stream(self, slow, total):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
@@ -91,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
 
         while slow and Path(f"{LOG}.hold").exists():
             time.sleep(0.05)
-        self.wfile.write(antigravity_event(" world", finishReason="STOP"))
+        self.wfile.write(antigravity_event(" world", total, finishReason="STOP"))
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -107,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
         if Path(f"{LOG}.fail").exists():
             self.send(429, "application/json", json.dumps(FAILURE).encode())
         elif route == "/v1internal:streamGenerateContent":
-            self.send_antigravity_stream(slow=b'"Wait"' in raw)
+            self.send_antigravity_stream(slow=b'"Wait"' in raw, total=30 if b'"Odd"' in raw else 26)
         elif route == "/v1/messages/count_tokens":
             self.send(200, "application/json", json.dumps({"input_tokens": 42}).encode())
         elif route == "/v1/messages" and body.get("stream"):
