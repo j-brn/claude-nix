@@ -1,7 +1,7 @@
 # Checks of the modules, the profile and the jail's git access.
 { inputs, pkgs, lib, system, rust, packages }:
 let
-  host = homeNet: hetznerKeyFile: jail: (inputs.nixpkgs.lib.nixosSystem {
+  hostWith = gateway: homeNet: hetznerKeyFile: jail: (inputs.nixpkgs.lib.nixosSystem {
     modules = [
       inputs.self.nixosModules.default
       inputs.home-manager.nixosModules.home-manager
@@ -22,8 +22,8 @@ let
           claude.enable = true;
           claude.net = homeNet;
           claude.gitlab = { enable = true; apiUrl = "https://gitlab.example.com"; tokenFile = "/run/agenix/gitlab-token"; };
-          # Both on in `fixture` and off in `plain`, so the check sees both values.
-          claude.gateway.default = hetznerKeyFile != null;
+          # All on in `fixture` and off in `plain`, so the check sees both values.
+          claude.gateway = let on = hetznerKeyFile != null; in lib.recursiveUpdate { default = on; stats.enable = on; watch.enable = on; } gateway;
           claude.memSync = lib.mkIf (hetznerKeyFile != null) { enable = true; hubUrl = "https://memory.example.com"; tokenFile = "/run/agenix/claude-mem-sync-token"; };
           claude.hetzner.keyFile = hetznerKeyFile;
           claude.jail = jail;
@@ -31,13 +31,14 @@ let
       }
     ];
   }).config;
+  host = hostWith { };
   httpsFetch = { "github.com" = [ "NixOS" "nix-community" ]; "git.example.org" = { except = [ "acme" "widgets/private" ]; }; };
   fixture = host { } "/run/secrets/hetzner/inference-token" { inherit httpsFetch; promptTimeout = 540; };
   gitSuffixFailures = lib.filter (a: !a.assertion) (host { } null { httpsFetch."git.example.org" = { except = [ "acme/x.git" ]; }; }).assertions;
   plain = host { } null { };
   # The relay serves only git.example.org of these: github.com appears with a port, a marker, another case or a bad key,
   # and git_lab.example.org is no host name the relay accepts.
-  relayed = (host { } null {
+  relayed = (hostWith { stats.enable = true; } { } null {
     httpsFetch = httpsFetch // { "git_lab.example.org" = [ "acme" ]; };
     knownHosts = [
       "[github.com]:2222,git.example.org,git_lab.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
@@ -45,12 +46,14 @@ let
       "GitHub.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
       "github.com ssh-ed25519 not-base64"
     ];
-  }).home-manager.users.alice.claude.internal.jailConfig.httpsFetch;
+  }).home-manager.users.alice.claude.internal.jailConfig;
   mismatchFailures = lib.filter (a: !a.assertion) (host { gatewayPort = 18318; } "/run/agenix/hetzner-token" { }).assertions;
   managedSettings = builtins.fromJSON fixture.environment.etc."claude-code/managed-settings.json".text;
   alice = fixture.home-manager.users.alice;
   inherit (alice.claude.jail) presets;
   plainAlice = plain.home-manager.users.alice;
+  gatewayUnit = alice.systemd.user.services.claude-gateway;
+  plainGatewayUnit = plainAlice.systemd.user.services.claude-gateway;
   memSyncPort = toString alice.claude.net.memSyncPort;
   memSyncUnit = alice.systemd.user.services.claude-mem-sync.Service;
   routing = import ./profile/routing.nix;
@@ -79,11 +82,44 @@ in
     fi
     grep -q '540 s, default No' "$orchestrator"
     grep -q 'at least 570 s' "$orchestrator"
+    grep -q 'claude-gateway/report' ${claude.context}
     grep -q 'after the 540 s prompt' ${claude.skills.overnight}/SKILL.md
     if grep -rniE --include='*.md' '\b(fable|opus|sonnet|haiku)\b|claude-[a-z]+-[0-9]|GLM|Kolibri|Bienenelfe|Qwen' ${./profile}; then
       echo "a prose file under profile/ names a model" >&2
       exit 1
     fi
+    touch -- "$out"
+  '';
+  # The command comes from the skill, so the check also sees that allowed-tools names it.
+  limits-report = pkgs.runCommand "claude-limits-report-checked" { } ''
+    skill=${alice.programs.claude-code.skills.limits}/SKILL.md
+    run=$(sed -n 's/^allowed-tools: Bash(\(.*\))$/\1/p' "$skill")
+    grep -qxF -- "!\`$run\`" "$skill" || { echo "allowed-tools does not name the command of the skill" >&2; exit 1; }
+    export HOME=$TMPDIR
+    report=$HOME/.local/state/claude-gateway/report
+
+    expect() {
+      local got
+      got=$("$run")
+      [[ $got == "$1" ]] || { printf 'expected:\n%s\ngot:\n%s\n' "$1" "$got" >&2; exit 1; }
+    }
+
+    no_limits="There is no limits.txt: claude.gateway.watch.enable is off, or the file has not been written yet. On the host, claude-gateway usage prints the limits."
+    no_stats="There is no stats/stats.txt: claude.gateway.stats.enable is off, or the file has not been written yet."
+    expect "$no_limits"$'\n\n'"$no_stats"
+    mkdir -p -- "$report/stats"
+    echo limits >"$report/limits.txt"
+    expect $'limits\n\n'"$no_stats"
+    echo stats >"$report/stats/stats.txt"
+    touch -d '-20 minutes' -- "$report/limits.txt"
+    expect $'Warning: limits.txt is 20 minutes old.\nlimits\n\nstats'
+    echo secret >"$TMPDIR/secret"
+    ln -sf -- "$TMPDIR/secret" "$report/limits.txt"
+    expect "$no_limits"$'\n\nstats'
+    mv -- "$report/stats" "$TMPDIR/elsewhere"
+    cp -- "$TMPDIR/secret" "$TMPDIR/elsewhere/stats.txt"
+    ln -s -- "$TMPDIR/elsewhere" "$report/stats"
+    expect "$no_limits"$'\n\n'"$no_stats"
     touch -- "$out"
   '';
   # The build sandbox has no network, so real git is asked only how it rewrites URLs.
@@ -96,10 +132,10 @@ in
       "an except entry ending in .git did not trip the assertion";
     assert lib.assertMsg (alice.claude.internal.jailConfig.httpsFetch.withoutRelay == [ ] && rules != [ ])
       "a claude.jail.httpsFetch host outside claude.jail.knownHosts loses its rules while the relay is active";
-    assert lib.assertMsg (relayed.withoutRelay != [ ] && lib.all (rule: lib.hasInfix "git.example.org" rule.key) relayed.withoutRelay
-      && !lib.any (rule: lib.hasInfix "git.example.org" rule.key) relayed.always
-      && lib.any (rule: lib.hasInfix "github.com" rule.key) relayed.always
-      && lib.any (rule: lib.hasInfix "git_lab.example.org" rule.key) relayed.always)
+    assert lib.assertMsg (relayed.httpsFetch.withoutRelay != [ ] && lib.all (rule: lib.hasInfix "git.example.org" rule.key) relayed.httpsFetch.withoutRelay
+      && !lib.any (rule: lib.hasInfix "git.example.org" rule.key) relayed.httpsFetch.always
+      && lib.any (rule: lib.hasInfix "github.com" rule.key) relayed.httpsFetch.always
+      && lib.any (rule: lib.hasInfix "git_lab.example.org" rule.key) relayed.httpsFetch.always)
       "claude.jail.httpsFetch rules are not split by the host names the relay serves";
     pkgs.runCommand "claude-jail-git-https" ({
       nativeBuildInputs = [ pkgs.git ];
@@ -280,6 +316,23 @@ in
       "claude.hetzner.keyFile did not give the gateway unit its optional bind";
     assert lib.assertMsg (alice.claude.internal.jailConfig.gatewayDefault && !plain.home-manager.users.alice.claude.internal.jailConfig.gatewayDefault)
       "claude.gateway.default does not reach the launcher's configuration";
+    assert lib.assertMsg (lib.all (var: lib.elem var gatewayUnit.Service.Environment) [ "CLAUDE_GATEWAY_STATS=1" "CLAUDE_GATEWAY_WATCH=1" ])
+      "claude.gateway.stats or claude.gateway.watch does not reach the gateway unit";
+    assert lib.assertMsg (gatewayUnit.Unit.Wants == "claude-gateway-watch.timer"
+      && lib.all (unit: unit.Unit.BindsTo == "claude-gateway.service") [ alice.systemd.user.timers.claude-gateway-watch alice.systemd.user.services.claude-gateway-watch ])
+      "the gateway does not start the watch timer, or the watch outlives the gateway";
+    assert lib.assertMsg (alice.claude.internal.jailConfig.gatewayReport && !(alice.home.activation ? claudeGatewayReport))
+      "claude.gateway.watch does not bind the report into jails, or a switch still removes it";
+    assert lib.assertMsg relayed.gatewayReport
+      "claude.gateway.stats alone does not bind the report into jails";
+    assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-gateway-watch) && !(plainAlice.systemd.user.timers ? claude-gateway-watch)
+      && !(plainGatewayUnit.Unit ? Wants) && !lib.any (lib.hasPrefix "CLAUDE_GATEWAY_") (plainGatewayUnit.Service.Environment or [ ]))
+      "without claude.gateway.stats and claude.gateway.watch there is a watch unit, a timer or a variable";
+    assert lib.assertMsg (!plainAlice.claude.internal.jailConfig.gatewayReport && plainAlice.home.activation ? claudeGatewayReport)
+      "without claude.gateway.stats and claude.gateway.watch the report is bound, or a switch leaves an old one";
+    assert lib.assertMsg ((plainAlice.programs.claude-code.context.src or null) == ./profile/instructions.md
+      && plainAlice.programs.claude-code.skills.limits == ./profile/skills/limits)
+      "without a gateway report the instructions or the limits skill are not the original ones";
     assert lib.assertMsg (lib.all (mask: lib.elem mask fixture.systemd.services.claude-docker.serviceConfig.InaccessiblePaths) secretMasks)
       "the docker unit does not mask every secret directory";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " alice.systemd.user.services.claude-gitlab-mcp.Service.InaccessiblePaths)) secretMasks)
