@@ -5,7 +5,9 @@ use std::path::Path;
 
 use anyhow::Result;
 use serde::Deserialize;
-use usage_format::{AccountLimits, Int53, Limit, LimitName, LimitsReport, MAX_REPORT_AGE, Percent};
+use usage_format::{
+    AccountLimits, Int53, Invalid, Limit, LimitName, LimitsReport, MAX_REPORT_AGE, Percent,
+};
 
 use crate::accounts::Labels;
 use crate::files::if_exists;
@@ -35,7 +37,7 @@ pub fn report(path: &Path, labels: &Labels, now: Int53) -> Result<Option<LimitsR
     let Some(json) = if_exists(fs::read(path))? else {
         return Ok(None);
     };
-    let fetched: Fetched = serde_json::from_slice(&json)?;
+    let fetched: Fetched = serde_json::from_slice(&json).map_err(Invalid::from)?;
     let age = u64::from(now).saturating_sub(fetched.fetched_at.into());
 
     if age > MAX_REPORT_AGE {

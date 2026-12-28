@@ -170,7 +170,7 @@ update_offer() {
 watch_usage() {
   local text rc=0 snapshot files again lock offer line
 
-  mkdir -p -- "$STATE/usage" "$STATE/report" "$STATE/watch"
+  mkdir -p -- "$USAGE_DIR" "$REPORT_DIR" "$STATE/watch"
   exec {lock}>>"$STATE/watch/lock"
   flock -n "$lock" || {
     err "claude-gateway: another watch is running."
@@ -203,8 +203,8 @@ watch_usage() {
 
   line=$(jq -r '.need_limit[]' <<<"$offer")
   text+=${line:+$'\n'$line}
-  store "$STATE/report/limits.txt" "${text:-No account is signed in to claude-gateway.}"
-  store "$STATE/usage/limits.json" "$snapshot"
+  store "$REPORT_DIR/limits.txt" "${text:-No account is signed in to claude-gateway.}"
+  store "$USAGE_DIR/limits.json" "$snapshot"
   take_back_emptied "$snapshot"
   update_offer "$offer"
 }

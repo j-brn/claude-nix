@@ -6,4 +6,7 @@
 .config/git
 .nix-profile
 .local/state/claude-gateway
+.local/state/claude-gateway-usage
+.local/state/claude-gateway-stats
+.local/state/claude-gateway-report
 .local/state/nix

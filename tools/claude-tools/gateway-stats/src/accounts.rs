@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use serde::Deserialize;
-use usage_format::Account;
+use usage_format::{Account, Invalid};
 
 use crate::files::if_exists;
 
@@ -41,7 +41,7 @@ impl Labels {
         let Some(json) = if_exists(fs::read(path))? else {
             return Ok(Self::default());
         };
-        let entries: Vec<Entry> = serde_json::from_slice(&json)?;
+        let entries: Vec<Entry> = serde_json::from_slice(&json).map_err(Invalid::from)?;
 
         Ok(Self::new(&entries))
     }

@@ -173,7 +173,7 @@ HOME=$ROOT/fresh gw key
 [[ ! -e $ROOT/argv ]] || fail "key ran cli-proxy-api"
 
 CLAUDE_GATEWAY_STATS=0 CLAUDE_GATEWAY_WATCH=0 gw start
-[[ ! -e $STATE/usage && ! -e $STATE/report ]] || fail "directories for statistics that are off"
+[[ $(echo "$STATE"*) == "$STATE" ]] || fail "directories for statistics that are off"
 ! grep -q -- '^CLAUDE_GATEWAY_STATS=' "$ROOT/env" || fail "statistics that are off reach cli-proxy-api"
 
 jq -n '{type: "claude", email: "a@example.com", organization_name: "Exa\u001b[31mmple Org", access_token: "tok-a"}' >"$STATE/auth/claude-a.json"
@@ -185,27 +185,22 @@ expected+='{"stem":"claude-broken","type":"","email":"","organization":""},'
 expected+='{"stem":"claude-empty","type":"","email":"","organization":""},'
 expected+='{"stem":"codex-off","type":"codex","email":"off@example.com","organization":""}'
 CLAUDE_GATEWAY_STATS=1 gw start
-[[ $(<"$STATE/usage/accounts.json") == "$expected]" ]] || fail "accounts.json after a start: $(<"$STATE/usage/accounts.json")"
+[[ $(<"$STATE-usage/accounts.json") == "$expected]" ]] || fail "accounts.json after a start: $(<"$STATE-usage/accounts.json")"
 grep -qx -- 'CLAUDE_GATEWAY_STATS=1' "$ROOT/env" || fail "statistics that are on do not reach cli-proxy-api"
-[[ $(stat -c %a -- "$STATE/usage" "$STATE/report/stats" "$STATE/usage/accounts.json" | paste -sd ' ') == "700 700 600" ]] ||
+[[ $(stat -c %a -- "$STATE-usage" "$STATE-usage/accounts.json" | paste -sd ' ') == "700 600" ]] ||
   fail "modes of the statistics files"
 
-rm -r -- "$STATE/usage" "$STATE/report"
+rm -r -- "$STATE-usage"
 CLAUDE_GATEWAY_WATCH=1 gw start
-[[ $(<"$STATE/usage/accounts.json") == "$expected]" && -d $STATE/report ]] || fail "accounts.json for the usage report alone"
+[[ $(<"$STATE-usage/accounts.json") == "$expected]" ]] || fail "accounts.json for the usage report alone"
 ! grep -q -- '^CLAUDE_GATEWAY_\(WATCH\|STATS\)=' "$ROOT/env" || fail "the usage report reaches cli-proxy-api"
-: >"$STATE/report/limits.txt"
-CLAUDE_GATEWAY_WATCH=1 gw start
-[[ -e $STATE/report/limits.txt ]] || fail "a start with the usage report on removed it"
-CLAUDE_GATEWAY_STATS=1 gw start
-[[ ! -e $STATE/report/limits.txt && -d $STATE/report/stats ]] || fail "the usage report is left after it was turned off"
 
 printf '{"type": "kimi", "access_token": "tok-kimi"}' >"$ROOT/account"
 gw login kimi
-[[ $(<"$STATE/usage/accounts.json") == "$expected,"'{"stem":"new","type":"kimi","email":"","organization":""}]' ]] ||
-  fail "accounts.json after a login: $(<"$STATE/usage/accounts.json")"
+[[ $(<"$STATE-usage/accounts.json") == "$expected,"'{"stem":"new","type":"kimi","email":"","organization":""}]' ]] ||
+  fail "accounts.json after a login: $(<"$STATE-usage/accounts.json")"
 
-mkdir -- "$STATE/usage/accounts.json.tmp"
+mkdir -- "$STATE-usage/accounts.json.tmp"
 rm -- "$ROOT/argv"
 CLAUDE_GATEWAY_STATS=1 gw start 2>"$ROOT/stderr" || fail "a failed accounts.json stopped the start"
 [[ -e $ROOT/argv ]] || fail "gateway did not run after a failed accounts.json"

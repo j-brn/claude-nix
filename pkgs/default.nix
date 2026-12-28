@@ -94,10 +94,11 @@ let
   gatewayFile = pkgs.writeText "gateway.sh" gatewaySource;
 
   tmux = import ./tmux.nix { inherit pkgs; };
+  usage = import ./usage.nix { inherit pkgs claude-tools; };
 
   gatewayScript = pkgs.writeShellApplication {
     name = "claude-gateway";
-    runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.jq pkgs.systemd pkgs.util-linux cliproxyapi tmux.jail-tmux ];
+    runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.jq pkgs.systemd pkgs.util-linux cliproxyapi tmux.jail-tmux usage.claude-gateway-stats ];
     runtimeEnv = {
       CLAUDE_GATEWAY_CLAUDE_VERSION = claude-code.version;
       CLAUDE_GATEWAY_PORT = toString net.gatewayPort;
@@ -304,9 +305,9 @@ in {
   '';
 
   claude-gateway-wire = pkgs.runCommand "claude-gateway-wire-checked" {
-    nativeBuildInputs = [ cliproxyapi pkgs.curl pkgs.jq pkgs.python3 ];
+    nativeBuildInputs = [ cliproxyapi pkgs.curl pkgs.jq pkgs.python3 pkgs.util-linux usage.claude-gateway-stats usage.claude-usage-hub ];
   } ''
-    ${pkgs.bash}/bin/bash ${../tools/gateway-wire.test.sh} ${gatewayFile} ${../tools/fake-upstream.py}
+    ${pkgs.bash}/bin/bash ${../tools/gateway-wire.test.sh} ${gatewayFile} ${../tools/fake-upstream.py} ${usage.claude-prices}
     touch -- "$out"
   '';
 
@@ -325,5 +326,5 @@ in {
     ln -s -- ${agentSweep}/bin/agent-sweep "$out/bin/agent-sweep"
     ${pkgs.bash}/bin/bash ${../tools/agent-sweep.test.sh} ${agentSweep}/bin/agent-sweep
   '';
-} // tmux
+} // tmux // usage
 // import ./review.nix { inherit pkgs inputs claude-tools; }

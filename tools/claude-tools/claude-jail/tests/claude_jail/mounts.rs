@@ -107,6 +107,18 @@ fn refuses_an_extra_path_at_a_path_the_jail_binds() {
         (".local/state/nix", ".local/state/nix"),
         (".local/state/nix/profiles", ".local/state/nix"),
         (".local/state/claude-gateway", ".local/state/claude-gateway"),
+        (
+            ".local/state/claude-gateway-usage",
+            ".local/state/claude-gateway-usage",
+        ),
+        (
+            ".local/state/claude-gateway-stats",
+            ".local/state/claude-gateway-stats",
+        ),
+        (
+            ".local/state/claude-gateway-report",
+            ".local/state/claude-gateway-report",
+        ),
     ] {
         let mut f = Launch::new();
 

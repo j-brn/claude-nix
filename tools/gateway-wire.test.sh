@@ -3,9 +3,9 @@
 # The config comes from gateway.sh itself, so this checks the production config.
 set -euo pipefail
 
-GATEWAY=$1 UPSTREAM=$2
+GATEWAY=$1 UPSTREAM=$2 PRICES=$3
 ROOT=$(mktemp -d)
-readonly GATEWAY UPSTREAM ROOT TOKEN=test-token-not-a-secret
+readonly GATEWAY UPSTREAM PRICES ROOT TOKEN=test-token-not-a-secret
 pids=()
 cleanup() {
   ((${#pids[@]} == 0)) || kill -- "${pids[@]}" 2>/dev/null || true
@@ -300,7 +300,9 @@ rm -- "$ROOT/requests.jsonl.hold"
 wait "$stream" || fail "the take-back cut the running stream"
 [[ $(streamed_text) == "Hello world" ]] || fail "the running stream lost text: $(<"$ROOT/stream.out")"
 grep -q "^event: message_stop" "$ROOT/stream.out" || fail "the running stream did not complete: $(<"$ROOT/stream.out")"
-[[ ! -e $HOME/.local/state/claude-gateway/usage ]] || fail "usage was recorded although the statistics are off"
+[[ ! -e $HOME/.local/state/claude-gateway-usage ]] || fail "usage was recorded although the statistics are off"
+table=$(bash "$GATEWAY" stats) || fail "stats without data failed"
+[[ $table == "No usage is recorded. Statistics are off unless claude.gateway.stats.enable is set." ]] || fail "stats without data: $table"
 
 # With the statistics on, each call to an upstream gives one line. The config still says usage-statistics-enabled: false.
 kill -- "$gateway"
@@ -308,7 +310,7 @@ wait "$gateway" || true
 began=$(date +%s)
 export CLAUDE_GATEWAY_STATS=1
 start_gateway
-raw=$HOME/.local/state/claude-gateway/usage/raw
+raw=$HOME/.local/state/claude-gateway-usage/raw
 session=0a1b2c3d-0000-4000-8000-000000000002
 disguised=claude-fable-5-dd-$(jq -rn --arg model "$antigravity_model" '$model | explode | reverse | implode')
 usage_lines() { cat -- "$raw"/*.jsonl 2>/dev/null; }
@@ -369,4 +371,51 @@ done
 usage_lines | tail -n "+$((before + 1))" | jq -Rse --arg last "claude:$last_session" 'split("\n")
   | .[0] == "" and .[-1] == "" and (.[1:-1] | map(fromjson.sid) | .[-1] == $last and length <= 2)' >/dev/null ||
   fail "lines after a failed usage write: $(usage_lines)"
+
+# The records and the limits of a Claude account go through claude-gateway-stats to the table, the report and a real service.
+kill -- "$gateway"
+wait "$gateway" || true
+state=$HOME/.local/state/claude-gateway
+mkdir -p -- "$ROOT/bin" "$HOME/.claude/projects/-demo"
+: >"$HOME/.claude/projects/-demo/$session.jsonl"
+jq -n '{type: "claude", email: "b@example.com", access_token: "claude-token", expired: "2099-01-01T00:00:00Z"}' >"$state/auth/claude-b.json"
+cat >"$ROOT/bin/curl" <<EOF
+#!$BASH
+[[ \$(cat) == *claude-token ]] || exit 22
+printf '%s\n200' '{"limits": [{"kind": "session", "percent": 42, "resets_at": "2099-01-01T00:00:00Z"}]}'
+EOF
+chmod +x -- "$ROOT/bin/curl"
+start_gateway
+PATH=$ROOT/bin:$PATH CLAUDE_GATEWAY_CLAUDE_VERSION=9.8.7 bash "$GATEWAY" watch || fail "the look at the limits failed"
+
+printf 'service-token\n' >"$ROOT/service-token"
+claude-usage-hub --listen 127.0.0.1:0 --metrics-listen 127.0.0.1:0 --state-dir "$ROOT/hub" \
+  --token-hash="laptop=$(printf service-token | sha256sum | cut -d ' ' -f 1)" 2>"$ROOT/hub.log" &
+pids+=($!)
+for _ in {1..100}; do
+  ! grep -qs "listening on" "$ROOT/hub.log" || break
+  sleep 0.1
+done
+hub_port=$(sed -n 's/.* listening on //p' "$ROOT/hub.log") metrics_port=$(sed -n 's/.* metrics on //p' "$ROOT/hub.log")
+claude-gateway-stats tick --usage "$state-usage" --state "$state-stats" --projects "$HOME/.claude/projects" --prices "$PRICES" --report "$state-report" \
+  --url "http://127.0.0.1:$hub_port" --token-file "$ROOT/service-token" 2>"$ROOT/tick.log" || fail "the tick failed: $(<"$ROOT/tick.log")"
+[[ ! -s $ROOT/tick.log ]] || fail "messages of the tick: $(<"$ROOT/tick.log")"
+
+metrics=$(curl -sS --max-time 20 "http://127.0.0.1:$metrics_port/metrics")
+expect_metric() { grep -qxF -- "$1" <<<"$metrics" || fail "the service lacks: $1"$'\n'"$metrics"; }
+expect_metric 'claude_limit_percent{account="b@example.com",limit="5-hour"} 42'
+expect_metric 'claude_limit_resets_at_seconds{account="b@example.com",limit="5-hour"} 4070908800'
+table=$(bash "$GATEWAY" stats 7d --by account)
+# Prints the sums of the records whose auth starts with a text, in the order of the table.
+counts() { usage_lines | jq -rs --arg auth "$1" 'map(select(.auth | startswith($auth)) | [.in, .out, .cr, .cw, .un, 1]) | transpose | map(add) | join(" ")'; }
+
+for account in "hetzner claude:apikey: zai-org/GLM-5.3" "a@example.com antigravity-a@ $antigravity_model"; do
+  read -r label auth model <<<"$account"
+  sums=$(counts "$auth")
+  [[ $(awk -v label="$label" '$1 == label { print $2, $3, $4, $5, $6, $7, $8 }' <<<"$table") == "$sums ?" ]] || fail "$label should have $sums:"$'\n'"$table"
+  expect_metric "claude_usage_tokens{window=\"7d\",machine=\"laptop\",account=\"$label\",model=\"$model\",kind=\"input\"} ${sums%% *}"
+done
+grep -q "^-demo " "$state-report/stats.txt" || fail "the report lacks the project: $(<"$state-report/stats.txt")"
+grep -q "^Service: last synced 2" "$state-report/stats.txt" || fail "the report lacks the sync: $(<"$state-report/stats.txt")"
+! grep -rqF -e claude-token -e service-token -- "$state"-{usage,stats,report} "$ROOT/hub" || fail "a token reached the statistics"
 echo "gateway wire checks passed"

@@ -10,7 +10,7 @@ in {
 
     package = mkOption {
       type = types.package;
-      description = "Package whose main program is `claude-usage-hub`. The module has no default of its own.";
+      description = "Package whose main program is `claude-usage-hub`. The flake's `nixosModules.usage-hub` sets it to the flake's own package.";
     };
 
     listenAddress = mkOption {

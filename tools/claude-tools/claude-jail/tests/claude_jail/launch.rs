@@ -104,8 +104,7 @@ fn runs_claude_in_the_jail_with_both_helpers() {
 #[test]
 fn binds_only_the_report_of_the_gateway_state() {
     let mut f = Launch::new();
-    let state = f.home.join(".local/state/claude-gateway");
-    let report = state.join("report");
+    let report = f.home.join(".local/state/claude-gateway-report");
 
     f.config["gatewayReport"] = true.into();
     assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
@@ -123,30 +122,29 @@ fn binds_only_the_report_of_the_gateway_state() {
     assert!(!property(&argv, "BindPaths").contains("claude-gateway"));
     assert!(checked(&argv).contains(&format!("{}:{}", numbers(&report), report.display())));
 
-    for dir in [&state, &report] {
-        assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o700);
-    }
+    assert_eq!(fs::metadata(&report).unwrap().mode() & 0o777, 0o700);
 }
 
 #[test]
 fn starts_without_a_report_directory_it_cannot_create() {
     let mut f = Launch::new();
-    let state = f.home.join(".local/state/claude-gateway");
+    let state = f.home.join(".local/state");
 
-    fs::write(&state, "").unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("claude-gateway-report"), "").unwrap();
     f.config["gatewayReport"] = true.into();
     assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
     assert!(!property(&f.run_argv(), "BindReadOnlyPaths").contains("claude-gateway"));
-    assert!(f.read("stderr").contains("claude-gateway/report"));
+    assert!(f.read("stderr").contains("claude-gateway-report"));
 }
 
 #[test]
 fn starts_without_a_report_directory_that_is_a_symlink() {
     let mut f = Launch::new();
-    let state = f.home.join(".local/state/claude-gateway");
+    let state = f.home.join(".local/state");
 
-    fs::create_dir_all(state.join("auth")).unwrap();
-    symlink("auth", state.join("report")).unwrap();
+    fs::create_dir_all(state.join("claude-gateway/auth")).unwrap();
+    symlink("claude-gateway/auth", state.join("claude-gateway-report")).unwrap();
     f.config["gatewayReport"] = true.into();
     assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
 
@@ -156,7 +154,7 @@ fn starts_without_a_report_directory_that_is_a_symlink() {
     assert!(!checked(&argv).join("\n").contains("claude-gateway"));
     assert!(
         f.read("stderr")
-            .contains("claude-gateway/report: is or passes through a symlink")
+            .contains("claude-gateway-report: is or passes through a symlink")
     );
 }
 

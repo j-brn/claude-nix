@@ -15,7 +15,7 @@ fn line<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
 fn without_data_the_option_is_named() {
     let host = Host::new();
 
-    fs::remove_dir_all(host.path("state")).unwrap();
+    fs::remove_dir_all(host.path("usage")).unwrap();
     assert!(host.stats(&[]).contains("claude.gateway.stats.enable"));
     assert!(!host.path("state").exists());
 
@@ -93,10 +93,41 @@ fn a_broken_day_is_left_out() {
 
     host.record(day(0), &[record()]);
     host.tick(&[]);
-    host.write(&format!("state/usage/rollup/local/{}.json", day(-1)), "{");
-    host.write("state/usage/rollup/peers/../x.json", "{}");
-    host.write("state/usage/sync.json", "{");
+    host.write(&format!("state/rollup/local/{}.json", day(-1)), "{");
+    host.write("state/rollup/peers/../x.json", "{}");
+    host.write("state/sync.json", "{");
     assert_eq!(line(&host.stats(&[]), "total")[6], "1");
+}
+
+#[test]
+fn a_broken_file_is_named_without_its_content() {
+    let host = Host::new();
+
+    host.record(day(0), &[record()]);
+    host.tick(&[]);
+    host.write(
+        "state/sync.json",
+        r#"{"attempted_at":1,"state":"\u001b[31mx"}"#,
+    );
+
+    let output = host.run(&["stats"], false);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+
+    assert!(
+        stderr.starts_with("claude-gateway-stats: sync.json: invalid content at line 1 column ")
+    );
+    assert!(!stderr.contains("31m"));
+
+    host.write("usage/accounts.json", "4711-secret");
+    host.append(day(0), "\n");
+
+    let stderr = host.tick(&[]);
+
+    assert!(
+        stderr.contains("accounts.json: invalid content at line 1 column "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("4711"));
 }
 
 #[test]
@@ -111,11 +142,8 @@ fn days_outside_the_window_are_not_read() {
 
     host.record(day(0), &[record()]);
     host.tick(&[]);
-    host.write(&format!("state/usage/rollup/local/{}.json", day(-7)), "{");
-    host.write(
-        &format!("state/usage/rollup/peers/beta/{}.json", day(-8)),
-        "{",
-    );
+    host.write(&format!("state/rollup/local/{}.json", day(-7)), "{");
+    host.write(&format!("state/rollup/peers/beta/{}.json", day(-8)), "{");
     assert_eq!(stderr("7d"), "");
     assert_eq!(stderr("all").lines().count(), 2);
 }

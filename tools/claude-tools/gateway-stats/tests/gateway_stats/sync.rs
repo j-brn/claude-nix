@@ -33,7 +33,7 @@ fn two_hosts_get_each_others_days() {
         bytes(alpha.local(day(-1)))
     );
     assert_eq!(bytes(alpha.peer("beta", day(0))), bytes(beta.local(day(0))));
-    assert!(!alpha.path("state/usage/rollup/peers/alpha").exists());
+    assert!(!alpha.path("state/rollup/peers/alpha").exists());
     assert!(alpha.read("report/stats.txt").ends_with(&alpha.stats(&[])));
 
     let text = beta.stats(&[]);
@@ -249,13 +249,13 @@ fn the_limits_arrive_under_the_labels_of_their_accounts() {
         ]})
         .to_string()
     };
-    for bad in [report(now() - 1300), "{".to_owned()] {
-        host.write("state/usage/limits.json", bad);
-        host.sync(hub.port, "alpha");
+    for bad in [report(now() - 1300), "4711-secret".to_owned()] {
+        host.write("usage/limits.json", bad);
+        assert!(!host.sync(hub.port, "alpha").contains("4711"));
         assert!(!hub.limits("alpha").exists());
     }
 
-    host.write("state/usage/limits.json", report(now() - 1000));
+    host.write("usage/limits.json", report(now() - 1000));
     assert_eq!(host.sync(hub.port, "alpha"), "");
 
     let text = fs::read_to_string(hub.limits("alpha")).unwrap();

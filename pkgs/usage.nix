@@ -42,11 +42,11 @@ let
 
   # Fails when the price file and what the program reads of it drift apart.
   pricesTest = pkgs.runCommand "gateway-stats-prices-test" { nativeBuildInputs = [ gatewayStats pkgs.jq ]; } ''
-    mkdir -p state/usage/raw projects
+    mkdir -p usage/raw projects
     echo '{"auth":"a.json","model":"claude-opus-5-6","sid":"","in":1000,"out":1000,"cr":1000,"cw":1000,"un":0}' \
-      > state/usage/raw/2026-12-28.jsonl
-    claude-gateway-stats tick --state state --projects projects --prices ${claudePrices} --report report
-    jq -e '.rows[0].usd_micro == 32200' state/usage/rollup/local/2026-12-28.json
+      > usage/raw/2026-12-28.jsonl
+    claude-gateway-stats tick --usage usage --state state --projects projects --prices ${claudePrices} --report report
+    jq -e '.rows[0].usd_micro == 32200' state/rollup/local/2026-12-28.json
     touch "$out"
   '';
 

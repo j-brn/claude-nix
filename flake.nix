@@ -125,6 +125,13 @@
             imports = [ home (import ./profile { inherit inputs; }) ];
           };
           nixosModules.default = ./modules/nixos;
+          nixosModules.usage-hub = {
+            key = "claude-nix/usage-hub";
+            imports = [ ./modules/nixos/usage-hub.nix ({ pkgs, lib, ... }: {
+              services.claude-usage-hub.package = lib.mkDefault
+                (withSystem pkgs.stdenv.hostPlatform.system ({ config, ... }: config.packages.claude-usage-hub));
+            }) ];
+          };
         };
     });
 }

@@ -1,15 +1,22 @@
 # claude-gateway: a local CLIProxyAPI that a jailed session uses when launched with CLAUDE_GATEWAY=1,
 # by default when claude.gateway.default is set, or with a preset that routes through it, such as hetzner.
-{ claude-gateway }:
-{ config, lib, ... }:
+{ claude-gateway, claude-gateway-stats, claude-prices }:
+{ config, lib, options, ... }:
 let
   inherit (config.claude.hetzner) keyFile;
   inherit (config.claude.gateway) stats watch;
+  state = "%h/.local/state/claude-gateway";
+  timers = lib.optional watch.enable "claude-gateway-watch.timer" ++ lib.optional stats.enable "claude-gateway-stats.timer";
+
+  # What the options that are off left behind, after `~/.local/state/claude-gateway-`.
+  # Without a push the report goes too: it may hold other machines' sums until the next tick rewrites it.
+  stale = lib.optionals (!watch.enable) [ "report/limits.txt" "report/limits.txt.tmp" "usage/limits.json" "usage/limits.json.tmp" ]
+    ++ lib.optionals (stats.push == null) [ "report/stats.txt" "report/stats.new" "stats/rollup/peers" "stats/sync.json" "stats/sync.new" ];
 
   sandbox = {
     ProtectSystem = "strict";
     ProtectHome = "tmpfs";
-    BindPaths = "%h/.local/state/claude-gateway";
+    BindPaths = state;
     PrivateTmp = true;
     NoNewPrivileges = true;
     RestrictAddressFamilies = "AF_INET AF_INET6 AF_UNIX";
@@ -22,10 +29,22 @@ let
     UMask = "0077";
   };
 
+  # Below /run the gateway and the look at the limits could read it.
+  withoutPushToken = lib.mkIf (stats.push != null) "-${stats.push.tokenFile}";
+
   # Such a unit runs only while the gateway does.
   boundToGateway = {
     BindsTo = "claude-gateway.service";
     After = "claude-gateway.service";
+  };
+
+  # The gateway starts it.
+  timerFor = what: {
+    Unit = boundToGateway // { Description = "Regular ${what}"; };
+    Timer = {
+      OnActiveSec = "10s";
+      OnUnitInactiveSec = "5min";
+    };
   };
 in
 {
@@ -36,7 +55,26 @@ in
   };
 
   options.claude.gateway.stats.enable = lib.mkEnableOption "" // {
-    description = "Whether the gateway records the token use of each request in `~/.local/state/claude-gateway/usage`: time, account, provider, model, token counts, session id and whether it succeeded, but nothing of what was sent or answered. `accounts.json` there holds the email and organization of each account.";
+    description = "Whether the gateway records the token use of each request in `~/.local/state/claude-gateway-usage`: time, account, provider, model, token counts, session id and whether it succeeded, but nothing of what was sent or answered. `accounts.json` there holds the email and organization of each account. Every 5 minutes while the gateway runs, the records are summed by day, for `claude-gateway stats` and for a report that every jailed session can read. It names the accounts by email, with the organization where two share one, and holds model and project names, token sums and estimated costs, with `claude.gateway.stats.push` also those of the other machines.";
+  };
+
+  options.claude.gateway.stats.push = lib.mkOption {
+    type = lib.types.nullOr (lib.types.submodule {
+      options = {
+        url = lib.mkOption {
+          inherit (options.claude.memSync.hubUrl) type;
+          description = "URL of the usage service, without a path or a trailing slash.";
+          example = "https://usage.example.com";
+        };
+        tokenFile = lib.mkOption {
+          inherit (options.claude.memSync.tokenFile) type;
+          description = "Runtime path of a file holding this machine's token for the usage service; a path the jail can read exposes the token to sessions. Without the file nothing is sent, and the statistics say so.";
+          example = "/run/agenix/claude-usage-token";
+        };
+      };
+    });
+    default = null;
+    description = "Usage service, as `services.claude-usage-hub` runs it, that gets this machine's daily sums and, with `claude.gateway.watch.enable`, the limits of its accounts, and gives it the sums of the other machines. When null, nothing leaves this machine.";
   };
 
   options.claude.gateway.watch.enable = lib.mkEnableOption "" // {
@@ -51,6 +89,11 @@ in
   };
 
   config = lib.mkIf config.claude.enable {
+    assertions = [{
+      assertion = stats.push != null -> stats.enable;
+      message = "claude.gateway.stats.push needs claude.gateway.stats.enable.";
+    }];
+
     home.packages = [ claude-gateway ];
 
     # Started on demand by the jail wrapper, never at login.
@@ -60,7 +103,7 @@ in
         ConditionPathExists = "%h/.local/state/claude-gateway/api-key";
         StartLimitIntervalSec = 60;
         StartLimitBurst = 3;
-        Wants = lib.mkIf watch.enable "claude-gateway-watch.timer";
+        Wants = lib.mkIf (timers != [ ]) timers;
       };
       Service = sandbox // {
         ExecStart = "${claude-gateway}/bin/claude-gateway start";
@@ -71,6 +114,9 @@ in
         Environment = lib.optional (keyFile != null) "CLAUDE_GATEWAY_HETZNER_KEY_FILE=${keyFile}"
           ++ lib.optional stats.enable "CLAUDE_GATEWAY_STATS=1"
           ++ lib.optional watch.enable "CLAUDE_GATEWAY_WATCH=1";
+        StateDirectory = lib.mkIf (timers != [ ]) "claude-gateway-usage";
+        StateDirectoryMode = lib.mkIf (timers != [ ]) "0700";
+        InaccessiblePaths = withoutPushToken;
       };
     };
 
@@ -81,25 +127,41 @@ in
         ExecStart = "${claude-gateway}/bin/claude-gateway watch";
         # The end of the gateway during a look is no failure, which systemd would see in a oneshot.
         SuccessExitStatus = "SIGTERM";
+        StateDirectory = "claude-gateway-usage claude-gateway-report";
+        StateDirectoryMode = "0700";
         BindReadOnlyPaths = [ "-%t/claude-tmux" "-%t/claude-task" ];
+        InaccessiblePaths = withoutPushToken;
       };
     };
 
-    # The gateway starts it.
-    systemd.user.timers.claude-gateway-watch = lib.mkIf watch.enable {
-      Unit = boundToGateway // { Description = "Regular look at the limits of the Claude gateway's accounts"; };
-      Timer = {
-        OnActiveSec = "10s";
-        OnUnitInactiveSec = "5min";
+    systemd.user.timers.claude-gateway-watch = lib.mkIf watch.enable (timerFor "look at the limits of the Claude gateway's accounts");
+
+    systemd.user.services.claude-gateway-stats = lib.mkIf stats.enable {
+      Unit = boundToGateway // { Description = "Token statistics of the Claude gateway"; };
+      # Without the gateway's state, which holds the account tokens. The gateway cannot replace any source of a bind here.
+      Service = removeAttrs sandbox [ "BindPaths" ] // {
+        Type = "oneshot";
+        ExecStart = "${claude-gateway-stats}/bin/claude-gateway-stats tick --usage ${state}-usage --state ${state}-stats"
+          + " --projects %h/.claude/projects --prices ${claude-prices} --report ${state}-report"
+          + lib.optionalString (stats.push != null) " --url ${stats.push.url} --token-file ${stats.push.tokenFile}";
+        # The sync ends by itself after 120 s; the rest is for the sums.
+        TimeoutStartSec = "5min";
+        SuccessExitStatus = "SIGTERM";
+        StateDirectory = "claude-gateway-usage claude-gateway-stats claude-gateway-report";
+        StateDirectoryMode = "0700";
+        # Other secrets and the sockets of the user's session are below /run; name resolution needs the one directory.
+        TemporaryFileSystem = "/run:ro";
+        BindReadOnlyPaths = [ "-%h/.claude/projects" "-/run/systemd/resolve" ] ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
+        InaccessiblePaths = lib.mkIf (keyFile != null) "-${keyFile}";
       };
     };
 
-    # The statistics keep the directory bound into jails. The step runs once the units of the watch are stopped, and a
-    # symlink, which the gateway could leave there, is not bound and not followed.
-    home.activation.claudeGatewayReport = lib.mkIf (!watch.enable) (lib.hm.dag.entryAfter [ "reloadSystemd" ] ''
-      report=${lib.escapeShellArg "${config.home.homeDirectory}/.local/state/claude-gateway/report"}
-      [[ -L $report ]] || run rm -f -- "$report/limits.txt" "$report/limits.txt.tmp" ||
-        warnEcho "The old $report/limits.txt was not removed, and jailed sessions may still read it."
+    systemd.user.timers.claude-gateway-stats = lib.mkIf stats.enable (timerFor "sum of the Claude gateway's token use");
+
+    # Jails see the whole report directory when either option is on. The step runs once the units are stopped.
+    home.activation.claudeGatewayReport = lib.mkIf (stale != [ ]) (lib.hm.dag.entryAfter [ "reloadSystemd" ] ''
+      run rm -rf -- ${lib.escapeShellArgs (map (file: "${config.home.homeDirectory}/.local/state/claude-gateway-${file}") stale)} ||
+        warnEcho "Old reports of claude-gateway were not removed, and jailed sessions may still read them."
     '');
   };
 }

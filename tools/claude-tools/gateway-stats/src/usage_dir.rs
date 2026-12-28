@@ -1,4 +1,4 @@
-//! What the statistics keep in the gateway's state directory, below `usage`.
+//! The files of the statistics: what the gateway records, and what is made of it.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
@@ -13,9 +13,10 @@ use crate::files::{self, if_exists};
 /// The time of the last change that a downloaded day gets, which no rollup has.
 pub const DOWNLOADED: SystemTime = SystemTime::UNIX_EPOCH;
 
-/// The directory `usage`.
+/// The directory that the gateway writes, `usage`, and the one that it cannot, `state`.
 pub struct UsageDir {
-    root: PathBuf,
+    usage: PathBuf,
+    state: PathBuf,
 }
 
 /// The files `<day><suffix>` of one directory.
@@ -25,22 +26,23 @@ pub struct DayDir {
 }
 
 impl UsageDir {
-    /// The directory in the gateway's state directory `state`, which need not exist.
-    pub fn new(state: &Path) -> Self {
+    /// The files in these directories, which need not exist.
+    pub fn new(usage: &Path, state: &Path) -> Self {
         Self {
-            root: state.join("usage"),
+            usage: usage.to_path_buf(),
+            state: state.to_path_buf(),
         }
     }
 
-    /// Creates the directory and takes its lock, which lasts as long as the returned file is
-    /// open. `None` when another process has it.
+    /// Creates the directory for the totals and takes its lock, which lasts as long as the
+    /// returned file is open. `None` when another process has it.
     pub fn lock(&self) -> io::Result<Option<File>> {
-        files::create_dir(&self.root)?;
+        files::create_dir(&self.state)?;
 
         let file = File::options()
             .create(true)
             .append(true)
-            .open(self.root.join("stats.lock"))?;
+            .open(self.state.join("stats.lock"))?;
 
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
@@ -52,7 +54,7 @@ impl UsageDir {
     /// The gateway's records, one line per call.
     pub fn raw(&self) -> DayDir {
         DayDir {
-            path: self.root.join("raw"),
+            path: self.usage.join("raw"),
             suffix: ".jsonl",
         }
     }
@@ -60,7 +62,7 @@ impl UsageDir {
     /// The totals of this machine.
     pub fn local(&self) -> DayDir {
         DayDir {
-            path: self.root.join("rollup/local"),
+            path: self.state.join("rollup/local"),
             suffix: ".json",
         }
     }
@@ -68,14 +70,14 @@ impl UsageDir {
     /// The totals of another machine.
     pub fn peer(&self, machine: &Machine) -> DayDir {
         DayDir {
-            path: self.root.join("rollup/peers").join(machine.as_str()),
+            path: self.state.join("rollup/peers").join(machine.as_str()),
             suffix: ".json",
         }
     }
 
     /// The other machines that have a directory here.
     pub fn peers(&self) -> io::Result<BTreeSet<Machine>> {
-        let dir = self.root.join("rollup/peers");
+        let dir = self.state.join("rollup/peers");
 
         Ok(names(&dir)?
             .into_iter()
@@ -86,17 +88,17 @@ impl UsageDir {
 
     /// The list of the gateway's accounts.
     pub fn accounts(&self) -> PathBuf {
-        self.root.join("accounts.json")
+        self.usage.join("accounts.json")
     }
 
     /// The limits of the gateway's accounts.
     pub fn limits(&self) -> PathBuf {
-        self.root.join("limits.json")
+        self.usage.join("limits.json")
     }
 
     /// The outcome of the last sync.
     pub fn sync(&self) -> PathBuf {
-        self.root.join("sync.json")
+        self.state.join("sync.json")
     }
 }
 

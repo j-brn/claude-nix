@@ -179,15 +179,13 @@ fn mounts(
 /// The directory where the gateway leaves its reports for the jails. A session starts without it when
 /// it cannot be created or is not a real directory.
 fn gateway_report(home: &Path, warn: bool) -> Option<(PathBuf, File)> {
-    let report = home.join(".local/state/claude-gateway/report");
+    let report = home.join(".local/state/claude-gateway-report");
 
-    // Its parent holds the account tokens.
     let created = DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&report);
 
-    // The gateway can write that parent, so it could leave a symlink to the tokens here.
     match created.and_then(|()| {
         hold(&report)
             .filter(|file| file.metadata().is_ok_and(|meta| meta.is_dir()))

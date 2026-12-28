@@ -76,7 +76,7 @@ fn a_late_record_is_added_and_an_equal_day_is_not_written_again() {
         written(&host),
         fs::metadata(host.raw(day(-1))).unwrap().modified().unwrap()
     );
-    host.write("state/usage/accounts.json", "[]");
+    host.write("usage/accounts.json", "[]");
     host.tick(&[]);
     assert_eq!(fs::read(host.local(day(-1))).unwrap(), first);
 
@@ -364,9 +364,9 @@ fn a_day_without_records_is_never_written_and_removed_once_old_and_empty() {
 fn a_day_gets_its_labels_once_they_can_be_read() {
     let host = Host::new();
     let account = |host: &Host| host.day(day(-8)).rows()[0].account.to_string();
-    let accounts = host.read("state/usage/accounts.json");
+    let accounts = host.read("usage/accounts.json");
 
-    host.write("state/usage/accounts.json", "[{");
+    host.write("usage/accounts.json", "[{");
     host.record(day(-8), &[record()]);
 
     for _ in 0..2 {
@@ -375,7 +375,7 @@ fn a_day_gets_its_labels_once_they_can_be_read() {
         assert!(host.raw(day(-8)).exists());
     }
 
-    host.write("state/usage/accounts.json", accounts);
+    host.write("usage/accounts.json", accounts);
     assert_eq!(host.tick(&[]), "");
     assert_eq!(account(&host), "one@example.com");
     assert!(!host.raw(day(-8)).exists());
@@ -401,8 +401,9 @@ fn a_second_tick_leaves_the_first_alone() {
     let host = Host::new();
 
     host.record(day(0), &[record()]);
+    host.write("state/stats.lock", "");
 
-    let lock = fs::File::create(host.path("state/usage/stats.lock")).unwrap();
+    let lock = fs::File::open(host.path("state/stats.lock")).unwrap();
 
     lock.lock().unwrap();
     assert_eq!(host.tick(&[]), "");

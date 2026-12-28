@@ -116,7 +116,7 @@ login() {
     err "claude-gateway: the $provider login added or renewed no account in $STATE/auth."
     exit 1
   }
-  [[ ! -d $STATE/usage ]] || write_accounts || err "claude-gateway: the account is saved, but $STATE/usage/accounts.json was not written."
+  [[ ! -d $USAGE_DIR ]] || write_accounts || err "claude-gateway: the account is saved, but $USAGE_DIR/accounts.json was not written."
   systemctl --user try-restart claude-gateway ||
     err "claude-gateway: the account is saved, but the running gateway was not restarted; run systemctl --user try-restart claude-gateway."
 }
@@ -127,7 +127,7 @@ create_key() {
 }
 
 usage() {
-  err "usage: claude-gateway key|start|usage|watch|offer|login [claude|codex|antigravity|kimi|kimi-ai|xai]|reset <account> [<grant>]"
+  err "usage: claude-gateway key|start|usage|watch|offer|login [claude|codex|antigravity|kimi|kimi-ai|xai]|reset <account> [<grant>]|stats [today|7d|30d|all] [--by account|model|project]"
   exit 2
 }
 
@@ -146,12 +146,9 @@ main() {
         exit 1
       }
       write_config "$STATE/config.yaml"
-      [[ ${CLAUDE_GATEWAY_WATCH:-} == 1 ]] || rm -f -- "$STATE/report/limits.txt"{,.tmp} ||
-        err "claude-gateway: the old $STATE/report/limits.txt was not removed, and jailed sessions can still read it."
-
       if [[ ${CLAUDE_GATEWAY_STATS:-} == 1 || ${CLAUDE_GATEWAY_WATCH:-} == 1 ]]; then
-        { mkdir -p -- "$STATE/usage" "$STATE/report/stats" && write_accounts; } ||
-          err "claude-gateway: $STATE/usage/accounts.json was not written; the statistics may name accounts by their files."
+        { mkdir -p -- "$USAGE_DIR" && write_accounts; } ||
+          err "claude-gateway: $USAGE_DIR/accounts.json was not written; the statistics may name accounts by their files."
       fi
       run "$STATE/config.yaml"
       ;;
@@ -168,6 +165,9 @@ main() {
     reset)
       (($# == 2 || $# == 3)) || usage
       use_reset "${@:2}"
+      ;;
+    stats)
+      exec claude-gateway-stats stats --usage "$USAGE_DIR" --state "$STATE-stats" "${@:2}"
       ;;
     *)
       usage

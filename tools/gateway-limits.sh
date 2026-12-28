@@ -4,6 +4,7 @@ set +ax -euo pipefail
 
 umask 077
 readonly STATE=$HOME/.local/state/claude-gateway
+readonly USAGE_DIR=$STATE-usage REPORT_DIR=$STATE-report
 
 err() {
   printf '%s\n' "$*" >&2
@@ -213,8 +214,8 @@ select_account() {
   }
 }
 
-# Replaces a file; a crash leaves the old or the new content, never a part. The sandboxed gateway can write to $STATE too, so
-# noclobber refuses a link that it puts in place of the temporary file, and -T one to a directory.
+# Replaces a file; a crash leaves the old or the new content, never a part. The sandboxed gateway can write to $STATE and
+# $USAGE_DIR too, so noclobber refuses a link that it puts in place of the temporary file, and -T one to a directory.
 store() {
   rm -f -- "$1.tmp" &&
     (set -C && printf '%s\n' "$2" >"$1.tmp") &&
@@ -235,7 +236,7 @@ write_accounts() {
     accounts+=$row
   done
   accounts=$(jq -cs . <<<"$accounts") || return
-  store "$STATE/usage/accounts.json" "$accounts"
+  store "$USAGE_DIR/accounts.json" "$accounts"
 }
 
 unknown_result() {

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use usage_format::{DayName, Int53, Machine};
+use usage_format::{DayName, Int53, Invalid, Machine};
 
 use crate::files::{self, if_exists};
 
@@ -57,7 +57,9 @@ impl SyncRecord {
     pub fn read(path: &Path) -> Result<Option<Self>> {
         let json = if_exists(fs::read(path))?;
 
-        Ok(json.map(|json| serde_json::from_slice(&json)).transpose()?)
+        Ok(json
+            .map(|json| serde_json::from_slice(&json).map_err(Invalid::from))
+            .transpose()?)
     }
 
     /// Replaces the record at `path`.

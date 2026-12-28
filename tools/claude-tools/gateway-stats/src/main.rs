@@ -46,7 +46,10 @@ enum Command {
 
 #[derive(Args)]
 struct Tick {
-    /// The state directory of claude-gateway.
+    /// The directory with the records, accounts and limits of the gateway.
+    #[arg(long)]
+    usage: PathBuf,
+    /// The directory for the totals and the outcome of the last sync.
     #[arg(long)]
     state: PathBuf,
     /// The directory with Claude's transcripts, of which only the names are read.
@@ -68,7 +71,10 @@ struct Tick {
 
 #[derive(Args)]
 struct Stats {
-    /// The state directory of claude-gateway.
+    /// The directory with the records, accounts and limits of the gateway.
+    #[arg(long)]
+    usage: PathBuf,
+    /// The directory for the totals and the outcome of the last sync.
     #[arg(long)]
     state: PathBuf,
     /// The days to sum.
@@ -82,7 +88,7 @@ struct Stats {
 impl Tick {
     fn run(self) -> Result<()> {
         let now: Int53 = SystemTime::now().into();
-        let usage = UsageDir::new(&self.state);
+        let usage = UsageDir::new(&self.usage, &self.state);
         let Some(_lock) = usage.lock().context("locking the statistics")? else {
             return Ok(());
         };
@@ -116,7 +122,7 @@ fn write_report(dir: &Path, usage: &UsageDir, now: Int53) -> Result<()> {
 
 impl Stats {
     fn run(&self) -> Result<()> {
-        let usage = UsageDir::new(&self.state);
+        let usage = UsageDir::new(&self.usage, &self.state);
         let text = table::text(&usage, self.window, self.by, SystemTime::now().into())?;
 
         match io::stdout().write_all(text.as_bytes()) {

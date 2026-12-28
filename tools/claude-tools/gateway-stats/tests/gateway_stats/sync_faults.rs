@@ -36,7 +36,7 @@ fn empty_days(index: Vec<u8>) -> impl Fn(&str) -> (u16, Vec<u8>) {
 
 /// The names in the directory of the copies, sorted.
 fn peers(host: &Host) -> Vec<String> {
-    let mut peers: Vec<String> = fs::read_dir(host.path("state/usage/rollup/peers"))
+    let mut peers: Vec<String> = fs::read_dir(host.path("state/rollup/peers"))
         .unwrap()
         .map(|peer| peer.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -53,7 +53,7 @@ fn synced_before(host: &Host, last_push: &serde_json::Value) {
         "last_push": last_push,
     });
 
-    host.write("state/usage/sync.json", record.to_string());
+    host.write("state/sync.json", record.to_string());
 }
 
 fn good_hash() -> String {
@@ -85,7 +85,7 @@ fn a_broken_index_is_no_answer() {
         assert_eq!(host.sync_record()["state"], "unreachable");
         assert_eq!(host.sync_record()["succeeded_at"], json!(null));
         assert!(host.local(day(0)).exists());
-        assert!(!host.path("state/usage/rollup/peers").exists());
+        assert!(!host.path("state/rollup/peers").exists());
         assert_eq!(*requests.lock().unwrap(), ["GET /v1/usage/index"]);
     }
 }
@@ -108,7 +108,7 @@ fn only_a_valid_day_that_the_index_describes_is_kept() {
         assert_eq!(host.sync(port, "alpha").lines().count(), 1);
         assert_eq!(host.sync_record()["state"], state);
         assert_eq!(
-            fs::read_dir(host.path("state/usage/rollup/peers/beta"))
+            fs::read_dir(host.path("state/rollup/peers/beta"))
                 .unwrap()
                 .count(),
             0
@@ -147,7 +147,7 @@ fn only_so_many_machines_and_no_later_days_are_fetched() {
 
     host.sync(port, "alpha");
     assert_eq!(
-        fs::read_dir(host.path("state/usage/rollup/peers"))
+        fs::read_dir(host.path("state/rollup/peers"))
             .unwrap()
             .count(),
         15
@@ -244,7 +244,7 @@ fn a_machine_without_a_directory_does_not_stop_the_others() {
     let (port, _) = fake_service(empty_days(answer));
 
     synced_before(&host, &json!({}));
-    host.write("state/usage/rollup/peers/beta", "");
+    host.write("state/rollup/peers/beta", "");
     assert!(host.sync(port, "alpha").contains("the directory of beta"));
     assert!(host.peer("gamma", day(0)).exists());
     assert_eq!(host.sync_record()["state"], "ok");
@@ -261,7 +261,7 @@ fn the_longest_silent_machine_makes_room() {
     let (port, _) = fake_service(empty_days(index(&["alpha", "new"], &[], "")));
 
     for name in &old {
-        fs::create_dir_all(host.path(&format!("state/usage/rollup/peers/{name}"))).unwrap();
+        fs::create_dir_all(host.path(&format!("state/rollup/peers/{name}"))).unwrap();
     }
 
     synced_before(&host, &pushes.into());
@@ -287,7 +287,7 @@ fn a_known_machine_goes_before_new_ones() {
     let all: Vec<&str> = names.iter().map(String::as_str).collect();
     let (port, _) = fake_service(empty_days(index(&all, &[], "")));
 
-    fs::create_dir_all(host.path("state/usage/rollup/peers/zzz")).unwrap();
+    fs::create_dir_all(host.path("state/rollup/peers/zzz")).unwrap();
     assert_eq!(host.sync(port, "alpha").lines().count(), 1);
     names.drain(14..20);
     assert_eq!(peers(&host), names);

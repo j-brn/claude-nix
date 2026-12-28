@@ -224,14 +224,14 @@ rows 'an account of another provider' a:g
 
 table 'state' '' -- w:w:95:50 "g:g:$w:needs" -- "${blocked[@]}"
 state 'an offer without rows' ''
-[[ $(grep -c '^No reset usable yet: g needs the limit to be reached$' "$STATE/report/limits.txt") == 1 ]] ||
-  fail "the report does not name the reset that needs the limit: $(<"$STATE/report/limits.txt")"
+[[ $(grep -c '^No reset usable yet: g needs the limit to be reached$' "$STATE-report/limits.txt") == 1 ]] ||
+  fail "the report does not name the reset that needs the limit: $(<"$STATE-report/limits.txt")"
 answer a w:w:95:50 "g:g:$w:usable"
 key='{"full":["a:weekly","b:weekly"],"resets":["a:g"]}'
 : >"$ROOT/sleeps"
 state 'the first offer' "pending $key"
 [[ $(notices) == 4 ]] || fail "the notice is not shown 5 times at 2 s: $(<"$ROOT/sleeps")"
-! grep -q 'No reset usable yet' "$STATE/report/limits.txt" || fail "the report denies a usable reset"
+! grep -q 'No reset usable yet' "$STATE-report/limits.txt" || fail "the report denies a usable reset"
 [[ $(stat -c %a -- "$STATE/offer") == 600 ]] || fail "mode of the state"
 state 'a second look' "pending $key"
 
@@ -329,6 +329,7 @@ rm -r -- "$ROOT/bin/sleep" "$STATE/watch"
 # As in the unit: a read-only system, a home and a runtime directory with only the binds, no new privileges. The filters of
 # system calls and address families are missing here.
 sandbox=(bwrap --unshare-user --unshare-ipc --die-with-parent --ro-bind / / --dev /dev --tmpfs "$ROOT" --bind "$STATE" "$STATE"
+  --bind "$STATE-usage" "$STATE-usage" --bind "$STATE-report" "$STATE-report"
   --ro-bind "$ROOT/bin" "$ROOT/bin" --ro-bind "$ROOT/answers" "$ROOT/answers" --ro-bind "$GATEWAY" "$ROOT/gateway"
   --ro-bind "${plain%/*}" "${plain%/*}" --ro-bind "${task%/*/*}" "${task%/*/*}" --setenv TMPDIR "$ROOT")
 [[ $("${sandbox[@]}" find "$ROOT" -name '*.sock' -o -name outer | sort) == "$task"$'\n'"$plain" ]] || fail "the sandbox shows other sockets"

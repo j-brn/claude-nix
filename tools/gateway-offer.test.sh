@@ -51,7 +51,7 @@ session() {
 }
 
 look
-[[ $(<"$STATE/report/limits.txt") == "No account is signed in to claude-gateway." ]] || fail "report without an account"
+[[ $(<"$STATE-report/limits.txt") == "No account is signed in to claude-gateway." ]] || fail "report without an account"
 
 for name in ok old forbidden broken weird silent; do account "$name"; done
 printf '{"type": "claude", "disabled": true, "access_token": "tok-off"}' >"$STATE/auth/claude-off.json"
@@ -71,18 +71,18 @@ began=$EPOCHSECONDS
 look
 ! grep -qx -e tok-off -e tok-codex "$ROOT/calls" || fail "a disabled or other account was asked"
 [[ $(grep -cx tok-ok "$ROOT/calls") == 1 ]] || fail "an account was asked twice"
-[[ $(<"$STATE/report/limits.txt") == "$(gw usage 2>/dev/null | sed 's/\(: HTTP [0-9]*\): .*/\1/')" ]] || fail "the report is not the text of usage without error texts: $(<"$STATE/report/limits.txt")"
+[[ $(<"$STATE-report/limits.txt") == "$(gw usage 2>/dev/null | sed 's/\(: HTTP [0-9]*\): .*/\1/')" ]] || fail "the report is not the text of usage without error texts: $(<"$STATE-report/limits.txt")"
 
 for line in '  weekly               --  resets Wed 2026-11-11 09:00 UTC' '  token expired or revoked; run claude-gateway login again if it persists' \
   '  request failed: HTTP 403' '  request failed: HTTP 500' '  unexpected response' '  request failed'; do
-  grep -qxF -- "$line" "$STATE/report/limits.txt" || fail "the report lacks: $line"
+  grep -qxF -- "$line" "$STATE-report/limits.txt" || fail "the report lacks: $line"
 done
-[[ $(jq -c --argjson from "$began" '.fetched_at |= (. >= $from and . <= now)' "$STATE/usage/limits.json") == \
+[[ $(jq -c --argjson from "$began" '.fetched_at |= (. >= $from and . <= now)' "$STATE-usage/limits.json") == \
   '{"fetched_at":true,"accounts":[{"stem":"claude-ok","limits":[{"name":"5-hour","percent":38,"resets_at":1793988000},{"name":"weekly Fable","percent":0,"resets_at":null}]}]}' ]] ||
-  fail "limits.json: $(<"$STATE/usage/limits.json")"
-[[ $(stat -c %a -- "$STATE/report" "$STATE/usage" "$STATE/watch" "$STATE/report/limits.txt" "$STATE/usage/limits.json" | paste -sd ' ') == \
+  fail "limits.json: $(<"$STATE-usage/limits.json")"
+[[ $(stat -c %a -- "$STATE-report" "$STATE-usage" "$STATE/watch" "$STATE-report/limits.txt" "$STATE-usage/limits.json" | paste -sd ' ') == \
   "700 700 700 600 600" ]] || fail "modes of the written files"
-! grep -rq -- tok- "$STATE/report" "$STATE/usage" "$STATE/watch" "$ROOT/stderr" || fail "a token was written"
+! grep -rq -- tok- "$STATE-report" "$STATE-usage" "$STATE/watch" "$ROOT/stderr" || fail "a token was written"
 
 rm -- "$STATE"/auth/*
 account a
@@ -123,10 +123,10 @@ session b 2 '+5 hours'
 rm -- "$ROOT/running"
 look
 [[ $(grep -c 'did not take back' "$ROOT/stderr") == 2 ]] || fail "take-back without a running gateway: $(<"$ROOT/stderr")"
-[[ $(jq -c '[.accounts[].limits[].percent]' "$STATE/usage/limits.json") == '[2,2]' ]] || fail "limits after a failed take-back"
+[[ $(jq -c '[.accounts[].limits[].percent]' "$STATE-usage/limits.json") == '[2,2]' ]] || fail "limits after a failed take-back"
 : >"$ROOT/running"
 
-cp -r -- "$STATE/report" "$STATE/usage" "$ROOT/"
+cp -r -- "$STATE-report" "$STATE-usage" "$ROOT/"
 printf '{}\n429' >"$ROOT/answers/tok-a"
 look
 [[ $taken == "claude-a.json claude-b.json" ]] || fail "no second take-back before a 429: $taken"
@@ -137,13 +137,13 @@ look
 [[ $calls == 0 ]] || fail "a request during the pause after a 429"
 
 for dir in report usage; do
-  diff -r -- "$ROOT/$dir" "$STATE/$dir" || fail "a 429 changed $dir"
+  diff -r -- "$ROOT/claude-gateway-$dir" "$STATE-$dir" || fail "a 429 changed $dir"
 done
 left=$(($(<"$STATE/watch/paused-until") - EPOCHSECONDS))
 ((left > 1700 && left <= 1800)) || fail "the pause after a 429 lasts $left s"
 printf '%s\n' "$EPOCHSECONDS" >"$STATE/watch/paused-until"
 look
-[[ $calls == 2 && $(jq -c '[.accounts[].limits[].percent]' "$STATE/usage/limits.json") == '[3,2]' ]] || fail "no request after the pause"
+[[ $calls == 2 && $(jq -c '[.accounts[].limits[].percent]' "$STATE-usage/limits.json") == '[3,2]' ]] || fail "no request after the pause"
 
 soon=$(date -u -d '+2 hours' +%FT%TZ) later=$(date -u -d '+5 hours' +%FT%TZ)
 jq -n --arg soon "$soon" --arg later "$later" '{limits: [[100, $soon], [100, "2026-01-01T00:00:00Z"], [95, $later], [10, $later] | {kind: "weekly_scoped", percent: .[0], resets_at: .[1]}]}' \
@@ -151,16 +151,16 @@ jq -n --arg soon "$soon" --arg later "$later" '{limits: [[100, $soon], [100, "20
 printf '\n200' >>"$ROOT/answers/tok-a"
 look
 [[ $(jq '."claude-a"."weekly ?" | todate' "$STATE/watch/full.json") == "\"$soon\"" ]] || fail "reset time of windows with one name: $(<"$STATE/watch/full.json")"
-[[ $(jq -c '[.accounts[0].limits[] | [.name, .percent, (.resets_at | todate)]]' "$STATE/usage/limits.json") == "[[\"weekly ?\",100,\"$soon\"]]" ]] ||
-  fail "windows with one name in limits.json: $(<"$STATE/usage/limits.json")"
+[[ $(jq -c '[.accounts[0].limits[] | [.name, .percent, (.resets_at | todate)]]' "$STATE-usage/limits.json") == "[[\"weekly ?\",100,\"$soon\"]]" ]] ||
+  fail "windows with one name in limits.json: $(<"$STATE-usage/limits.json")"
 look
 [[ -z $taken ]] || fail "take-back of an account with one of two windows of the same name full: $taken"
 
 session a 95 '+2 hours'
 session b 95 '+2 hours'
 look
-rm -r -- "$ROOT/report" "$ROOT/usage"
-cp -r -- "$STATE/report" "$STATE/usage" "$ROOT/"
+rm -r -- "$ROOT/claude-gateway-report" "$ROOT/claude-gateway-usage"
+cp -r -- "$STATE-report" "$STATE-usage" "$ROOT/"
 session a 1 '+5 hours'
 printf '{}\n429' >"$ROOT/answers/tok-b"
 look
@@ -169,7 +169,7 @@ look
   fail "full windows after a 429: $(<"$STATE/watch/full.json")"
 
 for dir in report usage; do
-  diff -r -- "$ROOT/$dir" "$STATE/$dir" || fail "a 429 after an answer changed $dir"
+  diff -r -- "$ROOT/claude-gateway-$dir" "$STATE-$dir" || fail "a 429 after an answer changed $dir"
 done
 look
 [[ $calls == 0 && $taken == claude-a.json ]] || fail "no second take-back during the pause: $calls requests, $taken"

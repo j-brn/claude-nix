@@ -19,7 +19,7 @@ import (
 const (
 	takeBackDir      = "takeback"
 	takeBackInterval = 2 * time.Second
-	usageDir         = "usage/raw"
+	usageDir         = "../claude-gateway-usage/raw"
 )
 
 // startGatewayLocal starts the parts that claude-gateway adds to the service: the poller, which ends with ctx,

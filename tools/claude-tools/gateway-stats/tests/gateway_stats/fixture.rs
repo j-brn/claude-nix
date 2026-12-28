@@ -85,7 +85,7 @@ impl Host {
     }
 
     pub fn accounts(&self, accounts: &Value) {
-        self.write("state/usage/accounts.json", accounts.to_string());
+        self.write("usage/accounts.json", accounts.to_string());
     }
 
     /// Creates the transcript of `session` in `project`.
@@ -115,15 +115,15 @@ impl Host {
     }
 
     pub fn raw(&self, day: DayName) -> PathBuf {
-        self.path(&format!("state/usage/raw/{day}.jsonl"))
+        self.path(&format!("usage/raw/{day}.jsonl"))
     }
 
     pub fn local(&self, day: DayName) -> PathBuf {
-        self.path(&format!("state/usage/rollup/local/{day}.json"))
+        self.path(&format!("state/rollup/local/{day}.json"))
     }
 
     pub fn peer(&self, machine: &str, day: DayName) -> PathBuf {
-        self.path(&format!("state/usage/rollup/peers/{machine}/{day}.json"))
+        self.path(&format!("state/rollup/peers/{machine}/{day}.json"))
     }
 
     /// The rollup of `day`.
@@ -132,7 +132,7 @@ impl Host {
     }
 
     pub fn sync_record(&self) -> Value {
-        serde_json::from_str(&self.read("state/usage/sync.json")).unwrap()
+        serde_json::from_str(&self.read("state/sync.json")).unwrap()
     }
 
     /// Runs a tick with the further arguments `more`, which must succeed, and returns its stderr.
@@ -182,6 +182,8 @@ impl Host {
 
         command
             .args(args)
+            .arg("--usage")
+            .arg(self.path("usage"))
             .arg("--state")
             .arg(self.path("state"))
             // A sync that took it from here would not reach the service.
