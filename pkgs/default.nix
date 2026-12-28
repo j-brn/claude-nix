@@ -93,9 +93,11 @@ let
   gatewaySource = lib.concatMapStrings builtins.readFile [ ../tools/gateway-limits.sh ../tools/gateway-offer.sh ../tools/gateway.sh ];
   gatewayFile = pkgs.writeText "gateway.sh" gatewaySource;
 
+  tmux = import ./tmux.nix { inherit pkgs; };
+
   gatewayScript = pkgs.writeShellApplication {
     name = "claude-gateway";
-    runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.jq pkgs.systemd pkgs.util-linux cliproxyapi ];
+    runtimeInputs = [ pkgs.coreutils pkgs.curl pkgs.jq pkgs.systemd pkgs.util-linux cliproxyapi tmux.jail-tmux ];
     runtimeEnv = {
       CLAUDE_GATEWAY_CLAUDE_VERSION = claude-code.version;
       CLAUDE_GATEWAY_PORT = toString net.gatewayPort;
@@ -289,10 +291,14 @@ in {
     ln -s -- ${claude-tools}/bin/claude-git-ssh "$out/bin/claude-git-ssh"
   '';
 
-  claude-gateway = pkgs.runCommand "claude-gateway-checked" { nativeBuildInputs = [ pkgs.jq pkgs.util-linux ]; } ''
+  claude-gateway = pkgs.runCommand "claude-gateway-checked" {
+    nativeBuildInputs = [ pkgs.bubblewrap pkgs.jq pkgs.util-linux tmux.jail-tmux ];
+  } ''
     ${pkgs.bash}/bin/bash ${../tools/gateway.test.sh} ${gatewayFile}
     ${pkgs.bash}/bin/bash ${../tools/gateway-limits.test.sh} ${gatewayFile}
     ${pkgs.bash}/bin/bash ${../tools/gateway-offer.test.sh} ${gatewayFile}
+    ${pkgs.bash}/bin/bash ${../tools/gateway-reset-offer.test.sh} ${gatewayFile}
+    ${pkgs.bash}/bin/bash ${../tools/gateway-choose.test.sh} ${gatewayFile}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe gatewayScript} "$out/bin/"
   '';
@@ -319,5 +325,5 @@ in {
     ln -s -- ${agentSweep}/bin/agent-sweep "$out/bin/agent-sweep"
     ${pkgs.bash}/bin/bash ${../tools/agent-sweep.test.sh} ${agentSweep}/bin/agent-sweep
   '';
-} // import ./tmux.nix { inherit pkgs; }
+} // tmux
 // import ./review.nix { inherit pkgs inputs claude-tools; }

@@ -2,7 +2,7 @@
 # Checks how long the sessions of a tmux configuration live: past their last client, and exactly as long as Claude's pane.
 # F8 must detach the client from Claude's session and from a prompt, also in copy mode.
 # F9 must open one shell in the launch directory, outside of what Claude's pane prints or asks for.
-# F7 must open the unlock program over any of them, with a cleared environment and with the keys to itself.
+# F7 must open the unlock program over any of them, with a cleared environment and with the keys to itself, and F6 the offer.
 set -euo pipefail
 
 CONF=$(realpath -- "$1")
@@ -368,7 +368,7 @@ closes() {
 quiet() { [[ ! -s $ROOT/$1.keys ]] || fail "$1 got $(cat -v -- "$ROOT/$1.keys") from under the popup"; }
 receives() {
   press "$2"
-  wait_for got "$1" "$2" || fail "$1 got $(cat -v -- "$ROOT/$1.keys"), expected $2"
+  wait_for got "$1" "${3:-$2}" || fail "$1 got $(cat -v -- "$ROOT/$1.keys"), expected $2"
   : >"$ROOT/$1.keys"
 }
 switch() {
@@ -388,6 +388,14 @@ wait_for raw || fail "Claude's stand-in did not start"
 press '\e[18~'
 wait_for got claude '^[[18~' || fail "without a program F7 reached Claude as $(cat -v -- "$ROOT/claude.keys")"
 : >"$ROOT/claude.keys"
+receives claude '\e[17~' '^[[17~'
+t set-option -g @claude-offer "$ROOT/unlock"
+opens '\e[17~' 'with F6 in Claude'
+grep -vE '^(PWD|SHLVL|_)=' "$ROOT/unlock.env" | sort | diff -- "$ROOT/want.env" - >&2 || fail "the offer has another environment"
+grep -aqF 'Usage resets, on the host, not the jail' "$ROOT/client.log" || fail "the popup of F6 has no title"
+finishes
+closes
+quiet claude
 t set-option -g @claude-unlock "$ROOT/unlock"
 
 rm -f -- "$ROOT/ran"

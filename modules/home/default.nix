@@ -88,15 +88,18 @@ let
     '';
   };
 
-  # The program's path goes through a script, so that tmux parses nothing but a store path.
-  withUnlock = conf: if cfg.jail.sshAgentUnlock == null then conf else pkgs.concatText conf.name [
-    conf
-    (pkgs.writeText "claude-unlock.conf" ''
+  # Each program goes through a script, so that tmux parses nothing but a store path.
+  withPrograms = conf: if cfg.jail.sshAgentUnlock == null && !cfg.gateway.watch.enable then conf else pkgs.concatText conf.name (
+    [ conf ]
+    ++ lib.optional (cfg.jail.sshAgentUnlock != null) (pkgs.writeText "claude-unlock.conf" ''
       set -g @claude-unlock '${pkgs.writeShellScript "claude-unlock" ''
         exec ${p.claude-unlock}/bin/claude-unlock ${lib.escapeShellArg "${cfg.jail.sshAgentUnlock}"}
       ''}'
     '')
-  ];
+    ++ lib.optional cfg.gateway.watch.enable (pkgs.writeText "claude-offer.conf" ''
+      set -g @claude-offer '${pkgs.writeShellScript "claude-offer" "exec ${p.claude-gateway}/bin/claude-gateway offer"}'
+    '')
+  );
 
   jailConfig = {
     pasta = "/run/wrappers/bin/claude-pasta";
@@ -115,7 +118,7 @@ let
     pythonBin = "${pkgs.linkFarm "claude-jail-python" { python3 = "${pkgs.python3}/bin/python3"; }}";
     zenity = "${pkgs.zenity}/bin/zenity";
     tmux = "${p.jail-tmux}/bin/tmux";
-    tmuxConf = "${withUnlock p.jail-tmux-conf}";
+    tmuxConf = "${withPrograms p.jail-tmux-conf}";
     bash = "${pkgs.bash}/bin/bash";
     vim = "${pkgs.vim}/bin/vim";
     sshFilter = "${p.claude-tools}/bin/ssh-filter";
@@ -155,8 +158,8 @@ let
   taskConfig = json.generate "claude-task.json" {
     claude = "${claudeJailed}/bin/claude";
     tmux = "${p.jail-tmux}/bin/tmux";
-    tmuxConf = "${withUnlock p.jail-meta-tmux-conf}";
-    childTmuxConf = "${withUnlock p.jail-task-tmux-conf}";
+    tmuxConf = "${withPrograms p.jail-meta-tmux-conf}";
+    childTmuxConf = "${withPrograms p.jail-task-tmux-conf}";
     systemctl = "${pkgs.systemd}/bin/systemctl";
     systemdCat = "${pkgs.systemd}/bin/systemd-cat";
     zenity = "${pkgs.zenity}/bin/zenity";

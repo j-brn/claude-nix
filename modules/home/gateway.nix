@@ -40,7 +40,7 @@ in
   };
 
   options.claude.gateway.watch.enable = lib.mkEnableOption "" // {
-    description = "Whether to read the limits of the signed-in Claude accounts every 5 minutes while the gateway runs. This polls an undocumented endpoint, and every jailed session can read the account emails, organization names and limits.";
+    description = "Whether to read the limits of the signed-in Claude accounts every 5 minutes while the gateway runs. Once every account is at 90 % or more of a limit and a usage reset helps, a notice shows on the terminals of the sessions, and F6 there opens a choice of the resets on the host. This polls an undocumented endpoint, and every jailed session can read the account emails, organization names and limits.";
   };
 
   options.claude.hetzner.keyFile = lib.mkOption {

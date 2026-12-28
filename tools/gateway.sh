@@ -127,7 +127,7 @@ create_key() {
 }
 
 usage() {
-  err "usage: claude-gateway key|start|usage|watch|login [claude|codex|antigravity|kimi|kimi-ai|xai]|reset <account> [<grant>]"
+  err "usage: claude-gateway key|start|usage|watch|offer|login [claude|codex|antigravity|kimi|kimi-ai|xai]|reset <account> [<grant>]"
   exit 2
 }
 
@@ -160,6 +160,10 @@ main() {
       ;;
     watch)
       watch_usage
+      ;;
+    offer)
+      (($# == 1)) || usage
+      offer_reset
       ;;
     reset)
       (($# == 2 || $# == 3)) || usage

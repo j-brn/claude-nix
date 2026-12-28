@@ -412,7 +412,7 @@ result() { grep -aqF 'Unlocked. Esc closes.' "$ROOT/client.log"; }
 f7() {
   rm -f -- "$ROOT/unlock.pid" "$ROOT/unlock.keys"
   : >"$ROOT/client.log"
-  printf '\e[18~' >&3
+  printf '%b' "${key:-\e[18~}" >&3
   wait_for test -s "$ROOT/unlock.pid" || fail "F7 $1 did not start the unlock program"
   printf 'secret\r' >&3
   wait_for result || fail "F7 $1 shows no result"
@@ -428,6 +428,9 @@ f7() {
 }
 [[ $(t display-message -p -c "$client" '#{client_key_table}') == meta ]] || fail "the client is not in the meta table"
 typed $'\e[18~' child
+typed $'\e[17~' child
+t set-option -g @claude-offer "$ROOT/unlock"
+key='\e[17~' f7 'as F6 in the view'
 t set-option -g @claude-unlock "$ROOT/unlock"
 f7 'in the view'
 windows '0 1'

@@ -21,7 +21,6 @@ def brief: clean | gsub("\\p{Zs}+"; " ") | .[0:60];
 def row: map(. // "" | clean) | join("\u001f");
 def window: {five_hour: "5-hour", seven_day: "weekly", seven_day_opus: "weekly Opus",
   seven_day_sonnet: "weekly Sonnet", seven_day_overage_included: "weekly Fable"}[tostring] // .;
-def windows: [.[]? | window | clean] | join(", ") | brief;
 def account:
   [if .disabled == true then "disabled" else .type end, .email, .organization_name,
     (.organization_uuid | strings | select(test("\\A[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"))) // "",
@@ -31,7 +30,7 @@ def epoch:
     | (.time + "Z" | fromdateiso8601)
       - (if .sign == "Z" then 0 else (.hours | tonumber) * 3600 + (.minutes | tonumber) * 60 end) * (if .sign == "-" then -1 else 1 end))?
   // null;
-# The windows, at most 20, as [name, percent or null, reset time].
+# The windows, at most 20, as [name, rounded percent or null, reset time, percent or null].
 def limit_list:
   [.limits[]? | objects | select(.kind | type == "string") | [
     if .kind == "session" then "5-hour"
@@ -40,20 +39,23 @@ def limit_list:
     else .kind end, .percent, .resets_at]] as $limits
   | limit(20; if $limits != [] then $limits[]
     else to_entries[] | select(.value | type == "object" and .utilization != null) | [(.key | window), .value.utilization, .value.resets_at] end)
-  | [(.[0] | clean), (.[1] | if type == "number" then round else null end), .[2]];
+  | (.[1] | numbers // null) as $percent
+  | [(.[0] | clean), ($percent | if . == null then . else round end), .[2], $percent];
 def limits: limit_list | [(.[0] | brief), (.[1] | if . == null then "--" else "\(.)%" end), .[2]] | row;
+def answer_stem: input_filename | sub(".*/"; "") | sub("[.]json$"; "");
 # The content of limits.json, from one answer per file, named for its account. The fullest of the windows that share a name
 # stands for them, so an early reset of only one of them can go unseen.
 def snapshot($now):
   {fetched_at: $now, accounts: [inputs | {
-    stem: (input_filename | sub(".*/"; "") | sub("[.]json$"; "")),
+    stem: answer_stem,
     limits: [limit_list | select(.[1] != null) | {name: .[0], percent: .[1], resets_at: (.[2] | epoch)}]
       | group_by(.name) | map(max_by([.percent, .resets_at]))
   }]};
-def grants:
+# The resets, at most 20, as [id, label, resets left, expiry, names of the windows it clears, state].
+def grant_list:
   .cedar_ember | objects | . as $status | limit(20; .grants[]? | objects
   | select((.id | type == "string" and test("\\A[a-z0-9_-]{1,40}\\z")) and (.resets_left | type == "number" and . == floor and . >= 0 and . < 1e9)))
-  | [.id, (.label // "" | brief), (.resets_left | floor), .ends_at, (.clears | windows),
+  | [.id, (.label // "" | brief), (.resets_left | floor), .ends_at, [.clears[]? | window | clean],
     if .paused == true then "not usable now: paused"
     elif .resets_left == 0 then "not usable now: none left"
     elif .usable_now == true and $status.eligible != false then "usable now"
@@ -61,7 +63,8 @@ def grants:
       // (if $status.cooldown_until != null then "cooldown"
         elif $status.eligible == false then $status.ineligible_reason // "not eligible"
         elif .use_requires_limit != false then "needs limit"
-        else "unavailable" end) | tostring | gsub("_"; " ") | brief) end] | row;
+        else "unavailable" end) | tostring | gsub("_"; " ") | brief) end];
+def grants: grant_list | .[4] |= (join(", ") | brief) | row;
 '
 
 clean() {
@@ -168,7 +171,7 @@ show_usage() {
       echo "  unexpected response"
       continue
     fi
-    [[ -z $answers ]] || printf '%s\n' "$out" >"$answers/$stem.json"
+    [[ -z $answers ]] || printf '%s\n' "$out" >"$answers/$stem.json" || rm -f -- "$answers/$stem.json"
 
     while IFS=$'\x1f' read -r label pct reset; do
       printf '  %-18s %4s%s\n' "$label" "$pct" "${reset:+  resets $(when "$reset")}"
@@ -210,11 +213,13 @@ select_account() {
   }
 }
 
-# Replaces a file; a crash leaves the old or the new content, never a part.
+# Replaces a file; a crash leaves the old or the new content, never a part. The sandboxed gateway can write to $STATE too, so
+# noclobber refuses a link that it puts in place of the temporary file, and -T one to a directory.
 store() {
-  printf '%s\n' "$2" >"$1.tmp" &&
+  rm -f -- "$1.tmp" &&
+    (set -C && printf '%s\n' "$2" >"$1.tmp") &&
     sync -- "$1.tmp" &&
-    mv -f -- "$1.tmp" "$1" &&
+    mv -fT -- "$1.tmp" "$1" &&
     sync -- "${1%/*}"
 }
 
@@ -273,7 +278,8 @@ pick_grant() {
 take_back() (
   trigger=$STATE/takeback/$1.json
 
-  { mkdir -p -- "$STATE/takeback" && : >"$trigger"; } || exit
+  set -C
+  { mkdir -p -- "$STATE/takeback" && rm -f -- "$trigger" && : >"$trigger"; } || exit
   trap 'rm -f -- "$trigger"' EXIT
 
   for ((i = 0; i < 20; i++)); do
@@ -336,9 +342,61 @@ send_reset() {
   exit 1
 }
 
+require_org() {
+  [[ -n $org ]] || {
+    err "claude-gateway: the account file holds no valid organization id; run claude-gateway login again."
+    exit 1
+  }
+}
+
+# Lets one reset run at a time, until the program ends or closes the global lock.
+lock_resets() {
+  mkdir -p -- "$STATE/resets"
+  # Appending, here and for the other locks, so that a link in its place empties no file.
+  exec {lock}>>"$STATE/resets/lock"
+  flock -n "$lock" || {
+    err "claude-gateway: another reset is running."
+    exit 1
+  }
+}
+
+# Sets the caller's pending, before, earlier and request_id for the reset in its stem, grant and left.
+# shellcheck disable=SC2034 # send_reset uses them
+load_request() {
+  pending=$STATE/resets/$stem.$grant before=$left
+
+  if [[ -e $pending ]]; then
+    earlier=1
+    read -r request_id before <"$pending" || true
+    [[ $request_id =~ ^[0-9a-f-]{36}$ && $before =~ ^[0-9]+$ ]] || {
+      err "claude-gateway: $pending is damaged; check claude-gateway usage, then remove it."
+      exit 1
+    }
+  else
+    request_id=$(</proc/sys/kernel/random/uuid)
+  fi
+}
+
+# Shows the reset that the caller is about to send.
+show_request() {
+  printf '%s\n' \
+    "Account:       $(brief "${email:-no email}") ($(clean "$stem"))" \
+    "Organization:  $(brief "${org_name:-$org}")" \
+    "Reset:         $grant${label:+ ($(brief "$label"))}, $(brief "$state")" \
+    "Clears:        $(brief "${clears:-nothing named}")" \
+    "Resets left:   $left"
+  [[ -z $earlier ]] ||
+    echo "An earlier request for this reset got no definite answer and is sent again with the same id. Left then: $before, left now: $left."
+}
+
+# -n also reads a line that has no newline yet.
+drain_input() {
+  while read -rs -d '' -n 4096 -t 0.1; do :; done
+}
+
 use_reset() {
   local grant=${2:-} stem type email org_name org label left ends clears state
-  local pending request_id='' earlier='' before answer lock
+  local pending request_id='' earlier='' before answer
   local +x token out code
 
   [[ -z $grant || $grant =~ ^[a-z0-9_-]{1,40}$ ]] || {
@@ -350,16 +408,8 @@ use_reset() {
     exit 1
   }
   select_account "$1"
-  [[ -n $org ]] || {
-    err "claude-gateway: the account file holds no valid organization id; run claude-gateway login again."
-    exit 1
-  }
-  mkdir -p -- "$STATE/resets"
-  exec {lock}>"$STATE/resets/lock"
-  flock -n "$lock" || {
-    err "claude-gateway: another reset is running."
-    exit 1
-  }
+  require_org
+  lock_resets
   api "$USAGE_WITH_RESETS" || {
     err "claude-gateway: the usage request failed; nothing was used."
     exit 1
@@ -374,29 +424,11 @@ use_reset() {
   }
   pick_grant
 
-  pending=$STATE/resets/$stem.$grant before=$left
+  load_request
+  show_request
 
-  if [[ -e $pending ]]; then
-    earlier=1
-    read -r request_id before <"$pending" || true
-    [[ $request_id =~ ^[0-9a-f-]{36}$ && $before =~ ^[0-9]+$ ]] || {
-      err "claude-gateway: $pending is damaged; check claude-gateway usage, then remove it."
-      exit 1
-    }
-  else
-    request_id=$(</proc/sys/kernel/random/uuid)
-  fi
-  printf '%s\n' \
-    "Account:       $(brief "${email:-no email}") ($(clean "$stem"))" \
-    "Organization:  $(brief "${org_name:-$org}")" \
-    "Reset:         $grant${label:+ ($(brief "$label"))}, $(brief "$state")" \
-    "Clears:        $(brief "${clears:-nothing named}")" \
-    "Resets left:   $left"
-  [[ -z $earlier ]] ||
-    echo "An earlier request for this reset got no definite answer and is sent again with the same id. Left then: $before, left now: $left."
-
-  # Input from before the prompt confirms nothing. -n also reads a line that has no newline yet.
-  while read -rs -d '' -n 4096 -t 0.1; do :; done
+  # Input from before the prompt confirms nothing.
+  drain_input
   printf 'A used reset is final. Type the grant id %s to use it: ' "$grant"
   read -r answer || answer=
   [[ $answer == "$grant" ]] || {

@@ -63,6 +63,24 @@ let
   secretMasks = map (dir: "-/run/${dir}") [ "agenix" "agenix.d" "keys" "secrets" "secrets.d" "secrets-for-users" "secrets-for-users.d" ];
   modelVars = env: lib.attrValues (lib.filterAttrs (name: _: lib.hasSuffix "_MODEL" name) env);
   frontmatter = text: lib.splitString "\n" (lib.elemAt (lib.splitString "---\n" text) 1);
+  # Checks that all tmux configurations of a home give a popup key its program, and none without the module's option.
+  popupProgram = home: option: command: more:
+    assert lib.assertMsg (plainAlice.claude.internal.jailConfig.tmuxConf == "${plainAlice.claude.internal.packages.jail-tmux-conf}")
+      "F6 or F7 is configured without its option";
+    pkgs.runCommand "${option}-checked" { nativeBuildInputs = [ pkgs.jq packages.jail-tmux ]; } ''
+      attach=${lib.getExe (lib.findFirst (package: package.name == "claude-attach") null home.home.packages)}
+      task=$(grep -o '/nix/store/[^ ]*-claude-task.json' "$attach")
+      confs=$(jq -r '.tmuxConf, .childTmuxConf' "$task")
+
+      for conf in ${home.claude.internal.jailConfig.tmuxConf} $confs; do
+        program=$(tmux -S "$TMPDIR/s" -f "$conf" start-server \; show-options -gv @${option})
+        [[ -x $program ]] || { echo "$conf sets @${option} to $program" >&2; exit 1; }
+        grep -qxF -- ${lib.escapeShellArg command} "$program" || { echo "$program runs another program" >&2; exit 1; }
+        ${more}
+      done
+
+      touch -- "$out"
+    '';
 in
 {
   # Models are chosen by the routing table; prose refers to agents by name.
@@ -272,22 +290,11 @@ in
     '';
   jail-unlock =
     let unlock = "/run/it's an unlock"; user = (host { } null { sshAgentUnlock = unlock; }).home-manager.users.alice; in
-    assert lib.assertMsg (plainAlice.claude.internal.jailConfig.tmuxConf == "${plainAlice.claude.internal.packages.jail-tmux-conf}")
-      "F7 is configured without claude.jail.sshAgentUnlock";
-    pkgs.runCommand "claude-jail-unlock" { nativeBuildInputs = [ pkgs.jq packages.jail-tmux ]; } ''
-      attach=${lib.getExe (lib.findFirst (package: package.name == "claude-attach") null user.home.packages)}
-      task=$(grep -o '/nix/store/[^ ]*-claude-task.json' "$attach")
-      confs=$(jq -r '.tmuxConf, .childTmuxConf' "$task")
-
-      for conf in ${user.claude.internal.jailConfig.tmuxConf} $confs; do
-        unlock=$(tmux -S "$TMPDIR/s" -f "$conf" start-server \; show-options -gv @claude-unlock)
-        [[ -x $unlock ]] || { echo "$conf sets @claude-unlock to $unlock" >&2; exit 1; }
-        grep -qxF -- ${lib.escapeShellArg "exec ${packages.claude-unlock}/bin/claude-unlock ${lib.escapeShellArg unlock}"} "$unlock" \
-          || { echo "$unlock runs another program" >&2; exit 1; }
-      done
-
-      touch -- "$out"
-    '';
+    popupProgram user "claude-unlock" "exec ${packages.claude-unlock}/bin/claude-unlock ${lib.escapeShellArg unlock}" "";
+  gateway-offer = popupProgram alice "claude-offer" "exec ${packages.claude-gateway}/bin/claude-gateway offer" ''
+    said=$(env -i HOME="$TMPDIR" TERM=tmux-256color "$program" 2>&1 </dev/null || true)
+    [[ $said == *"needs a terminal"* ]] || { echo "$program says: $said" >&2; exit 1; }
+  '';
   mem-sync-proxy = pkgs.runCommand "claude-mem-sync-proxy-checked" {
     nativeBuildInputs = [ pkgs.caddy ];
     CLAUDE_MEM_SYNC_PORT = memSyncPort;

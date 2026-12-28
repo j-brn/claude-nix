@@ -38,6 +38,7 @@ let
   };
 
   unlockKey = ''if-shell -F "#{@claude-unlock}" { run-shell -C "display-popup -E -d / -w 80% -h 60% -T ' Unlock on the host, not the jail ' -- ${pkgs.coreutils}/bin/env -i #{@claude-unlock-env}TERM=tmux-256color '#{@claude-unlock}'" } { send-keys F7 }'';
+  offerKey = ''if-shell -F "#{@claude-offer}" { run-shell -C "display-popup -E -d / -w 90% -h 80% -T ' Usage resets, on the host, not the jail ' -- ${pkgs.coreutils}/bin/env -i #{@claude-unlock-env}TERM=tmux-256color '#{@claude-offer}'" } { send-keys F6 }'';
   hostShellKey = ''if-shell -F "#{@claude-pane}" { if-shell -F "#{==:#{window_index},0}" { if-shell -F "#{P:#{@host-shell}}" { run-shell -C "select-pane -Z -t '#{?@host-shell,#{@claude-pane},#{P:#{?@host-shell,#{pane_id},}}}'" } { run-shell -C "set-option -p -t '#{@claude-pane}' remain-on-exit on ; set-option -p -t '#{@claude-pane}' remain-on-exit-format ''' ; select-pane -t '#{@claude-pane}'" ; split-window -l "40%" /bin/sh -c "unset PWD; exec /bin/sh -c \"$0\"" "\numask 022\nif [ \"\$PWD\" != \"\$CLAUDE_JAIL_DIR\" ]; then\ncd || cd /\n\nprintf \"\\033[H\\033[JThe launch directory is gone or was replaced; this shell starts in %s.\\n\" \"\$PWD\"\nfi\nunset PWD OLDPWD TMUX TMUX_PANE CLAUDE_JAIL_DIR CLAUDE_JAIL_TMUX CLAUDE_JAIL_ARGS CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN\n\nunset $(env | grep -o \"^CLAUDE_JAIL_PASS_LD_[A-Za-z0-9_]*\")\nexec \"\$SHELL\"\n" ; set-option -p @host-shell 1 ; set-option -w pane-border-status top } ; if-shell -F "#{!=:#{window_zoomed_flag},#{e|<:#{window_width},100}}" { resize-pane -Z } } { send-keys F9 } }'';
   paneEnd = ''run-shell -C "#{S:#{?#{==:#{@claude-pane},#{hook_pane}},kill-session -t #{session_id} ;,#{W:#{?#{P:#{@host-shell}},,set-option -wu -t #{window_id} pane-border-status ;}}}}"'';
 
@@ -65,6 +66,7 @@ in {
     bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel
     bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
     bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
+    bind-key -T root F6 ${offerKey}
     bind-key -T root F7 ${unlockKey}
     bind-key -T root F8 detach-client
     bind-key -T root F9 ${hostShellKey}
@@ -84,6 +86,7 @@ in {
       bind-key -T prefix d detach-client
       bind-key -T prefix n switch-client -n
       bind-key -T prefix p switch-client -p
+      bind-key -T root F6 ${offerKey}
       bind-key -T root F7 ${unlockKey}
       bind-key -T root F8 detach-client
       bind-key -T root F9 ${hostShellKey}
@@ -101,6 +104,7 @@ in {
       bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-selection-and-cancel
       bind-key -T copy-mode WheelDownPane send-keys -X -N 5 scroll-down
       bind-key -T copy-mode WheelUpPane send-keys -X -N 5 scroll-up
+      bind-key -T meta F6 ${offerKey}
       bind-key -T meta F7 ${unlockKey}
       bind-key -T meta F8 detach-client
       bind-key -T meta F9 ${hostShellKey}
@@ -110,6 +114,7 @@ in {
       bind-key -T meta MouseDown1Pane if-shell -F "#{!:#{pane_input_off}}" { select-pane ; send-keys -M }
       bind-key -T meta MouseDrag1Pane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -M }
       bind-key -T meta WheelUpPane if-shell -F "#{||:#{mouse_any_flag},#{alternate_on},#{!=:#{window_index},0}}" { send-keys -M } { copy-mode -e ; send-keys -X -N 5 scroll-up }
+      bind-key -T root F6 ${offerKey}
       bind-key -T root F7 ${unlockKey}
       bind-key -T root F8 detach-client
       bind-key -T root F9 ${hostShellKey}
