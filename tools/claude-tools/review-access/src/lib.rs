@@ -183,7 +183,7 @@ impl Review {
     ///
     /// # Errors
     ///
-    /// Fails unless the token is 64 and the id 16 lowercase hex characters, and when the public
+    /// Fails unless the token is 32 and the id 16 lowercase hex characters, and when the public
     /// host is set to anything but a host name.
     pub fn from_env(
         token_name: &str,
@@ -191,7 +191,7 @@ impl Review {
         cookie: &'static str,
     ) -> Result<Self, BadSetting> {
         // `check` compares both without decoding, which only holds for plain hex.
-        let token = hex_setting(token_name, 64)?;
+        let token = hex_setting(token_name, 32)?;
         let site = Site {
             label: hex_setting(id_name, 16)?,
             public_host: host_setting(PUBLIC_HOST)?,

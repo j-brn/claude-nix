@@ -19,7 +19,7 @@ Run `@humanReview@ start`, with the user's argument as one quoted argument when 
 
 On success the only line on stdout is the review URL, either local (`http://<id>.localhost:<port>/?t=<token>`) or public (`https://…`). With a local URL, a line on stderr ends with the command `ssh -N -L <port>:127.0.0.1:<port> <host>`, for a browser on another machine; with a public URL there is no `ssh` command. The URL carries the review's token, so give it only to the user; the plan file and `report.md` of an unattended run may hold it. When stderr says that the relay did not answer, that the directory is kept local or that the review may still be reachable through the relay, tell the user in a few words. Then:
 
-1. Give the user the URL, and the `ssh` command when the helper printed one, as they are, each on a line of its own, and tell them:
+1. Give the user the URL, and the `ssh` command when the helper printed one, as they are, each on a line of its own and the URL not indented and not in a list, so that the terminal takes all of it as one link, and tell them:
    - Local URL: open it in the browser on the host, by clicking it in the terminal or pasting it.
    - Public URL: open it in any browser and sign in if asked.
    - Local URL with the browser on another machine: run the `ssh` command on that machine, leave it running, and open the same URL there. Do not change the URL, because the page checks the name `<id>.localhost`. The command names this machine by its host name; replace it when SSH knows the machine by another name, or when it says `HOST`, which stands for a host name that cannot be put into a command.

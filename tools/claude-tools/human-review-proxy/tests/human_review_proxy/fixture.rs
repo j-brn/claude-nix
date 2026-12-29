@@ -18,7 +18,7 @@ use test_support::{
 };
 
 const PROXY: &str = env!("CARGO_BIN_EXE_human-review-proxy");
-pub(crate) const TOKEN: &str = "abababababababababababababababababababababababababababababababab";
+pub(crate) const TOKEN: &str = "abababababababababababababababab";
 pub(crate) const ID: &str = "0123456789abcdef";
 pub(crate) const DIFF: &str = "diff --git a/x b/x\n";
 pub(crate) const INDEX: &str =

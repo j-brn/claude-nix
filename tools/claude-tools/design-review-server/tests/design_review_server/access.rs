@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::fixture::{FRAME, ID, Server, TOKEN, shell_csp};
 
-const OTHER_TOKEN: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+const OTHER_TOKEN: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 const FORBIDDEN: &str = "Forbidden. Open the URL the session printed.";
 
 #[test]

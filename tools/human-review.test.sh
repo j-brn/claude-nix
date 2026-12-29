@@ -134,9 +134,11 @@ grep -qx -- '-gone' "$FAKE/review.diff" || fail "deleted file missing"
 ! grep -q -- ignored "$FAKE/review.diff" || fail "ignored file in diff"
 
 token=$(<"$FAKE/token") id=$(<"$FAKE/id")
-[[ $token =~ ^[0-9a-f]{64}$ ]] || fail "token format: $token"
+[[ $token =~ ^[0-9a-f]{32}$ ]] || fail "token format: $token"
 [[ $id =~ ^[0-9a-f]{16}$ ]] || fail "id format: $id"
 [[ $url == "http://$id.localhost:29123/?t=$token" ]] || fail "url: $url"
+# Fits an 80-column window with the indent Claude gives its output.
+((${#url} <= 76)) || fail "url too long: ${#url}"
 grep -qx -- "create --name $name -p 4966 -e HR_TOKEN -e HR_ID human-review:test" "$FAKE/argv" || fail "create argv"
 grep -qE -- "^cp /.*/review\.diff $name:/review\.diff$" "$FAKE/argv" || fail "cp argv"
 grep -qx -- "start $name" "$FAKE/argv" || fail "start argv"
