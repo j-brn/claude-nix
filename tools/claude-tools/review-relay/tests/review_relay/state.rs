@@ -91,6 +91,20 @@ fn a_renewal_on_the_same_port_is_saved() {
 }
 
 #[test]
+fn a_removal_that_is_not_saved_is_reported() {
+    let review = Published::new(Container::plain("x"));
+    let blocker = review.host.state_file.with_extension("new");
+
+    fs::create_dir(&blocker).unwrap();
+    assert_eq!(review.host.delete(ID), 500);
+    assert_eq!(review.host.delete(ID), 500);
+
+    fs::remove_dir(&blocker).unwrap();
+    assert_eq!(review.host.delete(ID), 204);
+    assert!(!review.host.state().contains(ID));
+}
+
+#[test]
 fn reviews_without_a_container_make_room_for_a_new_one() {
     let container = Container::plain("x");
     let relay = Relay::start();

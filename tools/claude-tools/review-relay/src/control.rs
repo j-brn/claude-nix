@@ -175,20 +175,21 @@ impl Reviews {
         self.register(new)
     }
 
-    fn remove(&self, id: &Id) {
+    /// Saves even without the review, so that a repeated removal tells whether the file is current.
+    fn remove(&self, id: &Id) -> bool {
         let mut entries = self.entries();
 
-        if entries.remove(id).is_some() {
-            self.save(&entries);
-        }
+        entries.remove(id);
+        self.save(&entries)
     }
 
     fn entries(&self) -> MutexGuard<'_, BTreeMap<Id, Entry>> {
         self.entries.lock().expect("no holder of the lock panics")
     }
 
-    /// Without the file the reviews only end with the program, so a failure is no more than logged.
-    fn save(&self, entries: &BTreeMap<Id, Entry>) {
+    /// Returns whether the file was written, and logs a failure. Only a removal has to report it:
+    /// otherwise the reviews merely end with the program.
+    fn save(&self, entries: &BTreeMap<Id, Entry>) -> bool {
         let saved: Vec<Saved> = entries
             .values()
             .map(|Entry { review, .. }| Saved {
@@ -199,9 +200,9 @@ impl Reviews {
             })
             .collect();
 
-        if let Err(e) = task::block_in_place(|| write(&self.state_file, &saved)) {
-            eprintln!("claude-review-relay: writing the state file: {e}");
-        }
+        task::block_in_place(|| write(&self.state_file, &saved))
+            .inspect_err(|e| eprintln!("claude-review-relay: writing the state file: {e}"))
+            .is_ok()
     }
 }
 
@@ -318,7 +319,12 @@ async fn delete_review(
 ) -> Result<StatusCode, Refusal> {
     let id = Id::try_from(id).map_err(|_| BAD_ID)?;
 
-    control.reviews.remove(&id);
-
-    Ok(StatusCode::NO_CONTENT)
+    if control.reviews.remove(&id) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the state file could not be written",
+        ))
+    }
 }
