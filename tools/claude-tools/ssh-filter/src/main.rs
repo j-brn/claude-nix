@@ -6,6 +6,7 @@ mod filter;
 mod peer;
 mod relay;
 mod unlock;
+mod unlocking;
 
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -15,15 +16,16 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use std::{fs, process};
+use std::{env, fs, process};
 
 use clap::ValueEnum;
 use clap::builder::{PathBufValueParser, TypedValueParser};
-use host_prompt::Prompt;
+use host_prompt::{Prompt, Silence};
 use host_service::absolute;
 
-use filter::{Filter, Unlock, known_hosts};
+use filter::{Filter, known_hosts};
 use relay::Relay;
+use unlock::Screen;
 
 const MAX_CONNECTIONS: usize = 64;
 
@@ -76,6 +78,10 @@ struct Cli {
     /// The program started, without arguments, when the upstream agent holds no key.
     #[arg(long)]
     unlock: Option<PathBuf>,
+    /// The file with the phrase of the vault's unlock screen, which the jail's tmux session then
+    /// shows. Given, it states that the unlock program reads a password from stdin.
+    #[arg(long, requires = "unlock", value_parser = PathBufValueParser::new().try_map(absolute))]
+    unlock_phrase: Option<PathBuf>,
     /// The socket of the read relay for git over SSH; without it there is no relay.
     #[arg(long, requires = "ssh", requires = "ssh_config")]
     relay: Option<PathBuf>,
@@ -107,6 +113,16 @@ fn main() {
         }
     };
     let prompt = Prompt::new(args.zenity, args.prompt_timeout.get()).with_tmux(args.tmux);
+    let runtime = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|runtime| runtime.is_absolute());
+    let screen = args
+        .unlock_phrase
+        .zip(runtime)
+        .map(|(phrase, runtime)| Screen {
+            phrase,
+            silence: Silence::new(&runtime, &args.unit),
+        });
     let filter = Filter {
         auto: args.mode == Mode::Auto,
         window: Mutex::new(None),
@@ -118,7 +134,8 @@ fn main() {
         hosts,
         unlock: args.unlock,
         unlock_timeout: Duration::from_secs(args.prompt_timeout.get().into()),
-        unlocking: Mutex::new(Unlock::Idle),
+        screen,
+        unlocking: Mutex::default(),
     };
 
     let filter: &'static Filter = Box::leak(Box::new(filter));

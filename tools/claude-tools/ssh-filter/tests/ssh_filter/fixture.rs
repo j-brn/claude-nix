@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,6 +14,7 @@ use test_support::{
 
 pub(crate) const UNIT: &str = "claude-jail-test";
 pub(crate) const PROMPT_TIMEOUT: &str = "45";
+pub(crate) const PHRASE: &str = "blue heron 42";
 pub(crate) const SSH_FILTER: &str = env!("CARGO_BIN_EXE_ssh-filter");
 pub(crate) const IDENTITIES_ANSWER: u8 = 12;
 pub(crate) const SIGN_RESPONSE: u8 = 14;
@@ -52,6 +54,10 @@ impl Filter {
 
     pub(crate) fn start_unlocking(timeout: &str) -> Self {
         Self::spawn("confirm", "/repo", Some(timeout), |_, _, _| {})
+    }
+
+    pub(crate) fn start_with_screen(timeout: &str) -> Self {
+        Self::spawn("confirm", "/repo", Some(timeout), with_phrase)
     }
 
     pub(crate) fn spawn(
@@ -101,11 +107,15 @@ impl Filter {
                 &program,
                 &format!(
                     "#!{}\nmapfile -d '' vars < /proc/self/environ\n\
-                     printf '%s\\n' \"${{vars[@]}}\" > '{launches}.env'\necho $# >> '{launches}'\n",
+                     printf '%s\\n' \"${{vars[@]}}\" > '{launches}.env'\n\
+                     if [[ ! $CLAUDE_UNLOCK_STDIN ]]; then echo $# >> '{launches}'; exit; fi\n\
+                     IFS= read -r -d '' input\necho \"stdin $# ${{#input}}\" >> '{launches}'\n\
+                     exit \"$(< '{launches}.status')\"\n",
                     bash().display(),
                     launches = launches.display()
                 ),
             );
+            fs::write(launches.with_extension("status"), "4").unwrap();
             command.arg("--unlock").arg(program);
         }
 
@@ -158,7 +168,17 @@ impl Filter {
         *self.keys.lock().unwrap() = counts.to_vec();
     }
 
-    // The argument count of each start of the unlock program.
+    // The status of the unlock program when it gets its password on stdin, 4 unless set.
+    pub(crate) fn set_unlock_status(&self, status: &str) {
+        fs::write(self.launches.with_extension("status"), status).unwrap();
+    }
+
+    pub(crate) fn remove_unlock_program(&self) {
+        fs::remove_file(self.launches.with_file_name("unlock")).unwrap();
+    }
+
+    // The argument count of each start of the unlock program, and for one that takes the password on
+    // stdin `stdin`, that count and the length of what it got.
     pub(crate) fn launches(&self) -> Vec<String> {
         fs::read_to_string(&self.launches)
             .unwrap_or_default()
@@ -202,16 +222,10 @@ impl Filter {
     pub(crate) fn request(&self, body: &[u8]) -> u8 {
         // Kept open until the reply, since a prompt takes a half-closed client for one that left.
         let mut conn = UnixStream::connect(&self.sock).unwrap();
-        let mut len = [0; 4];
 
         conn.write_all(&string(body)).unwrap();
-        conn.read_exact(&mut len).unwrap();
 
-        let mut reply = vec![0; u32::from_be_bytes(len) as usize];
-
-        conn.read_exact(&mut reply).unwrap();
-
-        reply[0]
+        read_reply(&mut conn)[0]
     }
 
     pub(crate) fn assert_passes(&self, body: &[u8]) {
@@ -235,6 +249,15 @@ pub(crate) fn in_terminal(command: &mut Command, tmux: &Tmux, runtime: &Path) {
         .env("XDG_RUNTIME_DIR", runtime)
         .env_remove("CLAUDE_PROMPT_DISPLAY")
         .env_remove("CLAUDE_PROMPT_ORIGIN");
+}
+
+pub(crate) fn with_phrase(command: &mut Command, tmux: &Tmux, runtime: &Path) {
+    let phrase = runtime.join("phrase");
+
+    fs::write(&phrase, format!("{PHRASE}\n")).unwrap();
+    fs::set_permissions(&phrase, fs::Permissions::from_mode(0o600)).unwrap();
+    in_terminal(command, tmux, runtime);
+    command.arg("--unlock-phrase").arg(phrase);
 }
 
 // The filter breaks its sentence at spaces into rows of at most 74 characters, so zenity need
@@ -280,6 +303,18 @@ fn serve_upstream(
             conn.write_all(&string(&reply)).unwrap();
         }
     });
+}
+
+pub(crate) fn read_reply(conn: &mut UnixStream) -> Vec<u8> {
+    let mut head = [0; 4];
+
+    conn.read_exact(&mut head).unwrap();
+
+    let mut body = vec![0; u32::from_be_bytes(head) as usize];
+
+    conn.read_exact(&mut body).unwrap();
+
+    body
 }
 
 pub(crate) fn listing(keys: u32) -> Vec<u8> {

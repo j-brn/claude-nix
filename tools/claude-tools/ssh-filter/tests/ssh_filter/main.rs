@@ -6,3 +6,4 @@ mod lifecycle;
 mod listing;
 mod prompt;
 mod signing;
+mod unlocking;

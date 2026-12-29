@@ -1,26 +1,12 @@
-use std::io::Read;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use test_support::wait_until;
 
 use crate::fixture::{
-    Filter, IDENTITIES_ANSWER, SIGN_RESPONSE, UNIT, git_signature, listing, string,
+    Filter, IDENTITIES_ANSWER, SIGN_RESPONSE, UNIT, git_signature, listing, read_reply, string,
 };
-
-fn read_reply(conn: &mut UnixStream) -> Vec<u8> {
-    let mut head = [0; 4];
-
-    conn.read_exact(&mut head).unwrap();
-
-    let mut body = vec![0; u32::from_be_bytes(head) as usize];
-
-    conn.read_exact(&mut body).unwrap();
-
-    body
-}
 
 #[test]
 fn requests_share_one_connection() {

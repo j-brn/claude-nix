@@ -5,7 +5,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
@@ -16,6 +16,8 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::{Kind, announces_forwarding, classify, login_name, sign_request};
 use crate::peer;
+use crate::unlock::Screen;
+use crate::unlocking::Unlocking;
 
 const MAX_MESSAGE: usize = 256 << 10;
 const FAILURE: &[u8] = b"\x00\x00\x00\x01\x05";
@@ -25,6 +27,9 @@ const WINDOW_BUTTON: &str = "--extra-button=Allow for 30 min";
 // A row zenity wrapped would read as a row of its own.
 const NO_WRAP: &str = "--no-wrap";
 const WINDOW_LENGTH: Duration = Duration::from_secs(30 * 60);
+// After a wait for the vault: enough to read a question that shows up to 1.5 s late, and less than
+// the 30 s that a call of the session has beyond the wait.
+const LEAST_TIME: Duration = Duration::from_secs(17);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Decision {
@@ -38,6 +43,7 @@ pub(crate) enum Decision {
     Launched,
     SpawnFailed,
     KeySeen,
+    NoKeys,
     Deadline,
 }
 
@@ -54,16 +60,10 @@ impl Decision {
             Self::Launched => "launched",
             Self::SpawnFailed => "spawn-failed",
             Self::KeySeen => "key-seen",
+            Self::NoKeys => "no-keys",
             Self::Deadline => "deadline",
         }
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Unlock {
-    Idle,
-    Waiting { deadline: Duration, callers: usize },
-    GaveUp,
 }
 
 pub(crate) struct Filter {
@@ -77,7 +77,8 @@ pub(crate) struct Filter {
     pub(crate) hosts: Vec<(Vec<u8>, String)>,
     pub(crate) unlock: Option<PathBuf>,
     pub(crate) unlock_timeout: Duration,
-    pub(crate) unlocking: Mutex<Unlock>,
+    pub(crate) screen: Option<Screen>,
+    pub(crate) unlocking: Mutex<Unlocking>,
 }
 
 impl Filter {
@@ -99,12 +100,8 @@ impl Filter {
         let _ = conn.write_all(FAILURE);
     }
 
-    fn answer(&self, conn: &UnixStream, body: &[u8]) -> Vec<u8> {
-        if body == [REQUEST_IDENTITIES] {
-            self.note("identities", "-", "-", Decision::Allowed);
-            return self.identities(conn, body);
-        }
-
+    // `waited` is the deadline of the connection's wait for the vault, if it had one.
+    fn answer(&self, conn: &UnixStream, body: &[u8], waited: Option<Duration>) -> Vec<u8> {
         if body[0] != SIGN_REQUEST {
             self.note(&format!("type-{}", body[0]), "-", "-", Decision::Refused);
             return FAILURE.to_vec();
@@ -116,7 +113,10 @@ impl Filter {
         };
         let (kind, detail) = classify(data);
         let key_id = fingerprint(key);
-        let decision = self.decide(conn, key, kind, detail);
+        let time = waited.map_or(self.prompt.timeout(), |deadline| {
+            deadline.saturating_sub(boottime()).max(LEAST_TIME)
+        });
+        let decision = self.decide(conn, key, kind, detail, time);
         let detail = match kind {
             Kind::Login(Some(host)) => format!("{}@{}", escaped(detail), fingerprint(host)),
             Kind::Login(None) => escaped(detail),
@@ -135,7 +135,14 @@ impl Filter {
         }
     }
 
-    fn decide(&self, conn: &UnixStream, key: &[u8], kind: Kind<'_>, detail: &[u8]) -> Decision {
+    fn decide(
+        &self,
+        conn: &UnixStream,
+        key: &[u8],
+        kind: Kind<'_>,
+        detail: &[u8],
+        time: Duration,
+    ) -> Decision {
         let place = format!(
             "Claude jail {} in {} asks to use SSH key {}",
             self.unit,
@@ -149,10 +156,12 @@ impl Filter {
             (Kind::Sshsig, b"git") if self.auto => Decision::Auto,
             (Kind::Sshsig, b"git") if self.window_open(boottime(), key) => Decision::Window,
             (Kind::Sshsig, b"git") => {
-                self.ask(conn, Some(key), &format!("{place} for a git signature."))
+                let text = format!("{place} for a git signature.");
+
+                self.ask(conn, Some(key), &text, time)
             }
             (Kind::Login(host), user) => match self.login_purpose(conn, user, host) {
-                Some(purpose) => self.ask(conn, None, &format!("{place} {purpose}")),
+                Some(purpose) => self.ask(conn, None, &format!("{place} {purpose}"), time),
                 None => Decision::Refused,
             },
             _ => Decision::Refused,
@@ -190,15 +199,24 @@ impl Filter {
             .then(|| format!("for a shell as user {user}, not a git login, on {host}."))
     }
 
-    fn ask(&self, conn: &UnixStream, window_key: Option<&[u8]>, text: &str) -> Decision {
+    fn ask(
+        &self,
+        conn: &UnixStream,
+        window_key: Option<&[u8]>,
+        text: &str,
+        time: Duration,
+    ) -> Decision {
         let options: &[&str] = if window_key.is_some() {
             &[WINDOW_BUTTON, NO_WRAP]
         } else {
             &[NO_WRAP]
         };
         let text = peer::text(text, conn, &self.proc, &self.unit);
+        let answer = self
+            .prompt
+            .ask_until(Instant::now() + time, options, &text, &|| !gone(conn));
 
-        match (self.prompt.ask(options, &text, &|| !gone(conn)), window_key) {
+        match (answer, window_key) {
             (Answer::Allowed, _) => Decision::Allowed,
             (Answer::Extra, Some(key)) => {
                 *self.window.lock().expect("no thread panics holding it") =
@@ -224,6 +242,7 @@ impl Server for Filter {
     fn handle(&'static self, conn: UnixStream) {
         // Buffered, so closing after a refusal does not reset the client before it reads the reply.
         let mut reader = BufReader::new(&conn);
+        let mut waited = None;
 
         loop {
             let mut head = [0; 4];
@@ -252,7 +271,18 @@ impl Server for Filter {
                 return;
             }
 
-            if (&conn).write_all(&self.answer(&conn, &body)).is_err() {
+            let reply = if body == [REQUEST_IDENTITIES] {
+                self.note("identities", "-", "-", Decision::Allowed);
+
+                let (reply, deadline) = self.identities(&conn, &body);
+
+                waited = deadline.or(waited);
+                reply
+            } else {
+                self.answer(&conn, &body, waited)
+            };
+
+            if (&conn).write_all(&reply).is_err() {
                 return;
             }
         }
@@ -359,6 +389,7 @@ mod tests {
     use super::*;
 
     const HOST: &[u8] = b"listed";
+    const TIME: Duration = Duration::from_secs(1);
     const OUTSIDE: &str = "0::/user.slice/user-1000.slice/docker.service\n";
 
     // No program can show its prompts, so a request it would ask about is denied.
@@ -374,7 +405,8 @@ mod tests {
             hosts: vec![(HOST.to_vec(), "git.example.com".to_string())],
             unlock: None,
             unlock_timeout: Duration::ZERO,
-            unlocking: Mutex::new(Unlock::Idle),
+            screen: None,
+            unlocking: Mutex::default(),
         }
     }
 
@@ -460,8 +492,9 @@ mod tests {
 
         proc.name(std::process::id() as i32, "ssh-keygen");
         let window = Some((boottime() + WINDOW_LENGTH, b"key".to_vec()));
-        let decide =
-            |filter: &Filter, kind, detail| filter.decide(&conn, b"key", kind, detail).as_str();
+        let decide = |filter: &Filter, kind, detail| {
+            filter.decide(&conn, b"key", kind, detail, TIME).as_str()
+        };
 
         for (auto, window, signature) in [(true, None, "auto"), (false, window, "window")] {
             let filter = Filter {
@@ -508,7 +541,9 @@ mod tests {
                 };
 
                 assert_eq!(
-                    filter.decide(&conn, b"key", Kind::Sshsig, b"git").as_str(),
+                    filter
+                        .decide(&conn, b"key", Kind::Sshsig, b"git", TIME)
+                        .as_str(),
                     if refused { "refused" } else { signature },
                     "{name}: {}",
                     String::from_utf8_lossy(cmdline)
@@ -529,7 +564,9 @@ mod tests {
             };
 
             assert_eq!(
-                filter.decide(&conn, b"key", Kind::Sshsig, b"git").as_str(),
+                filter
+                    .decide(&conn, b"key", Kind::Sshsig, b"git", TIME)
+                    .as_str(),
                 "refused"
             );
         }

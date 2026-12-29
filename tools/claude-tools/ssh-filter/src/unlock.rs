@@ -1,21 +1,30 @@
-//! The wait for an unlocked key agent: a listing without keys starts the unlock program and is
-//! answered when keys appear or the wait ends.
+//! The wait for an unlocked key agent: a listing without keys starts the unlock program, or shows
+//! the unlock screen, and is answered when keys appear or the wait ends.
 
+use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, UNIX_EPOCH};
-use std::{env, thread};
+use std::sync::MutexGuard;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::{env, io, thread};
 
-use host_service::{close_inherited, gone};
+use host_prompt::{
+    Silence, Snapshot, UNLOCK_TITLE, UnlockExit, Unlocking as Outcome, read_phrase, try_unlock,
+};
+use host_service::{Server, close_inherited, gone};
 use nix::unistd::setsid;
 
-use crate::filter::{Decision, Filter, Unlock, boottime, forward};
+use crate::filter::{Decision, Filter, boottime, forward};
+use crate::peer;
+use crate::unlocking::Unlocking;
 
 const IDENTITIES_ANSWER: u8 = 12;
 const NO_IDENTITIES: &[u8] = b"\x00\x00\x00\x05\x0c\x00\x00\x00\x00";
 const UNLOCK_POLL: Duration = Duration::from_secs(1);
+// How many listings after a success of the unlock program show that it loaded no key.
+const EMPTY_POLLS: usize = 2;
 // Without PATH and the like, which can name a directory that a jail can write to.
 const UNLOCK_ENV: [&str; 12] = [
     "HOME",
@@ -32,63 +41,253 @@ const UNLOCK_ENV: [&str; 12] = [
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
+/// The unlock screen, for a session that has a phrase file.
+pub(crate) struct Screen {
+    pub(crate) phrase: PathBuf,
+    pub(crate) silence: Silence,
+}
+
+// What a wait asks with.
+struct Question {
+    program: &'static Path,
+    screen: &'static Screen,
+    phrase: String,
+    text: String,
+    deadline: Duration,
+    // Taken when the wait began, so that a later unlock shows.
+    began: Snapshot,
+}
+
 impl Filter {
-    pub(crate) fn identities(&self, conn: &UnixStream, body: &[u8]) -> Vec<u8> {
-        let reply = forward(&self.upstream, body);
+    /// The answer to the key listing `body`, and the deadline of its wait when the session's unlock
+    /// screen could show in it.
+    pub(crate) fn identities(
+        &'static self,
+        conn: &UnixStream,
+        body: &[u8],
+    ) -> (Vec<u8>, Option<Duration>) {
+        let reply = self.list(body);
         let Some(program) = &self.unlock else {
-            return reply;
+            return (reply, None);
         };
 
         if reply != NO_IDENTITIES {
-            if has_keys(&reply) {
-                self.set_unlock(Unlock::Idle);
-            }
-
-            return reply;
+            return if has_keys(&reply) {
+                self.pass_keys(conn, body, reply)
+            } else {
+                (reply, None)
+            };
         }
 
-        let (deadline, launch) = {
-            let mut state = self.unlocking.lock().expect("no thread panics holding it");
+        let screen = self.screen.as_ref().filter(|_| self.prompt.has_terminal());
 
-            let now = boottime();
+        if screen.is_some_and(|screen| screen.silence.is_silent()) {
+            return (reply, None);
+        }
 
-            match *state {
-                Unlock::GaveUp => return reply,
-                // An expired wait that still has callers is joined too, and `wait` ends it at once.
-                Unlock::Waiting { deadline, callers } if now < deadline || callers > 0 => {
-                    *state = Unlock::Waiting {
-                        deadline,
-                        callers: callers + 1,
-                    };
-                    (deadline, false)
-                }
-                // A wait that all its callers left is still there after its deadline.
-                Unlock::Idle | Unlock::Waiting { .. } => {
-                    let deadline = now + self.unlock_timeout;
-
-                    *state = Unlock::Waiting {
-                        deadline,
-                        callers: 1,
-                    };
-                    (deadline, true)
-                }
-            }
+        let screen = screen.map(|screen| (screen, read_phrase(&screen.phrase)));
+        let shows = matches!(screen, Some((_, Ok(_))));
+        let joined = self.unlocking().join(boottime(), self.unlock_timeout);
+        let Some((deadline, first)) = joined else {
+            return (reply, None);
         };
 
-        if launch {
-            self.launch(program);
+        if first {
+            match screen {
+                Some((screen, Ok(phrase))) => {
+                    self.start_asking(conn, program, screen, phrase, deadline);
+                }
+                Some((screen, Err(e))) => {
+                    complain(
+                        &format!("no unlock screen: {}", screen.phrase.display()),
+                        &e,
+                    );
+                    self.launch(program, self.unlock_timeout);
+                }
+                None => self.launch(program, self.unlock_timeout),
+            }
         }
 
         let answer = self.wait(conn, body, deadline);
 
-        self.leave(deadline);
+        self.unlocking().leave(deadline);
 
-        answer.unwrap_or(reply)
+        (answer.unwrap_or(reply), shows.then_some(deadline))
     }
 
-    fn launch(&self, program: &Path) {
+    // Keys end the wait. The listing may still be held back by a screen, for as long as a wait.
+    fn pass_keys(
+        &self,
+        conn: &UnixStream,
+        body: &[u8],
+        reply: Vec<u8>,
+    ) -> (Vec<u8>, Option<Duration>) {
+        let deadline = boottime() + self.unlock_timeout;
+        let shown = {
+            let mut unlocking = self.unlocking();
+
+            unlocking.keys_seen();
+            unlocking.has_screen()
+        };
+
+        if shown {
+            (
+                self.after_screen(conn, body, reply, deadline),
+                Some(deadline),
+            )
+        } else {
+            (reply, None)
+        }
+    }
+
+    // Holds back the listing `reply` until no unlock screen is up: the signature that follows it
+    // would meet the screen and be refused.
+    fn after_screen(
+        &self,
+        conn: &UnixStream,
+        body: &[u8],
+        reply: Vec<u8>,
+        deadline: Duration,
+    ) -> Vec<u8> {
+        let mut held = false;
+
+        while self.unlocking().has_screen() && !gone(conn) && boottime() < deadline {
+            held = true;
+            thread::sleep(UNLOCK_POLL);
+        }
+
+        // The agent may have got more keys meanwhile.
+        if held { self.list(body) } else { reply }
+    }
+
+    // On a thread of its own, since the screen can outlive the wait.
+    fn start_asking(
+        &'static self,
+        conn: &UnixStream,
+        program: &'static Path,
+        screen: &'static Screen,
+        phrase: String,
+        deadline: Duration,
+    ) {
+        let sentence = format!(
+            "Claude jail {} in {} asks for the SSH keys.",
+            self.unit, self.git_root
+        );
+        let question = Question {
+            program,
+            screen,
+            phrase,
+            text: peer::text(&sentence, conn, &self.proc, &self.unit),
+            deadline,
+            began: screen.silence.snapshot(),
+        };
+        let started = thread::Builder::new().spawn(move || self.ask_to_unlock(&question));
+
+        if let Err(e) = started {
+            self.spawn_failed(&e);
+            self.launch(program, self.unlock_timeout);
+        }
+    }
+
+    // Stays until the wait is over, so that one that all its callers left ends then and not at its
+    // deadline.
+    fn ask_to_unlock(&self, question: &Question) {
+        let deadline = question.deadline;
+        let silence = &question.screen.silence;
+        let exit = try_unlock(question.program, instant(deadline));
+        let mut asks = matches!(exit, UnlockExit::Locked | UnlockExit::Failed(_));
+
+        self.note(
+            "unlock",
+            "-",
+            "-",
+            if exit == UnlockExit::NotStarted {
+                Decision::SpawnFailed
+            } else {
+                Decision::Launched
+            },
+        );
+
+        if exit == UnlockExit::Unlocked {
+            self.unlocking().open(deadline);
+        }
+
+        while self.goes_on(deadline) {
+            // Another helper of the session may have got the denial.
+            if silence.is_silent() {
+                self.unlocking().end(deadline);
+                return;
+            }
+
+            // Another screen or F7 may have unlocked the vault.
+            if asks && silence.unlocked_since(&question.began) {
+                self.unlocking().open(deadline);
+                asks = false;
+            }
+
+            if asks && self.unlocking().begin_screen(deadline, boottime()) {
+                match self.show(question) {
+                    // Another question is open, and the screen comes once it is answered.
+                    Some(Outcome::Refused) => {}
+                    Some(Outcome::Unlocked) => {
+                        asks = false;
+                        report("unlock stamp", silence.note_unlock());
+                        self.unlocking().open(deadline);
+                    }
+                    Some(Outcome::Denied) => return self.deny(question),
+                    Some(Outcome::Started) => asks = false,
+                    // An unlock elsewhere ends the screen too, and the next round sees it.
+                    Some(Outcome::Ended) => asks = silence.unlocked_since(&question.began),
+                    None => {
+                        if self.goes_on(deadline) {
+                            self.launch(question.program, deadline.saturating_sub(boottime()));
+                        }
+
+                        return;
+                    }
+                }
+            }
+
+            thread::sleep(UNLOCK_POLL);
+        }
+    }
+
+    fn show(&self, question: &Question) -> Option<Outcome> {
+        let silence = &question.screen.silence;
+        let alive = || {
+            !silence.is_silent()
+                && !silence.unlocked_since(&question.began)
+                && self.goes_on(question.deadline)
+        };
+        let outcome = self.prompt.unlock(
+            question.program,
+            &question.phrase,
+            &[UNLOCK_TITLE],
+            &question.text,
+            instant(question.deadline),
+            &alive,
+        );
+
+        self.unlocking()
+            .end_screen(outcome, boottime(), self.unlock_timeout);
+
+        outcome
+    }
+
+    fn deny(&self, question: &Question) {
+        self.note("unlock", "-", "-", Decision::Denied);
+
+        report("unlock denial", question.screen.silence.deny());
+        self.unlocking().end(question.deadline);
+    }
+
+    fn goes_on(&self, deadline: Duration) -> bool {
+        self.unlocking().goes_on(deadline, boottime())
+    }
+
+    fn launch(&self, program: &Path, time: Duration) {
         let mut command = Command::new(program);
-        let until = UNIX_EPOCH.elapsed().unwrap_or_default() + self.unlock_timeout;
+        let until = UNIX_EPOCH.elapsed().unwrap_or_default() + time;
 
         command
             .env_clear()
@@ -127,18 +326,11 @@ impl Filter {
     // answered.
     fn wait(&self, conn: &UnixStream, body: &[u8], deadline: Duration) -> Option<Vec<u8>> {
         let mut last = Vec::new();
+        let mut empty = 0;
 
         while !gone(conn) {
             if boottime() >= deadline {
-                let mut state = self.unlocking.lock().expect("no thread panics holding it");
-
-                let gave_up = matches!(*state, Unlock::Waiting { deadline: current, .. } if current == deadline);
-
-                if gave_up {
-                    *state = Unlock::GaveUp;
-                }
-
-                drop(state);
+                let gave_up = self.unlocking().give_up(deadline);
 
                 // Concurrent waiters share one period, so only the one that ends it logs it.
                 if gave_up {
@@ -150,13 +342,35 @@ impl Filter {
 
             thread::sleep(UNLOCK_POLL);
 
-            let reply = forward(&self.upstream, body);
+            // Both read before the listing, which then shows what the agent holds after them.
+            let (over, opened) = {
+                let unlocking = self.unlocking();
+
+                (unlocking.is_over(deadline), unlocking.is_opened(deadline))
+            };
+            let reply = self.list(body);
 
             if reply == last && has_keys(&reply) {
-                self.set_unlock(Unlock::Idle);
+                self.unlocking().keys_seen();
                 self.note("unlock", "-", "-", Decision::KeySeen);
 
-                return Some(reply);
+                return Some(self.after_screen(conn, body, reply, deadline));
+            }
+
+            if over && !has_keys(&reply) {
+                return None;
+            }
+
+            if opened && !has_keys(&reply) {
+                empty += 1;
+            }
+
+            if empty == EMPTY_POLLS {
+                if self.unlocking().end(deadline) {
+                    self.note("unlock", "-", "-", Decision::NoKeys);
+                }
+
+                return None;
             }
 
             last = reply;
@@ -165,23 +379,46 @@ impl Filter {
         None
     }
 
-    // shortcut: a caller that left counts until its next poll, up to a second later; check the
-    // connections instead if a listing in that second must start the unlock program.
-    fn leave(&self, left: Duration) {
-        let mut state = self.unlocking.lock().expect("no thread panics holding it");
+    // Lists the keys and records an unlock when they are the first in an agent that held none.
+    fn list(&self, body: &[u8]) -> Vec<u8> {
+        let silence = self.screen.as_ref().map(|screen| &screen.silence);
+        // Taken before the listing, so that a denial during it counts as later.
+        let before = silence.map(Silence::snapshot);
+        let reply = forward(&self.upstream, body);
 
-        if let Unlock::Waiting { deadline, callers } = &mut *state
-            && *deadline == left
-        {
-            *callers -= 1;
+        if reply == NO_IDENTITIES {
+            self.unlocking().listed_empty(before);
+        } else if has_keys(&reply) {
+            let empty = self.unlocking().take_empty();
+
+            if let (Some(silence), Some(empty)) = (silence, empty) {
+                report("unlock stamp", silence.note_keys(&empty));
+            }
         }
+
+        reply
     }
 
-    fn set_unlock(&self, state: Unlock) {
-        *self.unlocking.lock().expect("no thread panics holding it") = state;
+    fn unlocking(&self) -> MutexGuard<'_, Unlocking> {
+        self.unlocking.lock().expect("no thread panics holding it")
     }
 }
 
 fn has_keys(reply: &[u8]) -> bool {
     reply != NO_IDENTITIES && reply[4] == IDENTITIES_ANSWER
+}
+
+fn instant(deadline: Duration) -> Instant {
+    Instant::now() + deadline.saturating_sub(boottime())
+}
+
+fn report(what: &str, result: io::Result<()>) {
+    if let Err(e) = result {
+        complain(what, &e);
+    }
+}
+
+fn complain(what: &str, e: &io::Error) {
+    // A closed stderr must not take the filter down with it.
+    let _ = writeln!(io::stderr(), "ssh-filter: {what}: {e}");
 }
