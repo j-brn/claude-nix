@@ -2,30 +2,24 @@
 
 use std::cmp::Reverse;
 use std::fs::File;
-use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{env, fs, io, mem, process, str, thread};
+use std::{process, thread};
 
-use host_service::wait;
 use nix::fcntl::Flock;
 
-use super::display::{Client, Lock, TMUX_TIMEOUT, Terminal, Unclear, is_id};
-use super::program::PROMPT_ARG;
-use super::wire::{CONNECT_TIMEOUT, EXPIRED, Exchange, Heard, encode};
+use super::display::{Client, Lock, TMUX_TIMEOUT, Terminal, Unclear};
+use super::shown::{Outcome, Place, Shown};
+use super::wire::{EXPIRED, Exchange, Heard, encode};
 use crate::answer::Answer;
-use crate::limits::{OUTPUT_LIMIT, seconds_left};
+use crate::limits::seconds_left;
 
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 // More than CHECK_EVERY, so that a prompt of another process that looks once a second comes first.
 const TURN: Duration = Duration::from_millis(1500);
 // Less than this is too short to read a question that moved and wait out its quiet second.
 const LEAST_LEFT: Duration = Duration::from_secs(2);
-const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const QUEUE_FLOOR: Duration = Duration::from_secs(15);
 const REPLY_LIMIT: usize = 16;
-const DENY: &str = "deny";
 
 pub(crate) struct Asked<'a> {
     pub(crate) kind: &'a str,
@@ -34,12 +28,6 @@ pub(crate) struct Asked<'a> {
     pub(crate) cells: &'a [&'a str],
     pub(crate) deadline: Instant,
     pub(crate) alive: &'a dyn Fn() -> bool,
-}
-
-enum Outcome {
-    Answered(String),
-    Unanswered(Answer),
-    Moved,
 }
 
 struct Look {
@@ -151,151 +139,6 @@ impl Seen {
         self.newest
             .as_ref()
             .is_some_and(|newest| clients.iter().any(|client| client.is(newest)))
-    }
-}
-
-enum Place {
-    OnPrompt,
-    Shared,
-    Elsewhere,
-    Detached,
-}
-
-struct Shown<'a> {
-    terminal: &'a Terminal,
-    client: &'a Client,
-    // The meta pane whose lock is held beside the one of `terminal`.
-    view: Option<&'a Terminal>,
-    socket: &'a Path,
-    session: Option<String>,
-    borrowed: bool,
-    guests: Vec<Client>,
-    // Whether keys typed while attaching may have reached the prompt, so no reply counts any more.
-    stray_keys: bool,
-    // Whether the last look failed, so that it may have missed such keys or a newer client.
-    unclear: bool,
-}
-
-impl Shown<'_> {
-    fn tmux(&self, args: &[&str]) -> bool {
-        wait(
-            self.terminal.command().args(args),
-            Instant::now() + TMUX_TIMEOUT,
-            OUTPUT_LIMIT,
-        )
-        .is_some_and(|(status, _)| status.success())
-    }
-
-    fn open(&mut self) -> Option<UnixStream> {
-        let exe = env::current_exe().ok()?;
-        // Usually there is none, and one that stays makes the bind fail.
-        let _ = fs::remove_file(self.socket);
-        let listener = UnixListener::bind(self.socket).ok()?;
-        let (status, out) = wait(
-            self.terminal
-                .new_session()
-                .arg(&exe)
-                .arg(PROMPT_ARG)
-                .arg(self.socket),
-            Instant::now() + TMUX_TIMEOUT,
-            OUTPUT_LIMIT,
-        )?;
-        let session = str::from_utf8(&out).ok()?.strip_suffix('\n')?;
-
-        if !is_id(session, '$') {
-            return None;
-        }
-
-        self.session = Some(session.to_string());
-        self.borrowed = true;
-
-        if !status.success()
-            || !self.tmux(&["switch-client", "-c", &self.client.name, "-t", session])
-        {
-            return None;
-        }
-
-        accept(&listener, Instant::now() + CONNECT_TIMEOUT)
-    }
-
-    fn place(&mut self) -> Option<Place> {
-        let clients = self.terminal.server_clients()?;
-        let (here, elsewhere): (Vec<Client>, Vec<Client>) = clients
-            .into_iter()
-            .partition(|client| Some(&client.session) == self.session.as_ref());
-        let (own, guests): (Vec<Client>, Vec<Client>) =
-            here.into_iter().partition(|client| client.is(self.client));
-
-        self.stray_keys |= !guests.is_empty();
-        self.guests = guests;
-        self.borrowed &= !own.is_empty();
-
-        Some(if own.is_empty() {
-            if elsewhere.iter().any(|client| client.is(self.client)) {
-                Place::Elsewhere
-            } else {
-                Place::Detached
-            }
-        } else if self.guests.is_empty() {
-            Place::OnPrompt
-        } else {
-            Place::Shared
-        })
-    }
-
-    fn return_clients(&mut self) {
-        let own = mem::take(&mut self.borrowed).then_some(self.client);
-
-        for client in own.into_iter().chain(&mem::take(&mut self.guests)) {
-            self.tmux(&[
-                "switch-client",
-                "-c",
-                &client.name,
-                "-t",
-                &self.client.session,
-            ]);
-        }
-    }
-
-    fn ran_out(&mut self) -> Outcome {
-        Outcome::Unanswered(match self.place() {
-            Some(Place::Detached) => Answer::NoTerminal,
-            Some(Place::OnPrompt | Place::Shared | Place::Elsewhere) | None => Answer::Denied,
-        })
-    }
-
-    // Whether `reply` is a denial that only the user it was shown to can have given.
-    fn is_denial(&self, reply: &str) -> bool {
-        reply == DENY && !self.stray_keys && !self.unclear
-    }
-
-    // The program ends at the half-closed stream, so what it sent before is read here and nothing
-    // comes later. A denial the user gave still counts; anything else is asked again where the
-    // question goes.
-    fn take_down(&mut self, exchange: &mut Exchange) -> Outcome {
-        self.return_clients();
-
-        // A program that has already ended reads as closed below.
-        let _ = exchange.stream.shutdown(Shutdown::Write);
-
-        match exchange.hear(Instant::now() + CLOSE_WAIT) {
-            Heard::Reply(reply) if self.is_denial(&reply) => Outcome::Answered(reply),
-            Heard::Reply(_) | Heard::Nothing | Heard::Closed => Outcome::Moved,
-        }
-    }
-}
-
-impl Drop for Shown<'_> {
-    fn drop(&mut self) {
-        // A client whose session is destroyed may be detached, so every one goes back first.
-        self.return_clients();
-
-        if let Some(session) = &self.session {
-            self.tmux(&["kill-session", "-t", session]);
-        }
-
-        // One that stays refuses connections, and the next prompt of this process replaces it.
-        let _ = fs::remove_file(self.socket);
     }
 }
 
@@ -608,32 +451,15 @@ impl Terminal {
     }
 }
 
-fn accept(listener: &UnixListener, deadline: Instant) -> Option<UnixStream> {
-    listener.set_nonblocking(true).ok()?;
-
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false).ok()?;
-
-                return Some(stream);
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(_) => return None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::fs::File;
     use std::io::{Read, Write};
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::{env, fs, io};
 
     use nix::errno::Errno;
     use nix::fcntl::{Flock, FlockArg};
