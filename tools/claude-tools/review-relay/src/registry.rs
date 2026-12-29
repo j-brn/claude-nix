@@ -261,3 +261,186 @@ impl Drop for Slot {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use hyper::client::conn::http1 as client;
+    use hyper::upgrade;
+    use hyper_util::rt::TokioIo;
+    use tokio::io::AsyncWriteExt;
+
+    use super::*;
+
+    const LATER: Duration = Duration::from_secs(21);
+
+    fn registry() -> (&'static Registry, Machine, Machine) {
+        let machines = ["one", "two"].map(|name| Machine::new(name).unwrap());
+        let hashes = machines
+            .iter()
+            .map(|m| (Sha256Hex::of(m.as_str().as_bytes()), m.clone()))
+            .collect();
+        let registry = Box::leak(Box::new(Registry::new(hashes)));
+        let [one, two] = machines;
+
+        (registry, one, two)
+    }
+
+    async fn stream() -> Stream {
+        let (relay, mut host) = tokio::io::duplex(1024);
+        let (mut sender, connection) = client::handshake(TokioIo::new(relay)).await.unwrap();
+
+        tokio::spawn(connection.with_upgrades());
+
+        let answer = async {
+            // An answer before the request would be an error.
+            host.read_u8().await.unwrap();
+            host.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let request = sender.send_request(Request::new(Body::empty()));
+        let (response, ()) = tokio::join!(request, answer);
+
+        TokioIo::new(upgrade::on(response.unwrap()).await.unwrap())
+    }
+
+    /// Lets `count` requests wait for a connection of the review `n`.
+    async fn wait_for(registry: &'static Registry, n: usize, count: usize) {
+        for _ in 0..count {
+            tokio::spawn(async move { registry.connect(&id(n)).await.is_some() });
+        }
+
+        // Time is paused, so this ends only once all of them wait.
+        time::sleep(Duration::from_millis(1)).await;
+    }
+
+    fn id(n: usize) -> Id {
+        Id::try_from(format!("{n:016x}")).unwrap()
+    }
+
+    fn label(n: usize) -> Option<Label> {
+        Some(Label::try_from(format!("{n:032x}")).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_id_and_its_label_stay_with_their_machine_for_a_day() {
+        let (registry, one, two) = registry();
+        let status = |machine, n, l| {
+            registry
+                .register(machine, id(n), label(l))
+                .map(|_| ())
+                .err()
+        };
+        let conflict = |refusal: Option<Refusal>| refusal.unwrap().0 == StatusCode::CONFLICT;
+
+        assert!(status(&one, 1, 1).is_none());
+        assert!(registry.knows(&id(1)));
+        assert!(conflict(status(&one, 1, 2)));
+
+        time::advance(LATER).await;
+        assert!(!registry.knows(&id(1)));
+        assert!(registry.labelled(&label(1).unwrap()).is_none());
+        assert!(conflict(status(&two, 1, 1)));
+        assert!(conflict(status(&two, 2, 1)));
+
+        assert!(conflict(status(&one, 1, 2)));
+        assert!(conflict(status(&one, 2, 1)));
+
+        assert!(status(&one, 1, 1).is_none());
+        assert!(registry.labelled(&label(1).unwrap()) == Some(id(1)));
+
+        time::advance(BOUND).await;
+        assert!(status(&two, 1, 2).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_keeps_64_reviews_without_a_connection() {
+        let (registry, one, two) = registry();
+        let _oldest = registry.register(&one, id(0), None).ok().unwrap();
+
+        time::advance(Duration::from_millis(1)).await;
+
+        for n in 1..70 {
+            assert!(registry.register(&one, id(n), None).is_ok());
+            time::advance(Duration::from_millis(1)).await;
+        }
+
+        assert!(registry.register(&two, id(4), None).is_ok());
+        assert!(registry.register(&two, id(5), None).is_err());
+        assert!(registry.knows(&id(0)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_request_notices_a_registration_after_a_pause() {
+        let (registry, one, _) = registry();
+
+        drop(registry.register(&one, id(1), None).ok().unwrap());
+        time::advance(Duration::from_secs(18)).await;
+
+        let request = tokio::spawn(async move { registry.connect(&id(1)).await.is_some() });
+
+        time::sleep(Duration::from_secs(3)).await;
+
+        let slot = registry.register(&one, id(1), None).ok().unwrap();
+        let taken = time::timeout(Duration::from_millis(500), slot.offer()).await;
+
+        assert!(matches!(taken, Ok(Ok(_))));
+        request.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_without_a_connection_ends_before_a_page_gives_up() {
+        let (registry, one, _) = registry();
+        let _slot = registry.register(&one, id(1), None).ok().unwrap();
+        let start = Instant::now();
+
+        assert!(registry.connect(&id(1)).await.is_none());
+        assert!((4..5).contains(&start.elapsed().as_secs()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_128_requests_wait_for_a_connection() {
+        let (registry, one, _) = registry();
+        let _slot = registry.register(&one, id(1), None).ok().unwrap();
+
+        wait_for(registry, 1, MAX_WAITING).await;
+
+        let start = Instant::now();
+
+        assert!(registry.connect(&id(1)).await.is_none());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_has_at_most_256_requests() {
+        let (registry, one, two) = registry();
+        let slot = registry.register(&one, id(1), None).ok().unwrap();
+        let _slots = [(&one, 2), (&one, 3), (&two, 4)]
+            .map(|(machine, n)| registry.register(machine, id(n), None).ok().unwrap());
+        let host = async {
+            let taker = slot.offer().await.unwrap();
+
+            assert!(taker.send((stream().await, slot)).is_ok());
+        };
+        let first = id(1);
+        let (tunnel, ()) = tokio::join!(registry.connect(&first), host);
+
+        assert!(tunnel.is_some());
+        wait_for(registry, 1, MAX_WAITING).await;
+        wait_for(registry, 2, MAX_WAITING - 1).await;
+
+        let start = Instant::now();
+
+        assert!(registry.connect(&id(3)).await.is_none());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(registry.connect(&id(4)).await.is_none());
+        assert_eq!(start.elapsed(), SPARE_TIMEOUT);
+
+        // The others have given up by now, but a connected request counts on.
+        assert_eq!(registry.requests[&one].available_permits(), 255);
+        drop(tunnel);
+        assert_eq!(registry.requests[&one].available_permits(), 256);
+    }
+}

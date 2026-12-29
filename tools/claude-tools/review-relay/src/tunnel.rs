@@ -1,5 +1,5 @@
 //! The tunnel between the machines and the relay: the listener that takes a machine's connections,
-//! and what the relay says on a connection before a request's bytes.
+//! and what both ends say on a connection before a request's bytes.
 
 use std::fmt;
 use std::io::{self, ErrorKind};
@@ -13,7 +13,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use hyper::upgrade::{self, Upgraded};
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::time;
 
 use crate::http::Refusal;
@@ -31,6 +33,7 @@ const OPEN: u8 = 1;
 const ACK: u8 = 2;
 const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A tunnel connection after the upgrade.
 pub type Stream = TokioIo<Upgraded>;
@@ -41,7 +44,8 @@ pub type Id = Hex<16>;
 pub type Label = Hex<32>;
 
 /// Exactly `N` lowercase hexadecimal digits.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct Hex<const N: usize>(String);
 
 /// The text is no [`Hex`] of this length. The message does not repeat the text.
@@ -140,10 +144,91 @@ pub async fn open(stream: &mut Stream) -> io::Result<()> {
     .await?
 }
 
+/// The host's side: waits until the relay wants `stream` connected.
+pub async fn opened(stream: &mut Stream) -> io::Result<()> {
+    expect(stream, OPEN).await
+}
+
+/// The host's side: confirms that `stream` is connected to the container.
+pub async fn acknowledge(stream: &mut Stream) -> io::Result<()> {
+    stream.write_u8(ACK).await?;
+    stream.flush().await
+}
+
 async fn expect(stream: &mut Stream, byte: u8) -> io::Result<()> {
     if stream.read_u8().await? == byte {
         Ok(())
     } else {
         Err(ErrorKind::InvalidData.into())
+    }
+}
+
+/// The host's side: copies between `stream` and the container until the relay closes `stream` or
+/// the container stops reading.
+pub async fn pipe(stream: Stream, mut container: TcpStream) {
+    let (mut from_relay, mut to_relay) = tokio::io::split(stream);
+    let (mut from_container, mut to_container) = container.split();
+    let request = async {
+        let copied = copy_unstalled(&mut from_relay, &mut to_container).await;
+
+        // A container may answer without reading the whole request, so only the relay ends this.
+        if copied.is_err_and(|e| e.kind() != ErrorKind::TimedOut) {
+            // Its failure means that the relay is gone, which ends this as well.
+            let _ = tokio::io::copy(&mut from_relay, &mut tokio::io::sink()).await;
+        }
+    };
+    let response = async {
+        // After a failure on either side there is only the end to pass on.
+        let _ = tokio::io::copy(&mut from_container, &mut to_relay).await;
+        // Fails when the relay is gone, which `request` notices.
+        let _ = to_relay.shutdown().await;
+
+        std::future::pending::<()>().await;
+    };
+
+    // The relay closes its side only once it has the whole response or no reader for it.
+    tokio::select! {
+        () = request => {}
+        () = response => {}
+    }
+}
+
+/// Copies until the end of `from`, and fails when `to` takes nothing for a minute.
+async fn copy_unstalled(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut (impl AsyncWrite + Unpin),
+) -> io::Result<()> {
+    let mut buffer = vec![0; 8 << 10];
+
+    loop {
+        let length = from.read(&mut buffer).await?;
+        let mut rest = &buffer[..length];
+
+        if rest.is_empty() {
+            return Ok(());
+        }
+
+        while !rest.is_empty() {
+            let written = time::timeout(STALL_TIMEOUT, to.write(rest)).await??;
+
+            rest = &rest[written..];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn copying_ends_when_nothing_is_taken_for_a_minute() {
+        let (mut to, _never_read) = tokio::io::duplex(1);
+        let start = time::Instant::now();
+        let error = copy_unstalled(&mut &b"request"[..], &mut to)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        assert_eq!(start.elapsed(), STALL_TIMEOUT);
     }
 }
