@@ -171,6 +171,7 @@ mod tests {
             ("host-exec/src/bin/jail-job.rs", "runs in the jail"),
             ("human-review-proxy/src/main.rs", "runs in a container"),
             ("mcp-filter/src/main.rs", "starts no program"),
+            ("review-relay/src/main.rs", "starts no program"),
             ("ssh-filter/src/bin/claude-git-ssh.rs", "runs in the jail"),
             ("usage-hub/src/main.rs", "starts no program"),
         ];
