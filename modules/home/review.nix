@@ -9,7 +9,7 @@ in
 {
   options.claude.review = {
     enable = lib.mkEnableOption "" // {
-      description = "Whether the pages of human and design reviews are reached through a relay, as `services.claude-review-relay` runs it, instead of on this machine only. The review itself stays in its container here. A review is reached on this machine only when the relay does not answer as it starts, when the session was launched with `CLAUDE_REVIEW=local`, or when `claude.review.localOnly` covers its directory. The relay's host can read every page it passes on and can forge a verdict.";
+      description = "Whether the pages of human and design reviews are reached through a relay, as `services.claude-review-relay` runs it, instead of on this machine only. The review itself stays in its container here. The helper prints the local URL when the relay does not answer as the review starts, when the session was launched with `CLAUDE_REVIEW=local`, or when `claude.review.localOnly` covers its directory. The relay's host can read every page it passes on and can forge a verdict.";
     };
     url = lib.mkOption {
       type = httpsUrl;
@@ -29,7 +29,7 @@ in
     localOnly = lib.mkOption {
       type = lib.types.listOf (lib.types.addCheck (lib.types.strMatching "(/[^/\n]+)+") (dir: !lib.any (part: part == "." || part == "..") (lib.splitString "/" dir)));
       default = [ ];
-      description = "Absolute paths of directories, without a trailing slash and without `.` or `..` in them, whose reviews never go through the relay. An entry also covers everything below it, and the git worktrees of a repository there. This guards against accidents, not against a hostile session, which can register its own container.";
+      description = "Absolute paths of directories, without a trailing slash and without `.` or `..` in them, whose reviews never go through the relay. An entry names the root of a repository or a directory above it, and also covers the git worktrees of a repository there. An entry inside a repository has no effect. Name the real path, without symlinks, because the jail cannot resolve a symlink outside the project. This guards against accidents, not against a hostile session, which can register its own container.";
       example = [ "/home/alice/Code/private" ];
     };
   };

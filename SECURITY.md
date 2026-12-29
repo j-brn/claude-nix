@@ -21,11 +21,11 @@ The jail narrows what a session can write. It does not control everything a host
 - Fetches sent over HTTPS by `claude.jail.httpsFetch` rest on the web PKI instead of the pinned host key, and you no longer see them.
 - The `httpsFetch` rules match names by case, so an exception spelled differently from the remote URL is fetched over HTTPS.
 - Containers can reach greetd's socket under `/run`, and `/run/systemd/resolve.hook/` stays visible to them.
-- The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts. The docker, GitLab, claude-mem sync and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories; `claude-gateway` does not, since its key file may lie there. The IDE MCP filter can still read the directories of Home Manager's sops-nix and agenix modules (`$XDG_RUNTIME_DIR/secrets.d`, `~/.config/sops-nix`, `$XDG_RUNTIME_DIR/agenix`, `$XDG_RUNTIME_DIR/agenix.d`).
+- The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts. The docker, GitLab, claude-mem sync, review tunnel and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories; `claude-gateway` does not, since its key file may lie there. The IDE MCP filter can still read the directories of Home Manager's sops-nix and agenix modules (`$XDG_RUNTIME_DIR/secrets.d`, `~/.config/sops-nix`, `$XDG_RUNTIME_DIR/agenix`, `$XDG_RUNTIME_DIR/agenix.d`).
 
 ## Loopback ports
 
-- The egress filter refuses new connections to the gateway, GitLab MCP, claude-mem sync and IDE ports when the listener runs in a top-level cgroup other than `user.slice`. Any process of any logged-in user can still stand in while the real service is down.
+- The egress filter refuses new connections to the gateway, GitLab MCP, claude-mem sync, review tunnel and IDE ports when the listener runs in a top-level cgroup other than `user.slice`. Any process of any logged-in user can still stand in while the real service is down.
 - Jail-written code that a host tool runs, and approved `host-run` commands, can listen on those ports with your rights.
 - A container or build can hold one of those ports so the real service cannot start.
 - Your programs and the `/ide` relay can reach any other loopback port a container or build takes, including ports named by IDE lock files.
@@ -55,6 +55,26 @@ The jail narrows what a session can write. It does not control everything a host
 - The sync proxy is not egress-confined.
 - The hub's health and internal endpoints share its listener, so the ingress must forward only the three sync paths.
 - `excludeProjects` does not filter session titles and project renames.
+
+## Review relay
+
+With `claude.review.enable`, review pages are published through the relay. The sign-in at its reverse proxy and the review's token protect a review. The relay passes on only responses that carry the review's `Review-Id`, the tunnel connects only to ports of the docker range, and the relay holds hashes of the machine tokens, not the tokens.
+
+- All relayed reviews share one origin, separated only by path. A hostile session controls its container, so it can script that origin, reach other reviews open in the same browser and set cookies for the parent domain.
+- A hostile session can publish sandboxed pages on the frame host.
+- The relay's host sees everything that passes and can forge it, verdicts included.
+- A stolen machine token allows the same as a hostile session until its hash is removed.
+- A frame URL needs no sign-in, only the label.
+- difit keeps comments with code snapshots in the `localStorage` of the shared origin, where they outlast the review.
+- On the first sign-in the review token passes through the identity provider's redirect state.
+- `claude.review.localOnly` and `CLAUDE_REVIEW=local` guard against accidents, not against a hostile session.
+- `claude.review.localOnly` compares paths. An entry inside a repository has no effect, and neither has one that goes through a symlink the jail cannot resolve. A linked worktree of a repository with a separate git directory is judged by its own path and that directory, not by the main worktree. A design review is judged by the directory the helper runs in, not by its content. Where git cannot read a repository that has a `.git`, any entry keeps the review local.
+- A hostile session can block the relayed reviews of other sessions on its machine, by taking all 16 reviews or keeping the tunnel's control API busy. Those reviews then fall back to the local URL. Other machines are not affected.
+- When a deregistration is lost, the review stays published until its port refuses connections or for 24 hours after the last request. An open design page keeps sending requests.
+- Only an nft rule protects port 18701 (`claude.net.reviewPort`) from other local users, because the bearer the jail uses is public in the Nix store. The rule is missing when `claude-egress` is stopped, its ruleset failed to load or the home module is used without the NixOS module, and then any local process can register a port of the docker range.
+- While `claude-review-tunnel` does not run, another local process can listen on that port.
+- The tunnel service is not egress-confined.
+- After the relay restarts, and until the owner has dialled in again, another machine with a valid token that knows a review's id could register it.
 
 ## Git
 

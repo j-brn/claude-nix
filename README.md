@@ -9,6 +9,7 @@ The jail is configured through `claude.*` options. [SECURITY.md](SECURITY.md) li
 - `homeModules.profile`: the same, plus instructions, agents, skills, hooks and settings. Among the agents, `illustrator` draws logos, icons and illustrations as SVG files and `illustration-reviewer` judges them from renders.
 - `nixosModules.default`: the egress filter and the rootless docker daemon.
 - `nixosModules.usage-hub`: the [usage service](#usage-service), `services.claude-usage-hub`. It does not need `claude.enable`, and it sets `package` to this flake's `claude-usage-hub`.
+- `nixosModules.review-relay`: the [review relay](#review-relay), `services.claude-review-relay`. It does not need `claude.enable`, and it sets `package` to this flake's `claude-review-relay`.
 - `packages`, `checks` and `devShells` for `x86_64-linux`. `claude-usage-dashboard` among the packages is the [Grafana dashboard](#dashboard).
 - `lib.crane-cargo.x86_64-linux`: the build plan and compiled bases that the `crane-cargo` command reads.
 
@@ -73,8 +74,9 @@ Set these in the shell that starts `claude`.
 - `CLAUDE_SSH_FETCH`: `relay` or `prompt`; overrides `claude.jail.sshFetchMode`.
 - `CLAUDE_HOST_EXEC`: `on` or `off`; overrides `claude.jail.hostExecMode`.
 - `CLAUDE_PROMPT`: `terminal` or `dialog`; overrides `claude.jail.promptMode`.
+- `CLAUDE_REVIEW`: `local` keeps the session's [review pages](#review-pages-on-another-machine) on this machine when `claude.review.enable` is on.
 
-Child sessions follow the `CLAUDE_PRESET`, `CLAUDE_GATEWAY`, `CLAUDE_GPU`, `CLAUDE_SSH_AGENT` (`confirm` becomes `auto`) and `CLAUDE_SSH_FETCH` of the `claude-meta` launch; a launch entry that names a preset overrides `CLAUDE_PRESET` for that session.
+Child sessions follow the `CLAUDE_PRESET`, `CLAUDE_GATEWAY`, `CLAUDE_GPU`, `CLAUDE_SSH_AGENT` (`confirm` becomes `auto`), `CLAUDE_SSH_FETCH` and `CLAUDE_REVIEW` of the `claude-meta` launch; a launch entry that names a preset overrides `CLAUDE_PRESET` for that session.
 
 ## Hetzner preset
 
@@ -185,12 +187,81 @@ nix build --no-link --print-out-paths github:j-brn/claude-nix#claude-usage-dashb
 
 It asks for the Prometheus data source through its `datasource` variable.
 
-## Review pages over SSH
+## Review pages on another machine
 
-`/human-review` and the `design-review` helper print an `ssh -N -L <port>:127.0.0.1:<port> <host>` command beside the page's URL.
+`/human-review` and the `design-review` helper show their pages at `http://<id>.localhost:<port>/?t=<token>` on this machine. A browser elsewhere reaches them through SSH or through a review relay.
+
+### Over SSH
+
+With the local URL, the helper also prints an `ssh -N -L <port>:127.0.0.1:<port> <host>` command.
 
 - For a browser on another machine, run the command there and open the URL unchanged.
 - `<host>` is this machine's hostname. Use the name under which you reach it.
+
+### Review relay
+
+A relay on your own server gives the pages an HTTPS URL that works in any browser after a sign-in. The review's container stays on this machine, which connects out to the relay. It is off by default. [SECURITY.md](SECURITY.md#review-relay) lists what it opens.
+
+In the Home Manager configuration:
+
+```nix
+claude.review = {
+  enable = true;
+  url = "https://review.example.com";
+  frameUrl = "https://review-frame.example.com";
+  tokenFile = "/run/agenix/claude-review-token";
+  localOnly = [ "/home/alice/Code/private" ];
+};
+```
+
+- `claude.review.url` and `claude.review.frameUrl`: the https URLs of the relay's `publicHost` and `frameHost`, without a port, a path or a trailing slash.
+- `claude.review.tokenFile`: the runtime path of this machine's token. Never use a path the jail can read.
+- `claude.review.localOnly`: absolute paths of directories whose reviews never go through the relay. An entry names the root of a repository or a directory above it, and also covers the git worktrees of a repository there. An entry inside a repository has no effect. A design review is judged by the directory the helper runs in, not by its task directory. Name the real path, without symlinks, because the jail cannot resolve a symlink outside the project.
+- `claude.net.reviewPort`: the loopback port where the user service `claude-review-tunnel` takes registrations from the helpers, 18701 by default. Set it in the NixOS configuration, which passes it on to Home Manager.
+- The relay needs the NixOS module on this machine, whose egress rule protects that port.
+- With the relay, the helper prints the URL `https://<publicHost>/<id>/?t=<token>` and no `ssh` command.
+- A review gets the local URL instead when `localOnly` covers its directory, when the session was launched with `CLAUDE_REVIEW=local`, or when the relay does not answer. The helper says so for the first and the last. A review started under `localOnly` or `CLAUDE_REVIEW=local` stays local as long as its container runs. A design page that went through the relay before is replaced by a new local page at the next publish.
+- The service reads the token only when it starts. If the file is missing at login, the service stays down until you start it.
+
+### Relay server
+
+Make a token for each machine and print its hash, here for `laptop`:
+
+```sh
+(umask 077; nix run nixpkgs#openssl -- rand -hex 32 > laptop.token)
+tr -d '\n' < laptop.token | sha256sum | cut -d' ' -f1
+```
+
+Store the token as the secret that `claude.review.tokenFile` names on that machine, and delete `laptop.token`. The hash covers the token without its newline.
+
+To rotate a token, make a new one the same way, replace the secret and the hash, switch both hosts and run `systemctl --user restart claude-review-tunnel` on the machine. To revoke one, remove its hash and switch the server.
+
+In the NixOS configuration of the server:
+
+```nix
+imports = [ inputs.claude-nix.nixosModules.review-relay ];
+services.claude-review-relay = {
+  enable = true;
+  publicHost = "review.example.com";
+  frameHost = "review-frame.example.com";
+  shellPort = 8123;
+  framePort = 8124;
+  tunnelPort = 8125;
+  tokenHashes.laptop = "<hash>";
+};
+```
+
+The three ports are plain HTTP on loopback. Put a reverse proxy in front of them that does the following:
+
+- Serve both host names over TLS.
+- Send `publicHost` to `shellPort`, behind a sign-in such as oauth2-proxy that returns to the full URL, query included.
+- Send `/_tunnel/` of `publicHost` to `tunnelPort` without a sign-in, over HTTP/1.1 and with the `Connection` and `Upgrade` headers. Let these connections idle for more than 5 minutes.
+- Send `frameHost` to `framePort` without a sign-in.
+- Use long read timeouts and do not buffer responses.
+- Accept request bodies of 4 MiB.
+- Keep no access log for either host, since the URLs carry review tokens and frame labels.
+
+[`pkgs/review-relay.nix`](pkgs/review-relay.nix) has an nginx configuration in its VM test, without the sign-in.
 
 ## Memory sync
 
