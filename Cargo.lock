@@ -577,6 +577,7 @@ dependencies = [
  "nix",
  "ratatui-core",
  "test-support",
+ "zeroize",
 ]
 
 [[package]]

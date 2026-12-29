@@ -13,24 +13,29 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::termios::{FlushArg, SetArg, tcflush, tcgetattr, tcsetattr};
 use nix::unistd::{isatty, read};
 use ratatui_core::buffer::Buffer;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::input::{Act, Input, SETTLE_MS, View};
-use super::render::paint;
+use super::paint::paint;
 use super::tty::{raw_mode, window_size};
+use super::unlock_screen::ask_to_unlock;
 use super::wire::{EXPIRED, Question, parse, read_frame, remaining};
 
 pub(super) const PROMPT_ARG: &str = "prompt";
-const TICK_MS: u16 = 200;
-const CLOSE_WAIT_MS: u16 = 5000;
+pub(super) const TICK_MS: u16 = 200;
+pub(super) const CLOSE_WAIT_MS: u16 = 5000;
 // Bracketed paste, and focus reports: tmux sends one when a popup over the prompt closes, and
 // the input disarms on it.
-const REPORTS_ON: &[u8] = b"\x1b[?2004h\x1b[?1004h";
-const REPORTS_OFF: &[u8] = b"\x1b[?1004l\x1b[?2004l";
+pub(super) const REPORTS_ON: &[u8] = b"\x1b[?2004h\x1b[?1004h";
+pub(super) const REPORTS_OFF: &[u8] = b"\x1b[?1004l\x1b[?2004l";
 
 /// Runs the `prompt <socket>` subcommand of a host helper in its tmux session and exits when
 /// the arguments are exactly that, else returns: connects to `socket`, reads the question,
 /// asks it on the terminal on stdin and stdout and writes the answer back, exiting 0 once an
 /// answer was sent and 1 otherwise. Called first in `main`, before any argument parsing.
+///
+/// The process must not have started another thread: a question that unlocks the vault forks, and
+/// the child would wait for ever on a lock that such a thread held.
 pub fn prompt_subcommand() {
     let argv: Vec<OsString> = env::args_os().collect();
 
@@ -41,7 +46,7 @@ pub fn prompt_subcommand() {
     }
 }
 
-fn prompt_program(socket: &Path) -> i32 {
+pub(super) fn prompt_program(socket: &Path) -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
 
@@ -70,6 +75,16 @@ fn prompt_program(socket: &Path) -> i32 {
     }
 
     let mut out = stdout.lock();
+
+    if question.unlock.is_some() {
+        let sent = tcflush(&stdin, FlushArg::TCIFLUSH).is_ok()
+            && ask_to_unlock(&question, stdin.as_fd(), &stream, &mut out);
+        // A failure is ignored: the terminal may be gone, and this session ends with it.
+        let _ = tcsetattr(&stdin, SetArg::TCSANOW, &saved);
+
+        return i32::from(!sent);
+    }
+
     let reply = tcflush(&stdin, FlushArg::TCIFLUSH)
         .ok()
         .and_then(|()| ask(&question, stdin.as_fd(), &stream, &mut out));
@@ -99,10 +114,11 @@ fn ask(
     stream: &UnixStream,
     out: &mut impl Write,
 ) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(question.timeout.into());
     let reply = out
         .write_all(REPORTS_ON)
         .ok()
-        .and_then(|()| converse(question, tty, stream, out));
+        .and_then(|()| converse(question, deadline, tty, stream, out));
     // A failure is ignored: the terminal may be gone.
     let _ = out.write_all(REPORTS_OFF);
 
@@ -113,17 +129,17 @@ fn ask(
     clippy::too_many_lines,
     reason = "one event loop over local state that a split would pass around as a struct"
 )]
-fn converse(
+pub(super) fn converse(
     question: &Question,
+    deadline: Instant,
     tty: BorrowedFd,
     stream: &UnixStream,
     out: &mut impl Write,
 ) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(question.timeout.into());
     let mut checked = vec![true; question.rows.len()];
     let mut input = Input::new(Instant::now());
     let mut size = window_size(tty);
-    let mut chunk = [0; 256];
+    let mut chunk = Zeroizing::new([0; 256]);
     let mut shown: Option<Buffer> = None;
     let mut at = question.rows.len();
     let mut fits = false;
@@ -234,9 +250,10 @@ fn converse(
             return None;
         }
 
-        let n = read(tty, &mut chunk).ok().filter(|&n| n > 0)?;
+        let n = read(tty, &mut *chunk).ok().filter(|&n| n > 0)?;
 
         input.feed(&chunk[..n], Instant::now());
+        chunk.zeroize();
     }
 }
 

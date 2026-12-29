@@ -23,6 +23,7 @@ pub(super) fn question<'a>(pick: bool, label: &'a str, text: &'a str) -> Questio
         text,
         context: "",
         rows: if pick { ROWS.to_vec() } else { Vec::new() },
+        unlock: None,
     }
 }
 
@@ -58,6 +59,34 @@ pub(super) fn whole(question: &Question) -> View {
 pub(super) const KILL: [&str; 3] = ["kill-session", "-t", "$1"];
 pub(super) const SCREEN: &str = "$ claude\nasks to run";
 
+pub(super) fn terminal(tmux: PathBuf, server: &str, pane: &str, dir: PathBuf) -> Terminal {
+    Terminal {
+        tmux,
+        socket: None,
+        server: server.to_string(),
+        pane: pane.to_string(),
+        dir,
+        display: None,
+        origin: None,
+        last_shown: Mutex::default(),
+    }
+}
+
+/// A prompt on the same pane, as the host command broker's beside the SSH filter's.
+pub(super) fn beside(first: &Prompt, zenity: PathBuf, timeout: u32) -> Prompt {
+    let mut second = Prompt::new(zenity, timeout);
+    let own = first.terminal.as_ref().unwrap();
+
+    second.terminal = Some(terminal(
+        own.tmux.clone(),
+        &own.server,
+        &own.pane,
+        own.dir.clone(),
+    ));
+
+    second
+}
+
 pub(super) fn setup(name: &str, timeout: u32) -> (Prompt, Tmux, Zenity, PathBuf) {
     let z = zenity(&format!("tmux-{name}"));
     let base = z.path().parent().unwrap().to_path_buf();
@@ -66,16 +95,7 @@ pub(super) fn setup(name: &str, timeout: u32) -> (Prompt, Tmux, Zenity, PathBuf)
     let socket = dir.join(format!("{}.sock", process::id()));
     let mut prompt = Prompt::new(z.path(), timeout);
 
-    prompt.terminal = Some(Terminal {
-        tmux: tmux.path(),
-        socket: None,
-        server: "77".into(),
-        pane: "%3".into(),
-        dir,
-        display: None,
-        origin: None,
-        last_shown: Mutex::default(),
-    });
+    prompt.terminal = Some(terminal(tmux.path(), "77", "%3", dir));
 
     (prompt, tmux, z, socket)
 }

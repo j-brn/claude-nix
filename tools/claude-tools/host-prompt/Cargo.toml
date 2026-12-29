@@ -13,6 +13,7 @@ host-service.workspace = true
 libc.workspace = true
 nix = { workspace = true, features = ["fs", "poll", "term", "user"] }
 ratatui-core.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 test-support.workspace = true

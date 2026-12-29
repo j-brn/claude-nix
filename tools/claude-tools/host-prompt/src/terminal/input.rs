@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 
 use ratatui_core::style::{Color, Style};
 
-use super::wire::Question;
+use super::wire::{DENY, Question, UNLOCK};
 
 pub(super) const SETTLE_MS: u16 = 20;
+pub(super) const SETTLE: Duration = Duration::from_millis(SETTLE_MS as u64);
 pub(super) const GREEN: Style = Style::new().fg(Color::Indexed(2));
 pub(super) const RED: Style = Style::new().fg(Color::Indexed(1));
 pub(super) const YELLOW: Style = Style::new().fg(Color::Indexed(3));
-const QUIET: Duration = Duration::from_secs(1);
+pub(super) const QUIET: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Key {
@@ -67,7 +68,14 @@ impl Question<'_> {
         if self.pick {
             return vec![
                 ("Continue", GREEN, Act::Done),
-                ("Cancel", RED, Act::Reply("deny")),
+                ("Cancel", RED, Act::Reply(DENY)),
+            ];
+        }
+
+        if self.unlock.is_some() {
+            return vec![
+                ("Unlock", GREEN, Act::Reply(UNLOCK)),
+                ("Deny", RED, Act::Reply(DENY)),
             ];
         }
 
@@ -77,7 +85,7 @@ impl Question<'_> {
             entries.push((self.label, YELLOW, Act::Reply("extra")));
         }
 
-        entries.push(("Deny", RED, Act::Reply("deny")));
+        entries.push(("Deny", RED, Act::Reply(DENY)));
 
         entries
     }
@@ -96,7 +104,7 @@ impl Question<'_> {
 
                 // Nothing here answers: the screen shows text the session wrote.
                 return match key {
-                    Key::Esc => Some(Act::Reply("deny")),
+                    Key::Esc => Some(Act::Reply(DENY)),
                     Key::Tab => Some(Act::Show(View::UNSEEN)),
                     Key::Space | Key::Enter => Some(Act::Disarm),
                     _ if !fits => None,
@@ -112,7 +120,7 @@ impl Question<'_> {
         let any = from < to;
 
         match key {
-            Key::Esc => Some(Act::Reply("deny")),
+            Key::Esc => Some(Act::Reply(DENY)),
             Key::Tab if fits && !self.context.is_empty() => Some(Act::Show(View::Screen {
                 top: usize::MAX,
                 page: 0,
@@ -142,6 +150,29 @@ impl Question<'_> {
     }
 }
 
+/// The Esc key where a password may be typed: a read of its own that nothing follows for a moment.
+#[derive(Default)]
+pub(super) struct EscKey(Option<Instant>);
+
+impl EscKey {
+    pub(super) fn feed(&mut self, read: &[u8], now: Instant) {
+        self.0 = (read == b"\x1b" && self.0.is_none()).then_some(now);
+    }
+
+    /// Whether the key was typed. `idle` says that the last wait for input ended without any.
+    pub(super) fn tick(&mut self, now: Instant, idle: bool) -> bool {
+        idle && self
+            .0
+            .take_if(|since| now.saturating_duration_since(*since) >= SETTLE)
+            .is_some()
+    }
+
+    /// Whether [`EscKey::tick`] has to look again after a short wait.
+    pub(super) fn is_settling(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 pub(super) struct Input {
     pub(super) armed: bool,
     quiet_since: Instant,
@@ -168,10 +199,8 @@ impl Input {
             self.armed = true;
         }
 
-        let settle = Duration::from_millis(SETTLE_MS.into());
-
         self.held
-            .take_if(|(_, since)| now.saturating_duration_since(*since) >= settle)
+            .take_if(|(_, since)| now.saturating_duration_since(*since) >= SETTLE)
             .map(|(key, _)| key)
     }
 

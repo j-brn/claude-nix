@@ -1,4 +1,4 @@
-//! The answer to a prompt.
+//! The answers to a prompt.
 
 /// The user's answer to a [`Prompt`](crate::Prompt).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,4 +17,22 @@ pub enum Answer {
     /// in time, tmux did not tell whether another prompt could cover it there, or the terminal that
     /// showed it had left. The user has not decided anything.
     NoTerminal,
+}
+
+/// How [`Prompt::unlock`](crate::Prompt::unlock) ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unlocking {
+    /// The unlock program succeeded.
+    Unlocked,
+    /// The request ended while the unlock program ran, which goes on. Whether it succeeds shows
+    /// elsewhere; the question must not be asked again for the same request.
+    Started,
+    /// The user said no.
+    Denied,
+    /// The question ran out of time, broke off or lost its requester. The user has not decided
+    /// anything.
+    Ended,
+    /// Another question of this prompt was still open, or questions for the same tmux pane held it
+    /// until too little time was left.
+    Refused,
 }

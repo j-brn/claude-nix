@@ -7,18 +7,20 @@ use std::{process, thread};
 
 use nix::fcntl::Flock;
 
-use super::display::{Client, Lock, TMUX_TIMEOUT, Terminal, Unclear};
+use super::display::{Client, Lock, Terminal, Unclear};
 use super::shown::{Outcome, Place, Shown};
-use super::wire::{EXPIRED, Exchange, Heard, encode};
+use super::wire::{EXPIRED, Exchange, Heard, UNLOCK, encode};
 use crate::answer::Answer;
 use crate::limits::seconds_left;
 
-const CHECK_EVERY: Duration = Duration::from_secs(1);
+pub(super) const CHECK_EVERY: Duration = Duration::from_secs(1);
 // More than CHECK_EVERY, so that a prompt of another process that looks once a second comes first.
 const TURN: Duration = Duration::from_millis(1500);
 // Less than this is too short to read a question that moved and wait out its quiet second.
-const LEAST_LEFT: Duration = Duration::from_secs(2);
+pub(super) const LEAST_LEFT: Duration = Duration::from_secs(2);
 const QUEUE_FLOOR: Duration = Duration::from_secs(15);
+// How long after its deadline a prompt program that does not end by itself is waited for.
+pub(super) const GUARD: Duration = Duration::from_secs(15);
 const REPLY_LIMIT: usize = 16;
 
 pub(crate) struct Asked<'a> {
@@ -84,12 +86,12 @@ fn most_active<'a>(
     clients.min_by_key(|(_, client)| Reverse(client.activity))
 }
 
-struct Seen {
+pub(super) struct Seen {
     since: u64,
     known: Vec<Client>,
     newest: Option<Client>,
     // Whether a prompt program got the question, so that it was on screen.
-    on_screen: bool,
+    pub(super) on_screen: bool,
 }
 
 impl Seen {
@@ -150,8 +152,8 @@ impl Terminal {
     // neither, and none while a failed look leaves open whether there is a meta session. No prompt
     // blocks on a lock; it looks again after CHECK_EVERY, so neither one that waits for a terminal
     // nor one that queues keeps another from its client.
-    pub(crate) fn show(&self, timeout: u32, asked: &Asked) -> Option<Result<String, Answer>> {
-        let floor = QUEUE_FLOOR.min(Duration::from_secs(timeout.into()) / 2);
+    pub(crate) fn show(&self, asked: &Asked) -> Option<Result<String, Answer>> {
+        let floor = QUEUE_FLOOR.min(asked.deadline.saturating_duration_since(Instant::now()) / 2);
         let mut latest = asked.deadline - floor;
         let mut seen = Seen::new();
         let mut wait_lock = None;
@@ -336,7 +338,11 @@ impl Terminal {
             };
         };
         let mut exchange = Exchange::new(stream, REPLY_LIMIT + asked.cells.len());
-        let outcome = self.await_answer(&mut shown, &mut exchange, &question, seen, asked);
+        let outcome = if asked.kind == UNLOCK {
+            self.await_unlock(&mut shown, &mut exchange, &question, seen, asked)
+        } else {
+            self.await_answer(&mut shown, &mut exchange, &question, seen, asked)
+        };
 
         // The prompt program waits for this close, so its session outlives the switch back.
         drop(shown);
@@ -358,7 +364,7 @@ impl Terminal {
         seen: &mut Seen,
         asked: &Asked,
     ) -> Outcome {
-        let guard = asked.deadline + Duration::from_secs(10) + TMUX_TIMEOUT;
+        let guard = asked.deadline + GUARD;
         let mut heard = match exchange.send(question, guard) {
             Some(()) => Heard::Nothing,
             None => Heard::Closed,
@@ -417,7 +423,7 @@ impl Terminal {
 
     // Whether the question is still shown to its client alone, no newer one is there and no other
     // prompt can cover it. `None` when tmux failed.
-    fn stays(&self, shown: &mut Shown, seen: &mut Seen) -> Option<bool> {
+    pub(super) fn stays(&self, shown: &mut Shown, seen: &mut Seen) -> Option<bool> {
         let look = self.look();
         let own_pane = shown.terminal.socket.is_none();
 
@@ -458,7 +464,6 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
     use std::{env, fs, io};
 
     use nix::errno::Errno;
@@ -468,10 +473,11 @@ mod tests {
     use test_support::{Tmux, Zenity, wait_until};
 
     use super::*;
+    use crate::answer::Unlocking;
     use crate::prompt::Prompt;
     use crate::prompt::tests::assert_left;
     use crate::terminal::display::{CLIENT_FILTER, CLIENT_FORMAT};
-    use crate::terminal::fixture::{KILL, ROWS, SCREEN, setup};
+    use crate::terminal::fixture::{KILL, ROWS, SCREEN, beside, setup};
     use crate::terminal::wire::read_frame;
 
     fn ask(name: &str, options: &[&str], reply: &str) -> (Answer, Vec<String>, Tmux, PathBuf) {
@@ -899,7 +905,7 @@ mod tests {
     #[test]
     fn a_process_that_asks_again_at_once_lets_a_queued_prompt_go_first() {
         let (first, tmux, z, _) = setup("turn", 30);
-        let second = beside(&first, &z);
+        let second = beside(&first, z.path(), 30);
         let texts = thread::scope(|s| {
             s.spawn(|| {
                 for text in ["one", "two"] {
@@ -1020,30 +1026,11 @@ mod tests {
         File::open(path).is_ok_and(|file| Flock::lock(file, FlockArg::LockSharedNonblock).is_err())
     }
 
-    // As the host command broker and the SSH filter of one session.
-    fn beside(first: &Prompt, z: &Zenity) -> Prompt {
-        let mut second = Prompt::new(z.path(), 30);
-        let terminal = first.terminal.as_ref().unwrap();
-
-        second.terminal = Some(Terminal {
-            tmux: terminal.tmux.clone(),
-            socket: None,
-            server: terminal.server.clone(),
-            pane: terminal.pane.clone(),
-            dir: terminal.dir.clone(),
-            display: None,
-            origin: None,
-            last_shown: Mutex::default(),
-        });
-
-        second
-    }
-
     #[test]
     fn two_prompts_without_a_client_are_shown_in_turn_once_one_attaches() {
         let (first, tmux, z, socket) = without_client("two-askers", 30);
         let wait_lock = socket.with_file_name("77.3.wait.lock");
-        let second = beside(&first, &z);
+        let second = beside(&first, z.path(), 30);
         let answers = thread::scope(|s| {
             let asked =
                 [&first, &second].map(|prompt| s.spawn(|| prompt.ask(&[], "run?", &|| true)));
@@ -1064,6 +1051,25 @@ mod tests {
         assert_eq!(answers, [Answer::Allowed, Answer::Allowed]);
         assert_eq!(tmux.showings(), 2);
         assert!(!locked(&wait_lock));
+        assert!(z.args().is_empty());
+    }
+
+    #[test]
+    fn a_question_until_a_deadline_shows_the_time_left_to_it() {
+        let (prompt, tmux, z, _) = setup("until", 60);
+        let start = Instant::now();
+        let (answer, question) = thread::scope(|s| {
+            let program = s.spawn(|| tmux.answer("allow"));
+            let deadline = start + Duration::from_secs(9);
+
+            (
+                prompt.ask_until(deadline, &["--title=T"], "run?", &|| true),
+                program.join().unwrap(),
+            )
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert_left(&question[1], 9, start);
         assert!(z.args().is_empty());
     }
 
@@ -1297,6 +1303,67 @@ mod tests {
         assert_eq!(
             answered_while_moving("moving-guest", &clients, "deny", "allow"),
             (Answer::Allowed, 2)
+        );
+    }
+
+    // The unlock program's result comes after the client was found to have moved.
+    fn unlocking_while_moving(
+        name: &str,
+        clients: &str,
+        reply: &str,
+        then: &str,
+    ) -> (Option<Unlocking>, usize) {
+        let (prompt, tmux, z, _) = setup(name, 20);
+        let answer = thread::scope(|s| {
+            s.spawn(|| {
+                let (mut stream, _) = tmux.question();
+
+                tmux.set("list-clients", clients, 0);
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+                drop(stream);
+
+                if !then.is_empty() {
+                    assert!(shown(&tmux, 2));
+                    tmux.answer(then);
+                }
+            });
+
+            prompt.unlock(
+                Path::new("/bin/unlock"),
+                "blue heron",
+                &[],
+                "locked",
+                Instant::now() + Duration::from_secs(20),
+                &|| true,
+            )
+        });
+
+        assert!(z.args().is_empty());
+
+        (answer, tmux.showings())
+    }
+
+    #[test]
+    fn what_the_unlock_program_did_counts_wherever_the_client_is() {
+        for (reply, answer) in [
+            ("unlocked", Unlocking::Unlocked),
+            ("started", Unlocking::Started),
+        ] {
+            assert_eq!(
+                unlocking_while_moving(&format!("unlock-{reply}"), NEW, reply, ""),
+                (Some(answer), 1)
+            );
+        }
+    }
+
+    #[test]
+    fn a_denial_of_the_unlock_that_a_guest_may_have_given_is_asked_again() {
+        let clients = format!("{OLD}{}", NEW.replace("$0", "$1"));
+
+        assert_eq!(
+            unlocking_while_moving("unlock-guest", &clients, "deny", "unlocked"),
+            (Some(Unlocking::Unlocked), 2)
         );
     }
 

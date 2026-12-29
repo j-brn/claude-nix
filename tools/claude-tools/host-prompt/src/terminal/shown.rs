@@ -10,12 +10,12 @@ use host_service::wait;
 
 use super::display::{Client, TMUX_TIMEOUT, Terminal, is_id};
 use super::program::PROMPT_ARG;
-use super::wire::{CONNECT_TIMEOUT, Exchange, Heard};
+use super::session::{Asked, CHECK_EVERY, GUARD, LEAST_LEFT, Seen};
+use super::wire::{CONNECT_TIMEOUT, DENY, Exchange, Heard, STARTED, UNLOCKED};
 use crate::answer::Answer;
 use crate::limits::OUTPUT_LIMIT;
 
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
-const DENY: &str = "deny";
 
 pub(super) enum Outcome {
     Answered(String),
@@ -138,6 +138,46 @@ impl Shown<'_> {
         reply == DENY && !self.stray_keys && !self.unclear
     }
 
+    // The end of an unlock question: the user may still type the password, so the client stays until
+    // the program has seen that no more keys come and closes its end, or no client is left on the
+    // prompt. What the program says of itself counts wherever its client is by then. A denial has
+    // to pass `is_denial` when it comes, else it is an empty reply.
+    pub(super) fn let_finish(
+        &mut self,
+        exchange: &mut Exchange,
+        reply: Option<String>,
+    ) -> Option<String> {
+        let least = Instant::now() + CLOSE_WAIT;
+        let mut reply = reply.map(|reply| self.checked(reply));
+
+        // A program that has already ended reads as closed below.
+        let _ = exchange.stream.shutdown(Shutdown::Write);
+
+        loop {
+            match exchange.hear(Instant::now() + CHECK_EVERY) {
+                Heard::Reply(late) => {
+                    reply.get_or_insert_with(|| self.checked(late));
+                }
+                Heard::Closed => return reply,
+                Heard::Nothing => {}
+            }
+
+            let left = self.place().is_some() && !self.borrowed && self.guests.is_empty();
+
+            if left && (reply.is_some() || Instant::now() >= least) {
+                return reply;
+            }
+        }
+    }
+
+    fn checked(&self, reply: String) -> String {
+        if reply == DENY && !self.is_denial(&reply) {
+            String::new()
+        } else {
+            reply
+        }
+    }
+
     // The program ends at the half-closed stream, so what it sent before is read here and nothing
     // comes later. A denial the user gave still counts; anything else is asked again where the
     // question goes.
@@ -165,6 +205,61 @@ impl Drop for Shown<'_> {
 
         // One that stays refuses connections, and the next prompt of this process replaces it.
         let _ = fs::remove_file(self.socket);
+    }
+}
+
+impl Terminal {
+    // The client stays on the prompt until the program is done with its keys, whatever ends the
+    // question. Unanswered, it is no denial but a question that ended.
+    pub(super) fn await_unlock(
+        &self,
+        shown: &mut Shown,
+        exchange: &mut Exchange,
+        question: &[u8],
+        seen: &mut Seen,
+        asked: &Asked,
+    ) -> Outcome {
+        let guard = asked.deadline + GUARD;
+        let mut moved = false;
+        let mut reply = None;
+
+        seen.on_screen |= exchange.send(question, guard).is_some();
+
+        loop {
+            match exchange.hear(guard.min(Instant::now() + CHECK_EVERY)) {
+                Heard::Reply(heard) => {
+                    self.stays(shown, seen);
+                    reply = Some(heard);
+                    break;
+                }
+                Heard::Closed => break,
+                Heard::Nothing => {}
+            }
+
+            if !(asked.alive)() || Instant::now() >= guard {
+                break;
+            }
+
+            // Too little time to ask again elsewhere, so the program ends it at the deadline.
+            if asked.deadline.saturating_duration_since(Instant::now()) < LEAST_LEFT {
+                continue;
+            }
+
+            if self.stays(shown, seen) == Some(false) {
+                moved = true;
+                break;
+            }
+        }
+
+        match shown.let_finish(exchange, reply) {
+            Some(reply) if [UNLOCKED, STARTED, DENY].contains(&reply.as_str()) => {
+                Outcome::Answered(reply)
+            }
+            // A denial that may be another's, see `Shown::let_finish`.
+            Some(reply) if reply.is_empty() => Outcome::Moved,
+            _ if moved => Outcome::Moved,
+            _ => Outcome::Unanswered(Answer::NoTerminal),
+        }
     }
 }
 

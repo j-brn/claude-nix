@@ -1,16 +1,19 @@
 //! A yes/no or checklist question on the host, shown by tmux or zenity.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use host_service::{wait, without_ld};
 
-use crate::answer::Answer;
+use crate::answer::{Answer, Unlocking};
 use crate::limits::{OUTPUT_LIMIT, seconds_left};
-use crate::terminal::{Asked, Terminal, option};
+use crate::terminal::{Asked, DENY, STARTED, Terminal, UNLOCK, UNLOCKED, option};
+
+/// The option that titles the screen of [`Prompt::unlock`].
+pub const UNLOCK_TITLE: &str = "--title=Vault locked";
 
 /// A yes/no or checklist question on the host, one at a time: in a tmux session of its
 /// own on a terminal attached to the jail session when [`Prompt::with_tmux`] applies, as a
@@ -71,26 +74,33 @@ impl Prompt {
     /// `--title=` and `--extra-button=`; No is the default answer. A question in tmux is
     /// refused once `alive` says that its requester has left.
     pub fn ask(&self, options: &[&str], text: &str, alive: &dyn Fn() -> bool) -> Answer {
+        self.ask_until(self.deadline(), options, text, alive)
+    }
+
+    /// Asks like [`Prompt::ask`], but waits for an answer until `deadline`.
+    pub fn ask_until(
+        &self,
+        deadline: Instant,
+        options: &[&str],
+        text: &str,
+        alive: &dyn Fn() -> bool,
+    ) -> Answer {
         // One question per prompt, so a flood of requests cannot stack up in the pane's queue.
         if self.open.swap(true, Ordering::SeqCst) {
             return Answer::Refused;
         }
 
-        let deadline = self.deadline();
         let titled = self.titled(options);
         let options: Vec<&str> = titled.iter().map(String::as_str).collect();
         let shown = self.terminal.as_ref().and_then(|terminal| {
-            terminal.show(
-                self.timeout,
-                &Asked {
-                    kind: "ask",
-                    options: &options,
-                    text,
-                    cells: &[],
-                    deadline,
-                    alive,
-                },
-            )
+            terminal.show(&Asked {
+                kind: "ask",
+                options: &options,
+                text,
+                cells: &[],
+                deadline,
+                alive,
+            })
         });
         let answer = match shown {
             Some(Ok(reply)) => match reply.as_str() {
@@ -105,6 +115,64 @@ impl Prompt {
         self.open.store(false, Ordering::SeqCst);
 
         answer
+    }
+
+    /// Whether a question goes to a terminal in tmux, so that [`Prompt::unlock`] can ask.
+    pub fn has_terminal(&self) -> bool {
+        self.terminal.is_some()
+    }
+
+    /// Shows `text` below `phrase` with the choice to unlock the vault, reads the password on the
+    /// terminal and gives it to the unlock `program`. Of `options` it uses only `--title=`. The
+    /// request ends at `deadline`, or once `alive` says that its requester has left; the call returns
+    /// only after the screen is gone, which can take longer while somebody still types.
+    ///
+    /// `None` when there is no terminal to ask on or tmux fails; no dialog is shown then, and no
+    /// unlock program was started.
+    pub fn unlock(
+        &self,
+        program: &Path,
+        phrase: &str,
+        options: &[&str],
+        text: &str,
+        deadline: Instant,
+        alive: &dyn Fn() -> bool,
+    ) -> Option<Unlocking> {
+        let terminal = self.terminal.as_ref()?;
+        let program = program.to_str()?;
+
+        if self.open.swap(true, Ordering::SeqCst) {
+            return Some(Unlocking::Refused);
+        }
+
+        let titled = self.titled(options);
+        let options: Vec<&str> = titled.iter().map(String::as_str).collect();
+        let shown = if deadline > Instant::now() {
+            terminal.show(&Asked {
+                kind: UNLOCK,
+                options: &options,
+                text,
+                cells: &[program, phrase],
+                deadline,
+                alive,
+            })
+        } else {
+            Some(Err(Answer::NoTerminal))
+        };
+
+        self.open.store(false, Ordering::SeqCst);
+
+        Some(match shown? {
+            Ok(reply) => match reply.as_str() {
+                UNLOCKED => Unlocking::Unlocked,
+                STARTED => Unlocking::Started,
+                DENY => Unlocking::Denied,
+                _ => Unlocking::Ended,
+            },
+            // It is also the answer for a requester that has left.
+            Err(Answer::Refused) if alive() => Unlocking::Refused,
+            Err(_) => Unlocking::Ended,
+        })
     }
 
     /// Shows `text` above a checklist with the extra zenity `options` (a tmux prompt uses
@@ -144,17 +212,14 @@ impl Prompt {
         let titled = self.titled(options);
         let options: Vec<&str> = titled.iter().map(String::as_str).collect();
         let shown = self.terminal.as_ref().and_then(|terminal| {
-            terminal.show(
-                self.timeout,
-                &Asked {
-                    kind: "pick",
-                    options: &options,
-                    text,
-                    cells: rows.as_flattened(),
-                    deadline,
-                    alive,
-                },
-            )
+            terminal.show(&Asked {
+                kind: "pick",
+                options: &options,
+                text,
+                cells: rows.as_flattened(),
+                deadline,
+                alive,
+            })
         });
         let picked = match shown {
             Some(Ok(reply)) => reply

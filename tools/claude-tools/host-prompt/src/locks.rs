@@ -4,9 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
+use host_service::prompt::DIR;
+
 /// The directory of the prompts' sockets and pane locks, under the user's runtime directory.
 pub fn prompt_dir(runtime: &Path) -> PathBuf {
-    runtime.join("claude-prompt")
+    runtime.join(DIR)
 }
 
 /// The lock in `dir`, the [`prompt_dir`], of a prompt on the terminal of `pane`, such as `%3`, of

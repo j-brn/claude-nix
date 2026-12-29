@@ -9,8 +9,17 @@ pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const QUESTION_LIMIT: usize = 64 * 1024;
 pub(super) const CONTEXT_LIMIT: usize = 64 * 1024;
 
+/// The kind of a question whose first choice leads to the password field.
+pub(crate) const UNLOCK: &str = "unlock";
+
 /// The reply of a prompt program whose question ran out of time.
 pub(super) const EXPIRED: &str = "expired";
+/// The reply to a question the user turned down.
+pub(crate) const DENY: &str = "deny";
+/// The reply of a prompt program whose unlock program succeeded.
+pub(crate) const UNLOCKED: &str = "unlocked";
+/// The reply of a prompt program that ends while its unlock program still runs.
+pub(crate) const STARTED: &str = "started";
 
 pub(super) enum Heard {
     Reply(String),
@@ -118,6 +127,16 @@ pub(super) fn encode(
     Some(frame)
 }
 
+/// What a question about the locked vault has beside its text.
+#[derive(Clone)]
+pub(super) struct Unlock<'a> {
+    pub(super) program: &'a str,
+    pub(super) phrase: &'a str,
+    // The status with which the unlock program failed before the question came back.
+    pub(super) failed: Option<i32>,
+}
+
+#[derive(Clone)]
 pub(super) struct Question<'a> {
     pub(super) pick: bool,
     pub(super) timeout: u32,
@@ -126,6 +145,7 @@ pub(super) struct Question<'a> {
     pub(super) text: &'a str,
     pub(super) context: &'a str,
     pub(super) rows: Vec<[&'a str; 3]>,
+    pub(super) unlock: Option<Unlock<'a>>,
 }
 
 pub(super) fn read_frame(stream: &mut UnixStream) -> Option<Vec<u8>> {
@@ -153,9 +173,17 @@ pub(super) fn parse(payload: &str) -> Option<Question<'_>> {
     let [kind, timeout, title, label, text, context, cells @ ..] = fields.as_slice() else {
         return None;
     };
-    let pick = match *kind {
-        "ask" if cells.is_empty() => false,
-        "pick" if cells.len() % 3 == 0 => true,
+    let (pick, unlock) = match (*kind, cells) {
+        ("ask", []) => (false, None),
+        ("pick", _) if cells.len() % 3 == 0 => (true, None),
+        (UNLOCK, [program, phrase]) => (
+            false,
+            Some(Unlock {
+                program,
+                phrase,
+                failed: None,
+            }),
+        ),
         _ => return None,
     };
 
@@ -170,7 +198,12 @@ pub(super) fn parse(payload: &str) -> Option<Question<'_>> {
         label,
         text,
         context,
-        rows: cells.as_chunks::<3>().0.to_vec(),
+        rows: if pick {
+            cells.as_chunks::<3>().0.to_vec()
+        } else {
+            Vec::new()
+        },
+        unlock,
     })
 }
 
@@ -233,6 +266,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unlock_question_carries_the_program_and_the_phrase() {
+        let cells = ["/bin/unlock", "blue heron"];
+        let frame = encode(UNLOCK, 7, &["--title=T"], "text", "ctx", &cells).unwrap();
+        let question = parse(str::from_utf8(&frame[4..]).unwrap()).unwrap();
+        let unlock = question.unlock.unwrap();
+
+        assert!(!question.pick && question.rows.is_empty());
+        assert_eq!((question.text, question.context), ("text", "ctx"));
+        assert_eq!([unlock.program, unlock.phrase], cells);
+        assert_eq!(unlock.failed, None);
+    }
+
+    #[test]
     fn question_round_trips_and_rejects_malformed_frames() {
         let frame = encode(
             "pick",
@@ -268,6 +314,9 @@ mod tests {
             "pick\x005\0T\0\0text\0ctx\0a\0b",
             "other\x005\0T\0\0text\0ctx",
             "ask\0soon\0T\0\0text\0ctx",
+            "unlock\x005\0T\0\0text\0ctx",
+            "unlock\x005\0T\0\0text\0ctx\0/bin/unlock",
+            "unlock\x005\0T\0\0text\0ctx\0/bin/unlock\0heron\0x",
         ] {
             assert!(parse(bad).is_none(), "{bad:?}");
         }

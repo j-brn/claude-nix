@@ -10,6 +10,7 @@ use ratatui_core::text::Span;
 use ratatui_core::widgets::Widget;
 
 use super::input::{RED, View};
+use super::paint::emitted;
 use super::text::{cells, push, wrap};
 use super::wire::Question;
 
@@ -17,8 +18,22 @@ use super::wire::Question;
 /// every row of that line, and a requester held to ASCII cannot write it.
 pub const MARK: &str = "» ";
 
-const MIN_COLS: usize = 24;
+pub(super) const MIN_COLS: usize = 24;
 const MIN_PAGE: usize = 3;
+const WAYS: [Way; 2] = [
+    Way::new(true, true, None),
+    Way::new(true, true, Some(MIN_PAGE)),
+];
+// The phrase and the warning above the text are in all of them.
+const UNLOCK_WAYS: [Way; 7] = [
+    WAYS[0],
+    Way::new(false, true, None),
+    Way::new(false, false, None),
+    WAYS[1],
+    Way::new(false, true, Some(MIN_PAGE)),
+    Way::new(false, false, Some(MIN_PAGE)),
+    Way::new(false, false, Some(1)),
+];
 // The countdown and the wait line, which are never wider than MIN_COLS.
 const TAIL: usize = 2;
 const GUTTER: &str = "| ";
@@ -27,10 +42,25 @@ const TOO_SMALL: &str = "The window is too small to answer. Enlarge it, or press
 const HEADER: &str =
     "Session screen when this prompt was shown. Written by the session, not by this prompt.";
 const SCREEN_HINT: &str = "Up/Down and PgUp/PgDn scroll, Tab returns to the prompt, Esc denies.";
-const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
-const BLUE: Style = Style::new().fg(Color::Indexed(4));
-const TITLE: Style = BLUE.add_modifier(Modifier::BOLD);
-const URGENT: Style = RED.add_modifier(Modifier::BOLD);
+pub(super) const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
+pub(super) const BLUE: Style = Style::new().fg(Color::Indexed(4));
+pub(super) const TITLE: Style = BLUE.add_modifier(Modifier::BOLD);
+pub(super) const URGENT: Style = RED.add_modifier(Modifier::BOLD);
+
+/// One way to lay out a question; the first that has room is taken.
+#[derive(Clone, Copy)]
+struct Way {
+    blanks: bool,
+    hint: bool,
+    // The least rows of the text on a page, `None` for all of it at once.
+    page: Option<usize>,
+}
+
+impl Way {
+    const fn new(blanks: bool, hint: bool, page: Option<usize>) -> Self {
+        Self { blanks, hint, page }
+    }
+}
 
 impl Question<'_> {
     pub(super) fn render(
@@ -51,9 +81,10 @@ impl Question<'_> {
             usize::from(rows.saturating_sub(2)),
         );
 
-        let (frame, fits) = finish(lines, fits, armed, left, (cols, rows), Style::new(), true);
+        let tail = tail(armed, left, Style::new());
+        let (frame, at) = finish(lines, fits, &tail, (cols, rows), true);
 
-        (frame, fits, view)
+        (frame, at.is_some(), view)
     }
 
     pub(super) fn screen(
@@ -89,9 +120,9 @@ impl Question<'_> {
             lines = too_small(width);
         }
 
-        let (frame, fits) = finish(lines, fits, armed, left, (cols, rows), TITLE, false);
+        let (frame, at) = finish(lines, fits, &tail(armed, left, TITLE), (cols, rows), false);
 
-        (frame, fits, View::Screen { top, page })
+        (frame, at.is_some(), View::Screen { top, page })
     }
 
     fn layout(
@@ -102,21 +133,50 @@ impl Question<'_> {
         cols: usize,
         rows: usize,
     ) -> (Vec<(Style, String)>, bool, View) {
-        let mut lines = Vec::new();
-        let mut hint = Vec::new();
-        let blank = (Style::new(), String::new());
+        let ways = if self.unlock.is_some() {
+            &UNLOCK_WAYS[..]
+        } else {
+            &WAYS
+        };
 
-        if !self.title.is_empty() {
-            push(&mut lines, cols, TITLE, "", "", self.title);
-            lines.push(blank.clone());
+        ways.iter()
+            .filter(|_| cols >= MIN_COLS)
+            .find_map(|way| self.arrange(way, checked, at, top, cols, rows))
+            .map_or_else(
+                || (too_small(cols), false, View::UNSEEN),
+                |(lines, view)| (lines, true, view),
+            )
+    }
+
+    // `None` when the rows do not have room for it.
+    fn arrange(
+        &self,
+        way: &Way,
+        checked: &[bool],
+        at: usize,
+        top: usize,
+        cols: usize,
+        rows: usize,
+    ) -> Option<(Vec<(Style, String)>, View)> {
+        let blank = (Style::new(), String::new());
+        let mut lines = self.head(cols);
+        let mut hint = Vec::new();
+
+        lines.extend(self.identity(cols));
+
+        if !way.blanks {
+            lines.retain(|(_, line)| !line.is_empty());
+        }
+
+        if way.hint {
+            let text = self.key_hint(way.page.is_some());
+
+            push(&mut hint, cols, Style::new(), "", "", &text);
         }
 
         let (body, starts) = self.body(checked, at, cols);
         let mut choices = self.choices(Some(at), cols);
-
-        push(&mut hint, cols, Style::new(), "", "", &self.key_hint(false));
-
-        let fixed = lines.len() + choices.len() + TAIL;
+        let fixed = lines.len() + choices.len() + hint.len() + TAIL;
         let stops = self.rows.len() + self.entries().len();
         let mut view = View::Prompt {
             top: 0,
@@ -125,21 +185,13 @@ impl Question<'_> {
             to: stops,
         };
 
-        if fixed + body.len() + 1 + hint.len() <= rows {
-            lines.extend(body);
-            lines.push(blank);
-        } else {
+        if let Some(least) = way.page {
             let total = body.len();
             let longest = wrap(&position(total, total, total, false), cols).len();
-            let mut place = Vec::new();
+            let page = rows.saturating_sub(fixed + longest);
 
-            hint.clear();
-            push(&mut hint, cols, Style::new(), "", "", &self.key_hint(true));
-
-            let page = rows.saturating_sub(fixed + longest + hint.len());
-
-            if page < MIN_PAGE {
-                return (too_small(cols), false, View::UNSEEN);
+            if page < least {
+                return None;
             }
 
             let top = top.min(total.saturating_sub(page));
@@ -161,31 +213,41 @@ impl Question<'_> {
                 },
             };
 
+            let mut place = Vec::new();
             let place_text = position(top + 1, end, total, last);
 
             push(&mut place, cols, Style::new(), "", "", &place_text);
             place.resize(longest, blank);
             lines.extend(body.into_iter().skip(top).take(page));
             lines.extend(place);
+        } else {
+            if fixed + body.len() + usize::from(way.blanks) > rows {
+                return None;
+            }
+
+            lines.extend(body);
+
+            if way.blanks {
+                lines.push(blank);
+            }
         }
 
         lines.extend(choices);
         lines.extend(hint);
 
         // Text from the request must not draw an edge of the border `render` puts around it.
-        for (_, line) in &mut lines {
-            *line = line.replace(|c| ('\u{2500}'..='\u{257f}').contains(&c), "\u{fffd}");
-        }
+        unruled(&mut lines);
 
-        if cols >= MIN_COLS {
-            (lines, true, view)
-        } else {
-            (too_small(cols), false, View::UNSEEN)
-        }
+        Some((lines, view))
     }
 
     // The rows that scroll, and where in them each checklist row starts.
-    fn body(&self, checked: &[bool], at: usize, cols: usize) -> (Vec<(Style, String)>, Vec<usize>) {
+    pub(super) fn body(
+        &self,
+        checked: &[bool],
+        at: usize,
+        cols: usize,
+    ) -> (Vec<(Style, String)>, Vec<usize>) {
         let mut lines = Vec::new();
         let mut starts = Vec::new();
         let quoted = format!("{GUTTER}{MARK}");
@@ -222,7 +284,7 @@ impl Question<'_> {
     }
 
     fn choices(&self, at: Option<usize>, cols: usize) -> Vec<(Style, String)> {
-        let mut lines = Vec::new();
+        let mut lines = self.failure(cols);
 
         for (i, (label, style, _)) in (self.rows.len()..).zip(self.entries()) {
             let marked = at == Some(i);
@@ -306,45 +368,51 @@ fn drawable(row: (Style, String), cols: u16) -> (Style, String) {
     )
 }
 
-fn finish(
-    mut lines: Vec<(Style, String)>,
-    mut fits: bool,
-    armed: bool,
-    left: Duration,
-    (cols, rows): (u16, u16),
-    normal: Style,
-    border: bool,
-) -> (Buffer, bool) {
-    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-    let countdown = if secs <= 10 { URGENT } else { normal };
-    let tail = [
-        (countdown, format!("Time left: {secs} s")),
-        (
-            normal,
-            if armed {
-                String::new()
-            } else {
-                WAIT.to_string()
-            },
-        ),
-    ];
+fn tail(armed: bool, left: Duration, normal: Style) -> [(Style, String); TAIL] {
+    let wait = if armed { "" } else { WAIT };
 
-    lines.extend(tail.clone());
+    [countdown(left, normal), (normal, wait.to_string())]
+}
+
+pub(super) fn countdown(left: Duration, normal: Style) -> (Style, String) {
+    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+
+    (
+        if secs <= 10 { URGENT } else { normal },
+        format!("Time left: {secs} s"),
+    )
+}
+
+pub(super) fn unruled(lines: &mut [(Style, String)]) {
+    for (_, line) in lines {
+        *line = line.replace(|c| ('\u{2500}'..='\u{257f}').contains(&c), "\u{fffd}");
+    }
+}
+
+// The frame, and where in it the first of `lines` starts when they fit.
+pub(super) fn finish(
+    mut lines: Vec<(Style, String)>,
+    fits: bool,
+    tail: &[(Style, String)],
+    (cols, rows): (u16, u16),
+    border: bool,
+) -> (Buffer, Option<(u16, u16)>) {
+    lines.extend_from_slice(tail);
 
     let (mut frame, pad, top) = draw(&lines, cols, rows);
 
     // `cells` only estimates ratatui's widths, so keys count only if the rows show the layout.
-    fits = fits
+    if fits
         && shows(&frame, pad, top, &lines)
-        && (!border || boxed(&mut frame, pad, top, lines.len()));
-
-    if !fits {
-        lines = too_small(usize::from(cols));
-        lines.extend(tail);
-        frame = draw(&lines, cols, rows).0;
+        && (!border || boxed(&mut frame, pad, top, lines.len()))
+    {
+        return (frame, Some((pad, top)));
     }
 
-    (frame, fits)
+    lines = too_small(usize::from(cols));
+    lines.extend_from_slice(tail);
+
+    (draw(&lines, cols, rows).0, None)
 }
 
 // The right edge follows the cells the rows occupy, not the `cells` estimate, so it never covers
@@ -384,7 +452,7 @@ fn boxed(frame: &mut Buffer, pad: u16, top: u16, height: usize) -> bool {
     true
 }
 
-fn draw(lines: &[(Style, String)], cols: u16, rows: u16) -> (Buffer, u16, u16) {
+pub(super) fn draw(lines: &[(Style, String)], cols: u16, rows: u16) -> (Buffer, u16, u16) {
     let mut buf = Buffer::empty(Rect::new(0, 0, cols, rows));
     // Centring uses the `cells` estimate; `shows` refuses a frame whose rows differ from the layout.
     let width = lines
@@ -417,67 +485,6 @@ fn shows(buf: &Buffer, pad: u16, top: u16, lines: &[(Style, String)]) -> bool {
     })
 }
 
-// No style sets a background, and `Cell::style` reports an unset colour as `Reset`: both stay
-// the terminal's own.
-fn sgr(style: Style) -> String {
-    let bold = if style.add_modifier.contains(Modifier::BOLD) {
-        ";1"
-    } else {
-        ""
-    };
-
-    match style.fg {
-        Some(Color::Indexed(n)) => format!("\x1b[0{bold};38;5;{n}m"),
-        _ => format!("\x1b[0{bold}m"),
-    }
-}
-
-pub(super) fn paint(buf: &Buffer) -> String {
-    let mut out = format!("{}\x1b[H\x1b[2J", sgr(Style::new()));
-
-    for (y, row) in buf
-        .content
-        .chunks(usize::from(buf.area.width.max(1)))
-        .enumerate()
-    {
-        let Some(last) = row
-            .iter()
-            .rposition(|c| c.symbol() != " " || c.style() != Cell::EMPTY.style())
-        else {
-            continue;
-        };
-        let mut style = Cell::EMPTY.style();
-
-        out += &format!("\x1b[{};1H{}\x1b[K", y + 1, sgr(Style::new()));
-
-        for cell in emitted(&row[..=last]) {
-            if cell.style() != style {
-                style = cell.style();
-                out += &sgr(style);
-            }
-
-            out += cell.symbol();
-        }
-    }
-
-    out
-}
-
-// The terminal draws a wide grapheme over the cells after it, so those cells are never sent.
-fn emitted(row: &[Cell]) -> impl Iterator<Item = &Cell> {
-    let mut hidden = 0;
-
-    row.iter().filter(move |cell| {
-        if hidden > 0 {
-            hidden -= 1;
-            return false;
-        }
-
-        hidden = cell.cell_width().saturating_sub(1);
-        true
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -485,6 +492,7 @@ mod tests {
     use super::*;
     use crate::terminal::fixture::{numbered, question, shapes, whole};
     use crate::terminal::input::{Act, GREEN, Key, View, YELLOW};
+    use crate::terminal::paint::paint;
 
     fn layout(
         question: &Question,
