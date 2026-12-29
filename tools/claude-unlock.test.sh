@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that claude-unlock says how its program ended, closes only on a lone Esc typed after that, and ends with its terminal.
+# Checks that claude-unlock says how its program ended, closes only on a lone Esc typed after that, and ends with its terminal,
+# and that only a success changes the stamp.
 set -euo pipefail
 
 UNLOCK=$(realpath -- "$1")
@@ -27,10 +28,12 @@ chmod +x -- "$ROOT/program"
 mkfifo -- "$ROOT/never"
 
 # A background job of a script ignores Ctrl-C, unlike a popup, so the signals are set back.
+runtime=
 launch() {
   rm -f -- "$ROOT/pids" "$ROOT/status"
   echo "$1" >"$ROOT/mode"
-  script -qfec "exec env -i --default-signal $UNLOCK $ROOT/program" /dev/null <"$ROOT/in" >"$ROOT/log" 2>&1 &
+  script -qfec "exec env -i --default-signal ${runtime:+XDG_RUNTIME_DIR=$runtime} $UNLOCK $ROOT/program" /dev/null \
+    <"$ROOT/in" >"$ROOT/log" 2>&1 &
   launched=$!
   wait_for test -s "$ROOT/pids" || fail "the program did not start"
   read -r wrapper program <"$ROOT/pids"
@@ -62,6 +65,29 @@ for mode in sane '-icanon -echo' 'raw -echo'; do
     keys=('\r' '\e[18~')
   done
 done
+
+# Ends the program with status $1 and takes what claude-unlock then says, without any error.
+ends() {
+  launch sane
+  echo "$1" >"$ROOT/status"
+  wait_for shows 'Esc closes.' || fail "no result on status $1 with XDG_RUNTIME_DIR=$runtime"
+  ! shows 'line ' || fail "an error on status $1 with XDG_RUNTIME_DIR=$runtime"
+  closes
+}
+runtime=
+ends 0
+runtime=$ROOT/run
+ends 0
+[[ ! -e $runtime ]] || fail "it made the missing directory"
+stamp=$runtime/claude-prompt/unlocked
+mkdir -p -- "${stamp%/*}"
+: >"$stamp"
+touch -d @1 -- "$stamp"
+ends 1
+[[ $(stat -c %Y -- "$stamp") == 1 ]] || fail "a failure changed the stamp"
+ends 0
+[[ $(stat -c %Y -- "$stamp") != 1 ]] || fail "a success left the stamp as it was"
+runtime=
 
 launch sane
 press '\x03'

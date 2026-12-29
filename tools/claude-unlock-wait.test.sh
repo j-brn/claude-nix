@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks that claude-unlock-wait shows its notice on every terminal of the Claude sessions until its check succeeds, that keys
 # and output still pass, and when it gives up. The terminals are panes of another tmux server, which shows what they display.
+# With CLAUDE_UNLOCK_PIPE, checks what it writes to the FIFO instead.
 set -euo pipefail
 
 WAIT=$(realpath -- "$1")
@@ -8,7 +9,7 @@ ROOT=$(realpath -- "$(mktemp -d)")
 readonly WAIT ROOT NOTICE='Keys locked: press F7, then type in the popup'
 readonly PLAIN=$ROOT/claude-tmux/1.sock TASK=$ROOT/claude-task/task/tmux.sock
 readonly DEAD=$ROOT/claude-tmux/0.sock HANGING=$ROOT/claude-tmux/2.sock
-unset TMUX TMUX_PANE
+unset TMUX TMUX_PANE CLAUDE_UNLOCK_PIPE
 mkdir -p -- "${PLAIN%/*}" "${TASK%/*}"
 servers=()
 trap 'kill -s KILL -- "${servers[@]}" "${waiter:-}" 2>/dev/null || true; rm -rf -- "$ROOT"' EXIT
@@ -52,6 +53,77 @@ exits() {
 
 launch 60
 exits 3 'without a server'
+CLAUDE_UNLOCK_PIPE='' launch 60
+exits 3 'with an empty CLAUDE_UNLOCK_PIPE'
+
+readonly PIPE=$ROOT/pipe
+refused() {
+  wait_for gone "$waiter" || fail "claude-unlock-wait is still there $1"
+  local status=0
+  wait "$waiter" || status=$?
+  ((status == 1)) || fail "exit status $status $1, expected 1"
+  [[ $(<"$ROOT/stderr") == *'vault is locked'*'press F7'* ]] || fail "no word on F7 $1: $(<"$ROOT/stderr")"
+}
+# What is in the FIFO, which descriptor 4 holds open.
+written() {
+  local bytes=
+  read -r -t 0.5 -n 100 -u 4 bytes || true
+  [[ $bytes == "$1" ]] || fail "'$bytes' in the FIFO $2, expected '$1'"
+}
+
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60
+refused 'without a FIFO'
+[[ ! -e $PIPE ]] || fail "it created the missing path"
+echo kept >"$PIPE"
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60
+refused 'with a regular file'
+[[ $(<"$PIPE") == kept ]] || fail "it wrote to the regular file"
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60 true
+exits 0 'with a regular file and an open vault'
+[[ $(<"$PIPE") == kept ]] || fail "it wrote to the regular file of an open vault"
+rm -- "$PIPE"
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60 true
+exits 0 'without a FIFO and an open vault'
+[[ ! -e $PIPE ]] || fail "it created the missing path of an open vault"
+
+# Succeeds in the third round.
+# shellcheck disable=SC2016 # expands in the inner Bash
+third=("$BASH" -c 'echo >>"$0"; mapfile -t rounds <"$0"; ((${#rounds[@]} >= 3))' "$ROOT/rounds")
+mkfifo -- "$PIPE"
+exec 4<>"$PIPE"
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60 "${third[@]}"
+exits 0 'with a FIFO'
+written llu 'after three rounds'
+
+# A daemon that the check starts must not keep the FIFO open.
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60 test ! -e /proc/self/fd/3
+exits 0 'with a check that must not get descriptor 3'
+written u 'after a check without descriptor 3'
+
+# A full pipe that nobody reads must not block a write.
+dd if=/dev/zero of="$PIPE" bs=4096 oflag=nonblock status=none 2>/dev/null || true
+rm -- "$ROOT/rounds"
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60 "${third[@]}"
+exits 0 'with a full FIFO'
+exec 4>&-
+rm -- "$PIPE"
+
+mkfifo -- "$PIPE"
+exec 4<>"$PIPE"
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60
+read -r -t 10 -n 1 -u 4 byte && [[ $byte == l ]] || fail "no l in the FIFO"
+rm -- "$PIPE"
+refused 'after the FIFO was removed'
+[[ ! -e $PIPE ]] || fail "a file is at the removed FIFO's path"
+exec 4>&-
+
+mkfifo -- "$PIPE"
+exec 4<>"$PIPE"
+CLAUDE_UNLOCK_PIPE=$PIPE launch 60 rm -- "$PIPE"
+exits 0 'when the FIFO went before the success'
+[[ ! -e $PIPE ]] || fail "a file is at the removed FIFO's path"
+written '' 'after the FIFO was removed'
+exec 4>&-
 
 serve "$DEAD"
 kill -s KILL -- "${servers[0]}"

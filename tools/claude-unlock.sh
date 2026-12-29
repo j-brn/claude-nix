@@ -9,6 +9,8 @@ trap : INT QUIT
 
 if "$1"; then
   result='Unlocked.'
+  # The stamp's modification time says when the last unlock was.
+  [[ ! ${XDG_RUNTIME_DIR-} ]] || { : >"$XDG_RUNTIME_DIR/claude-prompt/unlocked"; } 2>/dev/null || true
 else
   result='The vault is still locked.'
 fi
