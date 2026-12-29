@@ -135,9 +135,13 @@ Answer in English unless the user writes in another language; then answer in tha
   timeout, and then for the prompt. Both waits add up and can exceed @callTimeout@ s: give that first
   command the full 600 s, and when it is still cut off, run it again after I have unlocked. After a
   timeout that a command was still waiting for, later commands fail at once until I have unlocked.
-  When the keys are locked, tell me to press F7 in the session's terminal (only in tmux with
-  `claude.jail.sshAgentUnlock` set); never ask for the master password and never draw a prompt
-  for it. Run a command whose unlock timed out again after I have unlocked, and before a long
+  A login, a signature or an approved `host-run` command may wait while I unlock on my screen.
+  After I deny that, commands that need the vault fail at once until I have unlocked, by F7 for
+  example: do not repeat them, say so and wait for my word. When the keys are locked, tell me to
+  press F7 in the session's terminal (only in tmux with `claude.jail.sshAgentUnlock` set). Never
+  ask for the master password or my unlock phrase, never draw an unlock screen or a password
+  prompt, and never read the phrase file. Run a command whose unlock timed out again after I have
+  unlocked, and before a long
   `host-run` command that needs the vault late, ask me to unlock first. A plain agent failure is
   my no, a
   timeout, or no terminal that could answer in time, and you cannot tell which: do not repeat the
