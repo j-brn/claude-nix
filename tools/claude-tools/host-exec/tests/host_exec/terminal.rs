@@ -6,10 +6,11 @@ use std::thread::{self, ScopedJoinHandle};
 use std::time::Duration;
 use std::{array, fs};
 
-use test_support::{WAIT, bash, short_socket_dir, unique, wait_until};
+use test_support::{WAIT, bash, install_executable, short_socket_dir, unique, wait_until};
 
 use crate::fixture::{Broker, DENIED, reply, run};
 use crate::job;
+use crate::unlock::{PHRASE, WAITS, with_unlock};
 
 // Longer than the second without a key after which a prompt takes an answer.
 const QUIET: Duration = Duration::from_millis(1500);
@@ -242,16 +243,20 @@ impl Drop for Terminal {
     }
 }
 
+fn in_terminal(command: &mut Command, own: &Server, meta: &Server) {
+    command
+        .arg("--tmux")
+        .arg("tmux")
+        // The brokers of a meta session and its children share it, and so the locks in it.
+        .env("XDG_RUNTIME_DIR", &meta.dir)
+        .env("CLAUDE_JAIL_TMUX", "1")
+        .env("TMUX", own.variable())
+        .env("TMUX_PANE", "%0");
+}
+
 fn broker(own: &Server, meta: Option<&Server>) -> Broker {
     Broker::spawn(&bash(), |base, command| {
-        command
-            .arg("--tmux")
-            .arg("tmux")
-            // The brokers of a meta session and its children share it, and so the locks in it.
-            .env("XDG_RUNTIME_DIR", &meta.unwrap_or(own).dir)
-            .env("CLAUDE_JAIL_TMUX", "1")
-            .env("TMUX", own.variable())
-            .env("TMUX_PANE", "%0");
+        in_terminal(command, own, meta.unwrap_or(own));
 
         if let Some(meta) = meta {
             let display = base.join("display");
@@ -601,5 +606,63 @@ fn a_childs_prompt_shows_on_its_own_terminal_once_the_meta_server_has_ended() {
         assert_eq!(request.join().unwrap(), run(0, "", ""));
     });
 
+    assert!(b.zenity.prompts().is_empty());
+}
+
+#[test]
+fn the_password_typed_on_the_screen_unlocks_the_vault_of_a_command() {
+    let server = Server::start();
+    let mut got = PathBuf::new();
+    let b = Broker::spawn(&bash(), |base, command| {
+        got = base.join("got");
+        install_executable(
+            &base.join("unlock"),
+            &format!(
+                "#!{}\nread -r password\necho \"$password $CLAUDE_UNLOCK_STDIN\" >'{}'\n: >'{}'\n",
+                bash().display(),
+                got.display(),
+                base.join("root/open").display()
+            ),
+        );
+        with_unlock(base, command);
+        in_terminal(command, &server, &server);
+    });
+    let mut terminal = server.attach("=claude", b"");
+    let sees = |text: &str| {
+        assert!(
+            wait_until(
+                || {
+                    let prompt = server.clients().pop().unwrap_or_default();
+
+                    server
+                        .tmux(&["capture-pane", "-p", "-t", &format!("{prompt}:")])
+                        .contains(text)
+                },
+                WAIT
+            ),
+            "{text}"
+        );
+    };
+
+    server.shows([false]);
+    thread::scope(|s| {
+        let request = s.spawn(|| b.host_run(WAITS));
+
+        sees("asks to run on the host");
+        thread::sleep(QUIET);
+        terminal.press(b"\r");
+        sees(PHRASE);
+        sees("which you approved:");
+        thread::sleep(QUIET);
+        terminal.press(b"\r");
+        sees("Master password");
+        thread::sleep(QUIET);
+        terminal.press(b"made up\r");
+        assert_eq!(request.join().unwrap(), run(0, "", ""));
+    });
+
+    server.shows([false]);
+    assert_eq!(fs::read_to_string(got).unwrap(), "made up 1\n");
+    assert_eq!(server.typed(), 0);
     assert!(b.zenity.prompts().is_empty());
 }

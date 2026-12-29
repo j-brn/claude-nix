@@ -16,11 +16,13 @@ mod broker;
 mod exec;
 mod job;
 mod request;
+mod unlock;
 mod writable;
 
 use broker::Broker;
 use exec::{RUNNING, signal_group};
 use job::Programs;
+use unlock::UnlockArgs;
 
 const MAX_CONNECTIONS: usize = 16;
 
@@ -37,6 +39,8 @@ fn serve(broker: &'static Broker, listen: &Path) -> io::Result<()> {
     {
         signal_group(pgid, Signal::SIGTERM);
     }
+
+    broker.close();
 
     host_service::remove_socket(listen)
 }
@@ -67,6 +71,8 @@ enum Action {
         meta: Option<String>,
         #[command(flatten)]
         programs: Programs,
+        #[command(flatten)]
+        unlock: UnlockArgs,
         listen: PathBuf,
         unit: OsString,
         git_root: PathBuf,
@@ -88,6 +94,7 @@ fn main() {
             bash,
             meta,
             programs,
+            unlock,
             listen,
             unit,
             git_root,
@@ -95,6 +102,7 @@ fn main() {
         } => {
             let prompt = Prompt::new(zenity, prompt_timeout.get()).with_tmux(tmux);
             let started = Broker::new(prompt, &bash, &unit, &git_root, &writable, meta, programs)
+                .map(|broker| broker.with_unlock(unlock))
                 .and_then(|broker| serve(Box::leak(Box::new(broker)), &listen));
 
             if let Err(e) = started {

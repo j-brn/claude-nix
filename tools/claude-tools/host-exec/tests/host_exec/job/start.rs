@@ -99,6 +99,7 @@ fn the_launcher_gets_the_sessions_values_only_for_what_it_passes_on() {
         "CLAUDE_TASK_DIR",
         "CLAUDE_BIND_RW",
         "CLAUDE_HANDOFF_DIR",
+        "CLAUDE_UNLOCK_PIPE",
     ];
     let mut path = String::new();
     let b = Broker::spawn(&bash(), |base, command| {

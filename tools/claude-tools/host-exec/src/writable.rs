@@ -8,6 +8,7 @@ use std::{env, fs};
 use host_service::{TMUX_ENV, json_string, printable, task, wrap_words};
 
 use crate::request::{WRAP, wrap};
+use crate::unlock::PIPE_ENV;
 
 /// The directories the jail can write to, each as written and with its symlinks resolved.
 pub(crate) struct Writable {
@@ -126,11 +127,12 @@ impl Writable {
 }
 
 /// Whether the variable `name` ties a program to the session: to the launcher's private tmux server,
-/// or to the jail's task role, which a claude it starts would take on. Nothing the broker starts gets
-/// such a variable. `claude-unlock-wait` still reaches the private servers, by their socket paths, to
-/// show its notice.
+/// to the FIFO of a command that waits for the vault, or to the jail's task role, which a claude it
+/// starts would take on. Nothing the broker starts inherits such a variable. `claude-unlock-wait`
+/// still reaches the private servers, by their socket paths, to show its notice.
 pub(crate) fn belongs_to_session(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| TMUX_ENV.contains(&name))
+    name.to_str()
+        .is_some_and(|name| name == PIPE_ENV || TMUX_ENV.contains(&name))
         || task::PREFIXES
             .iter()
             .any(|prefix| name.as_bytes().starts_with(prefix.as_bytes()))

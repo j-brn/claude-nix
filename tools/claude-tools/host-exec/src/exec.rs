@@ -14,11 +14,18 @@ use nix::sys::wait::waitpid;
 use nix::unistd::Pid;
 
 use crate::broker::{Broker, frame};
+use crate::unlock::Pipe;
 
 pub(crate) static RUNNING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
 impl Broker {
-    pub(crate) fn stream(&'static self, conn: Arc<UnixStream>, mut child: Child, cmd: String) {
+    pub(crate) fn stream(
+        &'static self,
+        conn: Arc<UnixStream>,
+        mut child: Child,
+        cmd: String,
+        pipe: Option<Pipe>,
+    ) {
         let pid = child.id() as i32;
         let sender = Arc::new(Sender {
             conn: Arc::clone(&conn),
@@ -28,6 +35,7 @@ impl Broker {
         let (exited, reapable) = mpsc::channel::<()>();
         let watcher = Arc::clone(&sender);
         let watched = cmd.clone();
+        let leftover = pipe.clone();
 
         RUNNING
             .lock()
@@ -36,7 +44,7 @@ impl Broker {
 
         // Only the watcher signals and reaps: until the reap, the zombie keeps the
         // pid and group id from reuse, so no signal reaches a recycled group.
-        let watch = spawn(move || self.watch(conn, pid, watcher, watched, reapable));
+        let watch = spawn(move || self.watch(conn, pid, watcher, watched, reapable, leftover));
 
         if let Err(e) = watch {
             self.note("error", &format!("thread: {e} cmd={}", json_string(&cmd)));
@@ -68,6 +76,7 @@ impl Broker {
         let status = exit_code(pid);
 
         drop(exited);
+        drop(pipe);
         // A background child or a root process under sudo can hold the pipes
         // open for good; the reply follows the main process, not the pipes.
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -97,6 +106,7 @@ impl Broker {
         watcher: Arc<Sender>,
         watched: String,
         reapable: mpsc::Receiver<()>,
+        leftover: Option<Pipe>,
     ) {
         // Returns on any byte, EOF or error; the handler shuts the socket down after the reply.
         let _ = (&*conn).read(&mut [0; 1]);
@@ -116,6 +126,7 @@ impl Broker {
         let _ = reapable.recv();
 
         reap(pid);
+        drop(leftover);
     }
 }
 

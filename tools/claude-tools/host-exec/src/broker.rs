@@ -24,6 +24,7 @@ use nix::unistd::{User, fchdir, getuid, setsid};
 
 use crate::job::{Jobs, Programs};
 use crate::request::{HostCommand, JobRequest, Refusal, Request, WRAP, parse, valid_reason, wrap};
+use crate::unlock::{PIPE_ENV, Pipe, UnlockArgs, Unlocks};
 use crate::writable::{Writable, realpath};
 
 const MAX_REQUEST: usize = 4096;
@@ -37,7 +38,8 @@ pub(crate) struct Broker {
     writable: Writable,
     user: String,
     bash: PathBuf,
-    prompt: Prompt,
+    pub(crate) prompt: Prompt,
+    pub(crate) unlocks: Option<Unlocks>,
     pub(crate) meta: Option<String>,
     pub(crate) jobs: Jobs,
 }
@@ -82,8 +84,24 @@ impl Broker {
             user,
             bash: bash.into(),
             prompt,
+            unlocks: None,
             meta,
         })
+    }
+
+    /// Lets commands raise the unlock screen that `args` ask for, when there is a terminal for it.
+    pub(crate) fn with_unlock(mut self, args: UnlockArgs) -> Self {
+        self.unlocks = env::var_os("XDG_RUNTIME_DIR")
+            .filter(|_| self.prompt.has_terminal())
+            .and_then(|runtime| Unlocks::new(args, Path::new(&runtime), &self.unit));
+        self
+    }
+
+    /// Removes what the commands that still run have in the runtime directory.
+    pub(crate) fn close(&self) {
+        if let Some(unlocks) = &self.unlocks {
+            unlocks.close();
+        }
     }
 
     pub(crate) fn note(&self, kind: &str, detail: &str) {
@@ -163,8 +181,10 @@ impl Broker {
         if self.prompt.is_open()
             && !matches!(&request, Ok(Request::Job(job)) if !matches!(job, JobRequest::Start { .. }))
         {
-            self.note("refused", "reason=prompt-open");
-            return self.refuse(client, Refusal::Refused);
+            let (reason, refusal) = self.refusal_while_open();
+
+            self.note("refused", reason);
+            return self.refuse(client, refusal);
         }
 
         let command = match request {
@@ -175,24 +195,37 @@ impl Broker {
             }
         };
 
-        if let Some(child) = self.start(client, &command, unlock_until) {
-            self.stream(conn, child, command.cmd);
+        if let Some((child, pipe)) = self.start(client, &command, unlock_until) {
+            self.stream(conn, child, command.cmd, pipe);
+        }
+    }
+
+    // An unlock screen can stay after its command, when nothing else shows what is still open.
+    fn refusal_while_open(&self) -> (&'static str, Refusal) {
+        if self.unlocks.as_ref().is_some_and(Unlocks::is_showing) {
+            ("reason=unlock-screen", Refusal::Unlocking)
+        } else {
+            ("reason=prompt-open", Refusal::Refused)
         }
     }
 
     fn start(
-        &self,
+        &'static self,
         client: Client,
         command: &HostCommand,
         unlock_until: Duration,
-    ) -> Option<Child> {
+    ) -> Option<(Child, Option<Pipe>)> {
         let (dir, real) = self.check(client, command)?;
 
         if !self.confirm(client, command, &real) {
             return None;
         }
 
-        self.run_bash(client, &command.cmd, &dir, unlock_until)
+        let pipe = self.unlock_pipe(command, &real, unlock_until);
+        let path = pipe.as_ref().map(Pipe::path);
+        let child = self.run_bash(client, &command.cmd, &dir, unlock_until, path)?;
+
+        Some((child, pipe))
     }
 
     /// The directory `command` is to run in and its real path, or `None` when the command is
@@ -265,15 +298,13 @@ impl Broker {
     fn confirm(&self, client: Client, command: &HostCommand, real: &str) -> bool {
         // The jail's values are printable ASCII, so only the broker writes a line break or MARK,
         // and --no-wrap keeps zenity from adding a row of their text without it.
-        let (who, writers) = match &self.meta {
-            Some(id) => (
-                format!("{}, the meta orchestrator of task {id},", self.unit),
-                "This task's jails",
-            ),
-            None => (self.unit.clone(), "The jail"),
+        let writers = match &self.meta {
+            Some(_) => "This task's jails",
+            None => "The jail",
         };
         let sentence = format!(
-            "Claude jail {who} asks to run on the host as {} (sudo = root, no password):",
+            "{} asks to run on the host as {} (sudo = root, no password):",
+            self.name_jail(),
             self.user
         );
         let text = format!(
@@ -291,6 +322,16 @@ impl Broker {
             .map_or_else(String::new, |id| format!("meta={id} "));
 
         self.decide(client, "Claude host command", &text, &meta, command, real)
+    }
+
+    pub(crate) fn name_jail(&self) -> String {
+        match &self.meta {
+            Some(id) => format!(
+                "Claude jail {}, the meta orchestrator of task {id},",
+                self.unit
+            ),
+            None => format!("Claude jail {}", self.unit),
+        }
     }
 
     /// Asks the user `text`, logs the answer to `command` in `real` after `subject`, and tells the
@@ -313,7 +354,7 @@ impl Broker {
             Answer::Allowed | Answer::Refused if gone(conn) => Err(Refusal::Gone),
             Answer::Allowed => Ok(()),
             Answer::Denied | Answer::Extra => Err(Refusal::Denied),
-            Answer::Refused => Err(Refusal::Refused),
+            Answer::Refused => Err(self.refusal_while_open().1),
             Answer::NoTerminal => Err(Refusal::NoTerminal),
         };
         let kind =
@@ -343,6 +384,7 @@ impl Broker {
         cmd: &str,
         dir: &File,
         unlock_until: Duration,
+        pipe: Option<&Path>,
     ) -> Option<Child> {
         let fd = dir.as_raw_fd();
         let mut command = Command::new(&self.bash);
@@ -353,6 +395,7 @@ impl Broker {
             .env_clear()
             .envs(self.writable.safe_env())
             .env("CLAUDE_UNLOCK_UNTIL", unlock_until.as_secs().to_string())
+            .envs(pipe.map(|path| (PIPE_ENV, path)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

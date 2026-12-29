@@ -18,6 +18,7 @@ pub(crate) enum Refusal {
     Json,
     Denied,
     Refused,
+    Unlocking,
     NoTerminal,
     Gone,
     Connections,
@@ -54,6 +55,12 @@ impl Refusal {
             Self::Json => ("json", "malformed request".into()),
             Self::Denied => ("denied", "denied or not answered in time".into()),
             Self::Refused => ("refused", "refused, another host prompt is open".into()),
+            Self::Unlocking => (
+                "unlock-screen",
+                "refused, the vault's unlock screen is still open; repeat the request once it has \
+                 closed"
+                    .into(),
+            ),
             Self::NoTerminal => (
                 "no-terminal",
                 "undecided, no terminal could answer the prompt in time".into(),

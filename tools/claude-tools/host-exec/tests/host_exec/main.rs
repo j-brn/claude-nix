@@ -8,4 +8,5 @@ mod job;
 mod prompt;
 mod request;
 mod terminal;
+mod unlock;
 mod writable;

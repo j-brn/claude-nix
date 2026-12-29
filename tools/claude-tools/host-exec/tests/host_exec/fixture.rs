@@ -60,6 +60,14 @@ impl Broker {
     }
 
     pub(crate) fn spawn(bash_path: &Path, setup: impl FnOnce(&Path, &mut Command)) -> Self {
+        Self::spawn_with_timeout(PROMPT_TIMEOUT, bash_path, setup)
+    }
+
+    pub(crate) fn spawn_with_timeout(
+        timeout: &str,
+        bash_path: &Path,
+        setup: impl FnOnce(&Path, &mut Command),
+    ) -> Self {
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(unique("host-exec"));
 
         for name in ["root", "extra", "other", "home"] {
@@ -97,7 +105,7 @@ impl Broker {
             .arg("--zenity")
             .arg(zenity.path())
             .arg("--prompt-timeout")
-            .arg(PROMPT_TIMEOUT)
+            .arg(timeout)
             .arg("--bash")
             .arg(bash_path)
             .arg("--launcher")
@@ -134,13 +142,7 @@ impl Broker {
 
     pub(crate) fn start_in_terminal(flag: bool) -> Self {
         Self::spawn(&bash(), |base, command| {
-            command
-                .env("CLAUDE_JAIL_TMUX", "1")
-                .env("CLAUDE_JAIL_DIR", "/srv")
-                .env("TMUX", "/tmux/test,1,0")
-                .env("TMUX_PANE", "%1")
-                .env("CLAUDE_PROMPT_DISPLAY", "/run/display")
-                .env("CLAUDE_PROMPT_ORIGIN", "app");
+            in_terminal(command);
 
             if flag {
                 command.arg("--tmux").arg(base.join("tmux"));
@@ -201,6 +203,17 @@ impl Broker {
     pub(crate) fn host_run(&self, cmd: &str) -> Run {
         finished(self.client(cmd).output().unwrap())
     }
+}
+
+/// Gives a broker the environment of a jail session in tmux.
+pub(crate) fn in_terminal(command: &mut Command) {
+    command
+        .env("CLAUDE_JAIL_TMUX", "1")
+        .env("CLAUDE_JAIL_DIR", "/srv")
+        .env("TMUX", "/tmux/test,1,0")
+        .env("TMUX_PANE", "%1")
+        .env("CLAUDE_PROMPT_DISPLAY", "/run/display")
+        .env("CLAUDE_PROMPT_ORIGIN", "app");
 }
 
 pub(crate) fn request(cmd: &str, cwd: &str) -> Vec<u8> {
