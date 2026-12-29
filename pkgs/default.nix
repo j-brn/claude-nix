@@ -302,6 +302,8 @@ in {
     ln -s -- ${claude-tools}/bin/claude-git-ssh "$out/bin/claude-git-ssh"
   '';
 
+  net-confine = programOnly "net-confine";
+
   claude-gateway = pkgs.runCommand "claude-gateway-checked" {
     nativeBuildInputs = [ pkgs.bubblewrap pkgs.jq pkgs.util-linux tmux.jail-tmux ];
   } ''

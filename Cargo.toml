@@ -28,6 +28,7 @@ httparse = "1.10"
 hyper = { version = "1.12", default-features = false, features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
+landlock = "0.4.8"
 libc = "0.2"
 nix = { version = "0.31", default-features = false }
 ratatui-core = "0.1"
