@@ -11,6 +11,7 @@ export FAKE=$ROOT/fake HOME=$ROOT/home PATH=$ROOT/bin:$PATH
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export HOSTNAME=box-1.example
+unset REVIEW_HOST REVIEW_PORT REVIEW_LOCAL_ONLY CLAUDE_REVIEW
 export HUMAN_REVIEW_IMAGE=human-review:test HUMAN_REVIEW_IMAGE_STREAM=$ROOT/bin/stream
 mkdir -p -- "$FAKE" "$HOME" "$ROOT/bin"
 : >"$FAKE/stdout"
@@ -27,7 +28,8 @@ case $cmd in
     [[ -e $FAKE/state ]] || exit 1
     case $3 in
       '{{.State.Running}}') [[ $(<"$FAKE/state") == running ]] && echo true || echo false ;;
-      '{{json .Config.Env}}') jq -cn --rawfile t "$FAKE/token" --rawfile i "$FAKE/id" '["PATH=/bin", "HR_TOKEN=\($t)", "HR_ID=\($i)"]' ;;
+      '{{json .Config.Env}}') jq -cn --rawfile t "$FAKE/token" --rawfile i "$FAKE/id" --arg p "$(cat -- "$FAKE/public" 2>/dev/null)" \
+        '["PATH=/bin", "HR_TOKEN=\($t)", "HR_ID=\($i)"] + ($p | split("\n"))' ;;
     esac
     ;;
   image) [[ -e $FAKE/image ]] ;;
@@ -35,6 +37,10 @@ case $cmd in
   create)
     printf '%s' "$HR_TOKEN" >"$FAKE/token"
     printf '%s' "$HR_ID" >"$FAKE/id"
+    : >"$FAKE/public"
+    for arg in "$@"; do
+      [[ $arg != REVIEW_PUBLIC_* ]] || printf '%s=%s\n' "$arg" "${!arg}" >>"$FAKE/public"
+    done
     echo created >"$FAKE/state"
     echo 0123abcd
     ;;
@@ -61,6 +67,17 @@ EOF
 {
   printf '#!%s\n' "$BASH"
   cat <<'EOF'
+url=${!#}
+if [[ $url == */v1/reviews/* ]]; then
+  printf '%s\n' "$*" >>"$FAKE/relay"
+  [[ " $* " == *' -X PUT '* ]] && method=PUT || method=DELETE
+  [[ $method != PUT ]] || cat >"$FAKE/body"
+  printf 'relay %s %s\n' "$method" "${url##*/}" >>"$FAKE/argv"
+  [[ $method == PUT ]] && answer=${FAKE_RELAY:-200} || answer=${FAKE_RELAY:-204}
+  printf '%s' "$answer"
+  [[ $answer != 000 ]] || exit 7
+  exit 0
+fi
 printf '%s\n' "$*" >>"$FAKE/curl"
 exit "${FAKE_CURL:-0}"
 EOF
@@ -75,7 +92,7 @@ fail() {
   printf '%s\n' "FAIL: $*" >&2
   exit 1
 }
-reset() { rm -f -- "$FAKE/argv" "$FAKE/state" "$FAKE/review.diff" "$FAKE/curl"; }
+reset() { rm -f -- "$FAKE/argv" "$FAKE/state" "$FAKE/review.diff" "$FAKE/curl" "$FAKE/public" "$FAKE/body"; }
 
 # A noexec TMPDIR would hand every call to the real docker further down PATH.
 "$ROOT/bin/stream" >/dev/null 2>&1 || fail "cannot execute fakes in $ROOT; point TMPDIR at an executable directory"
@@ -300,6 +317,138 @@ echo running >"$FAKE/state"
 hr finish || fail "finish exit status"
 [[ $(<"$FAKE/argv") == "stop $name" ]] || fail "finish argv: $(<"$FAKE/argv")"
 
+reset
+mkdir -- "$ROOT/dots"
+(cd -- "$ROOT/dots" && GIT_DIR=$repo/.git hr start >/dev/null 2>&1) || fail "start with GIT_DIR and the relay off"
+
 ! hr bogus 2>/dev/null || fail "unknown subcommand succeeded"
+
+[[ ! -e $FAKE/relay ]] || fail "request to the relay without the option: $(<"$FAKE/relay")"
+
+export REVIEW_HOST=review.example.com REVIEW_PORT=18701 REVIEW_LOCAL_ONLY=
+no_answer='human-review: the review relay did not answer, so this is the local URL.'
+is_excluded='human-review: claude.review.localOnly keeps this review on this machine.'
+unconfirmed='human-review: kept local by claude.review.localOnly or CLAUDE_REVIEW=local, but the review may still be reachable through the relay.'
+
+# expect_local <what> <line before the tunnel command or ''>: the last start printed the local form.
+expect_local() {
+  [[ $url == "http://$(<"$FAKE/id").localhost:29123/?t=$(<"$FAKE/token")" ]] || fail "$1: url: $url"
+  [[ $(grep '^human-review: ' "$ROOT/err") == "${2:+$2$'\n'}$tunnel box-1.example" ]] || fail "$1: stderr: $(<"$ROOT/err")"
+}
+expect_public() {
+  [[ $url == "https://review.example.com/$(<"$FAKE/id")/?t=$(<"$FAKE/token")" ]] || fail "$1: url: $url"
+  ! grep -q -- 'ssh' "$ROOT/err" || fail "$1: tunnel command printed"
+}
+# expect_unregistered <what>: no public host in the container and no request.
+expect_unregistered() {
+  [[ ! -s $FAKE/public ]] || fail "$1: container got $(<"$FAKE/public")"
+  [[ -z $(requests) ]] || fail "$1: $(requests)"
+}
+# requests: the requests to the tunnel since argv was last removed.
+requests() { grep -- '^relay' "$FAKE/argv" || true; }
+
+reset
+url=$(hr start 2>"$ROOT/err") || fail "relayed start"
+expect_public "relayed start"
+[[ ! -s $ROOT/err ]] || fail "relayed start stderr: $(<"$ROOT/err")"
+id=$(<"$FAKE/id")
+[[ $(<"$FAKE/public") == REVIEW_PUBLIC_HOST=review.example.com ]] || fail "public host: $(<"$FAKE/public")"
+grep -qx -- "create --name $name -p 4966 -e HR_TOKEN -e HR_ID -e REVIEW_PUBLIC_HOST human-review:test" "$FAKE/argv" || fail "relayed create argv"
+[[ $(<"$FAKE/body") == '{"port":29123}' ]] || fail "PUT body: $(<"$FAKE/body")"
+[[ $(<"$FAKE/relay") == "-s -o /dev/null -w %{http_code} --noproxy * --max-time 10 -X PUT -H Authorization: Bearer claude-jail --json @- http://127.0.0.1:18701/v1/reviews/$id" ]] ||
+  fail "PUT: $(<"$FAKE/relay")"
+
+rm -- "$FAKE/argv"
+url=$(hr start 2>"$ROOT/err") && fail "start with a running relayed review succeeded"
+expect_public "running relayed review"
+grep -q -- 'already running' "$ROOT/err" || fail "running relayed notice"
+[[ $(requests) == "relay PUT $id" ]] || fail "running relayed review: $(requests)"
+
+rm -- "$FAKE/argv"
+url=$(CLAUDE_REVIEW=local hr start 2>"$ROOT/err") && fail "start with a running review succeeded"
+[[ $url == "http://$id.localhost:29123/"* ]] || fail "running review forced local: $url"
+[[ $(requests) == "relay DELETE $id" ]] || fail "running review forced local: $(requests)"
+notice='human-review: a review is already running; use wait or finish.'
+[[ $(<"$ROOT/err") == "$tunnel box-1.example"$'\n'"$notice" ]] || fail "running review forced local: stderr: $(<"$ROOT/err")"
+
+rm -- "$FAKE/argv"
+url=$(REVIEW_LOCAL_ONLY=$repo hr start 2>"$ROOT/err") && fail "start with a running review succeeded"
+[[ $url == "http://$id.localhost:29123/"* ]] || fail "running review excluded since: $url"
+[[ $(requests) == "relay DELETE $id" ]] || fail "running review excluded since: $(requests)"
+[[ $(<"$ROOT/err") == "$is_excluded"$'\n'"$tunnel box-1.example"$'\n'"$notice" ]] || fail "running review excluded since: stderr: $(<"$ROOT/err")"
+
+for setting in "REVIEW_LOCAL_ONLY=$repo" CLAUDE_REVIEW=local; do
+  for answer in 200 503 000; do
+    url=$(env "$setting" FAKE_RELAY=$answer bash "$HR" start 2>"$ROOT/err") && fail "start with a running review succeeded"
+    [[ $url == "http://$id.localhost:29123/"* ]] || fail "$setting, DELETE answer $answer: $url"
+    [[ $(<"$ROOT/err") == "$unconfirmed"$'\n'"$tunnel box-1.example"$'\n'"$notice" ]] || fail "$setting, DELETE answer $answer: stderr: $(<"$ROOT/err")"
+  done
+done
+
+for answer in 204 000; do
+  id=$(<"$FAKE/id")
+  echo exited >"$FAKE/state"
+  rm -- "$FAKE/argv"
+  FAKE_RELAY=$answer hr start >/dev/null 2>&1 || fail "start over an exited relayed review"
+  [[ $(grep -m 2 -- '^relay\|^rm' "$FAKE/argv") == "relay DELETE $id"$'\n'"rm $name" ]] || fail "start over an exited relayed review: $(<"$FAKE/argv")"
+done
+
+for answer in 503 000; do
+  reset
+  url=$(FAKE_RELAY=$answer hr start 2>"$ROOT/err") || fail "start with relay answer $answer"
+  expect_local "relay answer $answer" "$no_answer"
+done
+
+reset
+url=$(CLAUDE_REVIEW=local hr start 2>"$ROOT/err") || fail "start forced local"
+expect_local "forced local" ''
+url=$(hr start 2>"$ROOT/err") && fail "start with a running review succeeded"
+[[ $url == "http://$(<"$FAKE/id").localhost:29123/"* ]] || fail "running review without a public host: $url"
+expect_unregistered "running review without a public host"
+
+ln -s -- "$repo" "$ROOT/link"
+for entry in "$repo" "$ROOT" "$ROOT/link"; do
+  reset
+  url=$(cd sub && REVIEW_LOCAL_ONLY=$'/nowhere\n'$entry$'\n' hr start 2>"$ROOT/err") || fail "start in excluded $entry"
+  expect_local "excluded $entry" "$is_excluded"
+  expect_unregistered "excluded $entry"
+done
+
+git worktree add -q --detach "$ROOT/linked"
+printf 'more\n' >>"$ROOT/linked/tracked.txt"
+reset
+url=$(cd -- "$ROOT/linked" && REVIEW_LOCAL_ONLY=$repo hr start 2>"$ROOT/err") || fail "start in a linked worktree"
+expect_local "worktree of an excluded repository" "$is_excluded"
+expect_unregistered "worktree of an excluded repository"
+reset
+url=$(cd -- "$ROOT/linked" && GIT_DIR=$mods/.git REVIEW_LOCAL_ONLY=$repo hr start 2>"$ROOT/err") || fail "start with a foreign GIT_DIR"
+expect_local "worktree of an excluded repository with a foreign GIT_DIR" "$is_excluded"
+expect_unregistered "worktree of an excluded repository with a foreign GIT_DIR"
+git worktree remove --force "$ROOT/linked"
+
+reset
+url=$(REVIEW_LOCAL_ONLY=${repo%o} hr start 2>"$ROOT/err") || fail "start beside an excluded directory"
+expect_public "sibling of an excluded directory"
+
+printf '{"verdict":"approve","threads":[]}\n' >"$FAKE/stdout"
+echo 0 >"$FAKE/status"
+rm -- "$FAKE/argv"
+hr wait >/dev/null || fail "wait on a relayed review"
+[[ $(grep -v -- '^container' "$FAKE/argv") == "wait $name
+relay DELETE $(<"$FAKE/id")
+logs $name
+rm $name" ]] || fail "wait on a relayed review: $(<"$FAKE/argv")"
+
+reset
+hr start >/dev/null 2>&1 || fail "relayed start"
+rm -- "$FAKE/argv"
+FAKE_RELAY=000 hr finish || fail "finish with a tunnel that does not answer"
+[[ $(grep -v -- '^container' "$FAKE/argv") == "stop $name
+relay DELETE $(<"$FAKE/id")" ]] || fail "finish of a relayed review: $(<"$FAKE/argv")"
+
+reset
+CLAUDE_REVIEW=local hr start >/dev/null 2>&1 || fail "start forced local"
+hr finish || fail "finish of a local review"
+expect_unregistered "finish of a local review"
 
 printf '%s\n' "human-review.test.sh: ok"

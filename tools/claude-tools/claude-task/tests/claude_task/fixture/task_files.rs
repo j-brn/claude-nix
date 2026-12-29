@@ -66,6 +66,7 @@ pub(crate) fn launch_record(l: &Launcher, line: Option<&str>, out: &str, brief: 
         "environment": {
             "CLAUDE_SSH_AGENT": "",
             "CLAUDE_SSH_FETCH": "",
+            "CLAUDE_REVIEW": "",
             "CLAUDE_GPU": "",
             "CLAUDE_GATEWAY": "",
             "CLAUDE_PRESET": "anthropic",

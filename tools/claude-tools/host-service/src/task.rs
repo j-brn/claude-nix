@@ -54,6 +54,9 @@ pub const ENV_SSH_AGENT: &str = "CLAUDE_SSH_AGENT";
 /// How a session fetches over SSH: `prompt` or `relay`.
 pub const ENV_SSH_FETCH: &str = "CLAUDE_SSH_FETCH";
 
+/// Whether the review pages of a session stay on this machine: `local` or unset.
+pub const ENV_REVIEW: &str = "CLAUDE_REVIEW";
+
 /// Whether a session gets the host command broker: `on` or `off`.
 pub const ENV_HOST_EXEC: &str = "CLAUDE_HOST_EXEC";
 

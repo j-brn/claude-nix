@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Offline checks for design-review.sh against a fake docker in a temporary HOME.
-# Takes the raw script, since writeShellApplication's PATH would shadow the fake.
+# Offline checks for design-review.sh against a fake docker and curl in a temporary HOME.
+# Takes the raw script, since writeShellApplication's PATH would shadow the fakes.
 set -euo pipefail
 
 DR=$(realpath -- "$1")
@@ -8,7 +8,9 @@ ROOT=$(mktemp -d)
 readonly DR ROOT
 trap 'rm -rf -- "$ROOT"' EXIT
 export FAKE=$ROOT/fake HOME=$ROOT/home PATH=$ROOT/bin:$PATH
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export HOSTNAME=box-1.example
+unset REVIEW_HOST REVIEW_FRAME_HOST REVIEW_PORT REVIEW_LOCAL_ONLY CLAUDE_REVIEW
 export DESIGN_REVIEW_IMAGE=design-review:test DESIGN_REVIEW_IMAGE_STREAM=$ROOT/bin/stream
 mkdir -p -- "$FAKE" "$HOME" "$ROOT/bin"
 
@@ -26,7 +28,8 @@ case $cmd in
     case $3 in
       '{{.State.Running}}') [[ $(<"$FAKE/state") == running ]] && echo true || echo false ;;
       '{{json .Config.Env}}') jq -cn --rawfile t "$FAKE/token" --rawfile i "$FAKE/id" --rawfile f "$FAKE/frame" \
-        '["PATH=/bin", "DR_TOKEN=\($t)", "DR_ID=\($i)", "DR_FRAME=\($f)"]' ;;
+        --arg p "$(cat -- "$FAKE/public" 2>/dev/null)" \
+        '["PATH=/bin", "DR_TOKEN=\($t)", "DR_ID=\($i)", "DR_FRAME=\($f)"] + ($p | split("\n"))' ;;
     esac
     ;;
   image) [[ -e $FAKE/image ]] ;;
@@ -36,6 +39,10 @@ case $cmd in
     printf '%s' "$DR_ID" >"$FAKE/id"
     printf '%s' "$DR_FRAME" >"$FAKE/frame"
     printf '%s' "$DR_TASK" >"$FAKE/task"
+    : >"$FAKE/public"
+    for arg in "$@"; do
+      [[ $arg != REVIEW_PUBLIC_* ]] || printf '%s=%s\n' "$arg" "${!arg}" >>"$FAKE/public"
+    done
     echo created >"$FAKE/state"
     echo 0123abcd
     ;;
@@ -59,6 +66,10 @@ case $cmd in
       wait)
         [[ ! -e $FAKE/wait_stops ]] || {
           rm -f -- "$FAKE/state"
+          exit 137
+        }
+        [[ ! -e $FAKE/wait_exits ]] || {
+          echo exited >"$FAKE/state"
           exit 137
         }
         [[ ! -e $FAKE/wait_fails ]] || {
@@ -90,8 +101,25 @@ case $cmd in
 esac
 EOF
 } >"$ROOT/bin/docker"
+{
+  printf '#!%s\n' "$BASH"
+  cat <<'EOF'
+url=${!#}
+if [[ $url == */v1/reviews/* ]]; then
+  printf '%s\n' "$*" >>"$FAKE/relay"
+  [[ " $* " == *' -X PUT '* ]] && method=PUT || method=DELETE
+  [[ $method != PUT ]] || cat >"$FAKE/body"
+  printf 'relay %s %s\n' "$method" "${url##*/}" >>"$FAKE/argv"
+  [[ $method == PUT ]] && answer=${FAKE_RELAY:-200} || answer=${FAKE_RELAY:-204}
+  printf '%s' "$answer"
+  [[ $answer != 000 ]] || exit 7
+  exit 0
+fi
+exit 1
+EOF
+} >"$ROOT/bin/curl"
 printf '%s\n' "#!$BASH" 'echo image-tar' >"$ROOT/bin/stream"
-chmod +x -- "$ROOT/bin/docker" "$ROOT/bin/stream"
+chmod +x -- "$ROOT/bin/docker" "$ROOT/bin/curl" "$ROOT/bin/stream"
 
 exec 3>&2
 dr() { bash "$DR" "$@"; }
@@ -107,7 +135,8 @@ expect() {
 }
 reset() {
   rm -rf -- "$FAKE/argv" "$FAKE/state" "$FAKE/incoming" "$FAKE/revision" "$FAKE/exited" "$FAKE/publish_fails" \
-    "$FAKE/noport" "$FAKE/wait_stops" "$FAKE/wait_fails" "$FAKE/finish_fails" "$FAKE/rm_fails"
+    "$FAKE/noport" "$FAKE/wait_stops" "$FAKE/wait_fails" "$FAKE/finish_fails" "$FAKE/rm_fails" \
+    "$FAKE/wait_exits" "$FAKE/public" "$FAKE/body"
 }
 
 # A noexec TMPDIR would hand every call to the real docker further down PATH.
@@ -342,5 +371,177 @@ expect 2 dr bogus "$task" 2>/dev/null
 expect 2 dr publish 2>/dev/null </dev/null
 expect 2 dr publish '' 2>"$ROOT/err" </dev/null
 [[ $(<"$ROOT/err") == usage:* ]] || fail "empty task dir message: $(<"$ROOT/err")"
+
+[[ ! -e $FAKE/relay ]] || fail "request to the relay without the option: $(<"$FAKE/relay")"
+
+export REVIEW_HOST=review.example.com REVIEW_FRAME_HOST=review-frame.example.com REVIEW_PORT=18701 REVIEW_LOCAL_ONLY=
+no_answer='design-review: the review relay did not answer, so this is the local URL.'
+is_excluded='design-review: claude.review.localOnly keeps this review on this machine.'
+mkdir -p -- "$task"
+
+# publish_from <dir>: publishes with <dir> as the working directory, into $out and $ROOT/err.
+publish_from() {
+  rm -rf -- "$FAKE/argv" "$FAKE/incoming"
+  out=$(cd -- "$1" && dr publish "$task" <<<"$manifest" 2>"$ROOT/err") || fail "publish from $1: $(<"$ROOT/err")"
+}
+# expect_local <what> <line before the tunnel command or ''>: the last publish printed the local form.
+expect_local() {
+  [[ $out == "http://$(<"$FAKE/id").localhost:29123/?t=$(<"$FAKE/token")" ]] || fail "$1: url: $out"
+  [[ $(sed '1,/^revision /d' "$ROOT/err") == "${2:+$2$'\n'}$tunnel" ]] || fail "$1: stderr: $(<"$ROOT/err")"
+}
+expect_public() {
+  [[ $out == "https://review.example.com/$(<"$FAKE/id")/?t=$(<"$FAKE/token")" ]] || fail "$1: url: $out"
+  [[ $(tail -n1 -- "$ROOT/err") == revision* ]] || fail "$1: stderr: $(<"$ROOT/err")"
+}
+# expect_unregistered <what>: no public host in the container and no request.
+expect_unregistered() {
+  [[ ! -s $FAKE/public ]] || fail "$1: container got $(<"$FAKE/public")"
+  [[ -z $(requests) ]] || fail "$1: $(requests)"
+}
+# requests: the requests to the tunnel since argv was last removed.
+requests() { grep -- '^relay' "$FAKE/argv" || true; }
+
+work=$ROOT/work
+mkdir -p -- "$work/plain" "$work/plain-notes"
+git init -q -b main "$work/repo"
+git -C "$work/repo" worktree add -q --orphan -b linked "$work/linked"
+mkdir -- "$work/repo/sub"
+
+reset
+publish_from "$work/plain"
+expect_public "relayed publish"
+id=$(<"$FAKE/id") frame=$(<"$FAKE/frame")
+[[ $(<"$FAKE/public") == $'REVIEW_PUBLIC_HOST=review.example.com\nREVIEW_PUBLIC_FRAME_HOST=review-frame.example.com' ]] || fail "public hosts: $(<"$FAKE/public")"
+[[ $(<"$FAKE/body") == "{\"port\":29123,\"frame\":\"$frame\"}" ]] || fail "PUT body: $(<"$FAKE/body")"
+[[ $(<"$FAKE/relay") == "-s -o /dev/null -w %{http_code} --noproxy * --max-time 10 -X PUT -H Authorization: Bearer claude-jail --json @- http://127.0.0.1:18701/v1/reviews/$id" ]] ||
+  fail "PUT: $(<"$FAKE/relay")"
+
+rm -- "$FAKE/body"
+publish_from "$work/plain"
+expect_public "second relayed publish"
+[[ $(requests) == "relay PUT $id" ]] || fail "second relayed publish: $(requests)"
+[[ $(<"$FAKE/body") == "{\"port\":29123,\"frame\":\"$frame\"}" ]] || fail "second PUT body: $(<"$FAKE/body")"
+
+rm -- "$FAKE/argv"
+echo '{"task":"t1","revision":2,"verdict":"feedback"}' >"$FAKE/result"
+dr wait "$task" >/dev/null || fail "wait on a relayed page"
+[[ -z $(requests) ]] || fail "request after a verdict: $(requests)"
+
+# expect_replaced <what>: the last publish ended the relayed page $id before it copied to a new local container.
+expect_replaced() {
+  [[ $(grep -o -- '^exec .* finish\|^relay .*\|^rm .*\|^create\|^cp' "$FAKE/argv") == "exec $name design-review-server ctl finish
+relay DELETE $id
+rm -f $name
+create
+cp" ]] || fail "$1: $(<"$FAKE/argv")"
+  [[ ! -s $FAKE/public && $(<"$FAKE/id") != "$id" ]] || fail "$1: relayed container kept"
+}
+
+REVIEW_LOCAL_ONLY=$work publish_from "$work/plain"
+expect_local "page excluded since" "$is_excluded"
+expect_replaced "page excluded since"
+
+for answer in 204 503 000; do
+  reset
+  publish_from "$work/plain"
+  id=$(<"$FAKE/id")
+  CLAUDE_REVIEW=local FAKE_RELAY=$answer publish_from "$work/plain"
+  expect_local "page forced local since, answer $answer" ''
+  expect_replaced "page forced local since, answer $answer"
+done
+
+reset
+publish_from "$work/plain"
+id=$(<"$FAKE/id")
+rm -- "$FAKE/argv"
+FAKE_RELAY=000 dr finish "$task" 2>/dev/null || fail "finish with a tunnel that does not answer"
+[[ $(grep -v -- '^info\|^container\|^ps' "$FAKE/argv") == "exec $name design-review-server ctl finish
+relay DELETE $id
+rm -f $name" ]] || fail "finish of a relayed page: $(<"$FAKE/argv")"
+mkdir -p -- "$task"
+
+for answer in 503 000; do
+  reset
+  FAKE_RELAY=$answer publish_from "$work/plain"
+  expect_local "relay answer $answer" "$no_answer"
+done
+
+reset
+CLAUDE_REVIEW=local publish_from "$work/plain"
+expect_local "forced local" ''
+expect_unregistered "forced local"
+publish_from "$work/plain"
+expect_local "running page without a public host" ''
+expect_unregistered "running page without a public host"
+
+for dir in plain repo/sub linked; do
+  reset
+  REVIEW_LOCAL_ONLY=$'/nowhere\n'$work/plain$'\n'$work/repo$'\n' publish_from "$work/$dir"
+  expect_local "excluded $dir" "$is_excluded"
+  expect_unregistered "excluded $dir"
+done
+reset
+GIT_DIR=$work/linked/.git GIT_WORK_TREE=$work/linked REVIEW_LOCAL_ONLY=$work/plain publish_from "$work/plain"
+expect_local "excluded with GIT_DIR set" "$is_excluded"
+reset
+git init -q "$work/other"
+GIT_COMMON_DIR=$work/other/.git REVIEW_LOCAL_ONLY=$work/repo publish_from "$work/linked"
+expect_local "excluded linked worktree with GIT_COMMON_DIR set" "$is_excluded"
+reset
+GIT_CEILING_DIRECTORIES=$work/repo REVIEW_LOCAL_ONLY=/nowhere publish_from "$work/repo/sub"
+expect_public "repository below a ceiling directory"
+mkdir -p -- "$work/broken/sub"
+echo 'gitdir: /nowhere' >"$work/broken/.git"
+mkdir -- "$work/dangling"
+ln -s -- /nowhere "$work/dangling/.git"
+for dir in broken broken/sub dangling; do
+  reset
+  REVIEW_LOCAL_ONLY=/nowhere publish_from "$work/$dir"
+  expect_local "unreadable repository $dir" "$is_excluded"
+  expect_unregistered "unreadable repository $dir"
+done
+git init -q --bare "$work/bare/.bare"
+echo 'gitdir: ./.bare' >"$work/bare/.git"
+reset
+REVIEW_LOCAL_ONLY=/nowhere publish_from "$work/bare"
+expect_public "bare repository with an unrelated entry"
+reset
+REVIEW_LOCAL_ONLY=$work/bare publish_from "$work/bare"
+expect_local "excluded bare repository" "$is_excluded"
+reset
+publish_from "$work/broken"
+expect_public "unreadable repository without localOnly"
+reset
+REVIEW_LOCAL_ONLY=/nowhere publish_from "$work/plain"
+expect_public "directory outside of a repository"
+
+reset
+publish_from "$work/plain"
+id=$(<"$FAKE/id")
+rm -- "$FAKE/argv" "$FAKE/image"
+CLAUDE_REVIEW=local DESIGN_REVIEW_IMAGE_STREAM=false dr publish "$task" <<<"$manifest" >/dev/null 2>&1 &&
+  fail "publish without an image succeeded"
+[[ $(requests) == "relay DELETE $id" ]] || fail "public page without an image: $(<"$FAKE/argv")"
+grep -qx -- "rm -f $name" "$FAKE/argv" || fail "public page kept without an image: $(<"$FAKE/argv")"
+touch -- "$FAKE/image"
+
+reset
+REVIEW_LOCAL_ONLY=$work/plain publish_from "$work/plain-notes"
+expect_public "sibling of an excluded directory"
+
+id=$(<"$FAKE/id")
+echo exited >"$FAKE/state"
+echo "$name" >"$FAKE/exited"
+publish_from "$work/plain"
+[[ $(requests) == "relay DELETE $id"$'\n'"relay PUT $(<"$FAKE/id")" ]] || fail "publish over an exited relayed page: $(requests)"
+
+id=$(<"$FAKE/id")
+rm -- "$FAKE/argv" "$FAKE/exited"
+touch -- "$FAKE/wait_exits"
+expect 1 dr wait "$task" 2>/dev/null
+[[ $(requests) == "relay DELETE $id" ]] || fail "wait on a relayed page that exits: $(requests)"
+rm -- "$FAKE/argv"
+expect 1 dr wait "$task" 2>/dev/null
+[[ $(requests) == "relay DELETE $id" ]] || fail "wait on an exited relayed page: $(requests)"
 
 printf '%s\n' "design-review.test.sh: ok"

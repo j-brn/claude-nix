@@ -14,7 +14,7 @@ use crate::fixture::{
 
 #[test]
 fn a_child_fetches_in_the_mode_its_launcher_inherited() {
-    let settings = ["confirm", "prompt", "1", "1", "hetzner"];
+    let settings = ["confirm", "prompt", "local", "1", "1", "hetzner"];
     let fx = Fixture::new();
     let mut command = fx.command(process::id(), TASK, &[fx.repo("projects/app")]);
 
@@ -32,7 +32,7 @@ fn a_child_fetches_in_the_mode_its_launcher_inherited() {
         .envs(
             INHERITED_SETTINGS
                 .into_iter()
-                .zip(["auto", "relay", "0", "0", "glm"]),
+                .zip(["auto", "relay", "", "0", "0", "glm"]),
         )
         .output()
         .unwrap();

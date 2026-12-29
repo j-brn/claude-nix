@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # design-review publish|wait|finish <task dir>: a design page in the sandboxed docker daemon.
-# publish takes the manifest on stdin and prints the URL on stdout and the SSH tunnel command for it on stderr.
+# publish takes the manifest on stdin and prints the URL on stdout and, unless it leads through the review relay,
+# the SSH tunnel command for it on stderr.
 # Task directories live below ~/.cache/claude-design/.
 set -euo pipefail
 
@@ -8,13 +9,30 @@ umask 077
 LC_ALL=C
 readonly TOOL=design-review
 readonly PORT=4967
+readonly PREFIX=DR
 
 remove_exited() {
-  docker ps -aq --filter label=design-review --filter status=exited | xargs -r docker rm >/dev/null || true
+  local container
+  local -a exited
+
+  mapfile -t exited < <(docker ps -aq --filter label=design-review --filter status=exited)
+
+  for container in "${exited[@]}"; do
+    deregister "$container" || true
+  done
+  ((${#exited[@]} == 0)) || docker rm "${exited[@]}" >/dev/null || true
+}
+
+# end_page <container> <state>: ends the page and removes its container.
+end_page() {
+  [[ $2 != true ]] || docker exec "$1" design-review-server ctl finish >&2 || true
+  deregister "$1" || true
+  docker rm -f "$1" >/dev/null
 }
 
 publish() {
-  local name=$1 dir=$2 manifest tmp token id frame port revision
+  local name=$1 dir=$2 manifest tmp mode state public_host token id frame port revision
+  local -a public=()
 
   [[ -d $dir ]] || {
     err "design-review: $dir is not a directory."
@@ -31,17 +49,33 @@ publish() {
     exit 1
   fi
   remove_exited
+  mode=$(review_mode "$PWD")
+  state=$(running "$name")
 
-  case $(running "$name") in
+  # A revision that stays local never enters a container that the relay can reach.
+  if [[ $state == true && $mode != public ]]; then
+    public_host=$(container_env "$name" REVIEW_PUBLIC_HOST)
+    [[ -z $public_host ]] || {
+      end_page "$name" "$state"
+      state=
+    }
+  fi
+
+  case $state in
     true) ;;
     false) docker rm "$name" >/dev/null ;&
     *)
       load_image "$DESIGN_REVIEW_IMAGE" "$DESIGN_REVIEW_IMAGE_STREAM"
+
+      if [[ $mode == public ]]; then
+        export REVIEW_PUBLIC_HOST=$REVIEW_HOST REVIEW_PUBLIC_FRAME_HOST=$REVIEW_FRAME_HOST
+        public=(-e REVIEW_PUBLIC_HOST -e REVIEW_PUBLIC_FRAME_HOST)
+      fi
       token=$(hex 32)
       id=$(hex 8)
       frame=$(hex 16)
       DR_TOKEN=$token DR_ID=$id DR_FRAME=$frame DR_TASK=${dir##*/} docker create --name "$name" --label design-review \
-        -p "$PORT" -e DR_TOKEN -e DR_ID -e DR_FRAME -e DR_TASK "$DESIGN_REVIEW_IMAGE" >/dev/null
+        -p "$PORT" -e DR_TOKEN -e DR_ID -e DR_FRAME -e DR_TASK "${public[@]}" "$DESIGN_REVIEW_IMAGE" >/dev/null
       docker start "$name" >/dev/null
       ;;
   esac
@@ -49,18 +83,22 @@ publish() {
   docker cp "$dir/." "$name:/data/incoming" >&2
   revision=$(docker exec "$name" design-review-server ctl publish)
   err "revision $revision published"
-  print_access "$(container_env "$name" DR_ID)" "$port" "$(container_env "$name" DR_TOKEN)"
+  print_access "$name" "$port" "$mode"
 }
 
 wait_review() {
   local name=$1 task=$2
 
   [[ $(running "$name") == true ]] || {
+    deregister "$name" || true
     err "design-review: no page for $task"
     exit 1
   }
   docker exec "$name" design-review-server ctl wait && return
-  [[ $(running "$name") == true ]] || err "design-review: no page for $task"
+  [[ $(running "$name") == true ]] || {
+    deregister "$name" || true
+    err "design-review: no page for $task"
+  }
   exit 1
 }
 
@@ -68,8 +106,7 @@ finish() {
   local name=$1 dir=$2 state
 
   state=$(running "$name")
-  [[ $state != true ]] || docker exec "$name" design-review-server ctl finish >&2 || true
-  [[ -z $state ]] || docker rm -f "$name" >/dev/null
+  [[ -z $state ]] || end_page "$name" "$state"
   remove_exited
 
   [[ -f $dir/review.json && ! -L $dir/review.json ]] || return 0

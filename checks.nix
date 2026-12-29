@@ -425,6 +425,12 @@ in
     assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-review-tunnel) && !(lib.elem "CLAUDE_REVIEW" plainAlice.claude.jail.passEnv)
       && lib.all (name: plainAlice.claude.internal.packages.${name}.drvPath == packages.${name}.drvPath) [ "human-review" "design-review" ])
       "without claude.review there is a tunnel unit, CLAUDE_REVIEW passes into the jail or the review helpers differ";
+    assert lib.assertMsg (lib.all (name: lib.hasInfix "\nREVIEW_HOST=''\nexport REVIEW_HOST\n" packages.${name}.script.text) [ "human-review" "design-review" ])
+      "without claude.review a REVIEW_HOST of the environment reaches the review helpers";
+    assert lib.assertMsg (lib.all (name: lib.all (line: lib.hasInfix "\n${line}\n" alice.claude.internal.packages.${name}.script.text)
+        ([ "REVIEW_HOST=review.example.com" "REVIEW_PORT=${reviewPort}" ] ++ lib.optional (name == "design-review") "REVIEW_FRAME_HOST=review-frame.example.com"))
+      [ "human-review" "design-review" ])
+      "claude.review does not give both review helpers its hosts and port";
     assert lib.assertMsg (reviewUnit.LoadCredential == "token:/run/agenix/claude-review-token" && lib.hasInfix " --token-file %d/token " (toString reviewUnit.ExecStart))
       "claude.review does not give the tunnel unit its token as a credential";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " reviewUnit.InaccessiblePaths)) secretMasks)

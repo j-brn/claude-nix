@@ -338,4 +338,4 @@ in {
   '';
 } // tmux // usage
 // import ./review-relay.nix { inherit pkgs inputs programOnly; }
-// import ./review.nix { inherit pkgs inputs claude-tools; }
+// import ./review.nix { inherit pkgs inputs claude-tools review; }

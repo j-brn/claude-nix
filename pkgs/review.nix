@@ -1,8 +1,15 @@
-{ pkgs, inputs, claude-tools }:
+{ pkgs, inputs, claude-tools, review ? null }:
 let
   inherit (pkgs) lib;
 
   reviewScript = source: builtins.readFile ../tools/review-container.sh + builtins.readFile source;
+
+  # Lets the helpers register a review at the tunnel. An empty REVIEW_HOST turns the relay off, whatever the session's environment holds.
+  relayEnv = if review == null then { REVIEW_HOST = ""; } else {
+    REVIEW_HOST = lib.removePrefix "https://" review.url;
+    REVIEW_PORT = toString review.port;
+    REVIEW_LOCAL_ONLY = lib.concatLines review.localOnly;
+  };
 
   humanReviewDifit = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "difit";
@@ -73,11 +80,11 @@ let
     runtimeEnv = {
       HUMAN_REVIEW_IMAGE_STREAM = "${humanReviewImage}";
       HUMAN_REVIEW_IMAGE = "${humanReviewImage.imageName}:${humanReviewImage.imageTag}";
-    };
+    } // relayEnv;
     text = reviewScript ../tools/human-review.sh;
   };
 
-  humanReview = pkgs.runCommand "human-review-checked" { nativeBuildInputs = [ pkgs.git pkgs.jq ]; } ''
+  humanReview = pkgs.runCommand "human-review-checked" { nativeBuildInputs = [ pkgs.git pkgs.jq ]; passthru.script = humanReviewScript; } ''
     ${pkgs.bash}/bin/bash ${../tools/human-review.test.sh} ${pkgs.writeText "human-review.sh" (reviewScript ../tools/human-review.sh)}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe humanReviewScript} "$out/bin/"
@@ -101,15 +108,15 @@ let
 
   designReviewScript = pkgs.writeShellApplication {
     name = "design-review";
-    runtimeInputs = [ pkgs.docker-client pkgs.jq pkgs.coreutils pkgs.findutils ];
+    runtimeInputs = [ pkgs.docker-client pkgs.git pkgs.jq pkgs.coreutils pkgs.curl ];
     runtimeEnv = {
       DESIGN_REVIEW_IMAGE_STREAM = "${designReviewImage}";
       DESIGN_REVIEW_IMAGE = "${designReviewImage.imageName}:${designReviewImage.imageTag}";
-    };
+    } // relayEnv // lib.optionalAttrs (review != null) { REVIEW_FRAME_HOST = lib.removePrefix "https://" review.frameUrl; };
     text = reviewScript ../tools/design-review.sh;
   };
 
-  designReview = pkgs.runCommand "design-review-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
+  designReview = pkgs.runCommand "design-review-checked" { nativeBuildInputs = [ pkgs.git pkgs.jq ]; passthru.script = designReviewScript; } ''
     ${pkgs.bash}/bin/bash ${../tools/design-review.test.sh} ${pkgs.writeText "design-review.sh" (reviewScript ../tools/design-review.sh)}
     mkdir -p -- "$out/bin"
     ln -s -- ${lib.getExe designReviewScript} "$out/bin/"

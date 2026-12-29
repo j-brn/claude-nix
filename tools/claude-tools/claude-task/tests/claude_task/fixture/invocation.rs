@@ -21,9 +21,10 @@ pub(crate) const PROMPT_ENV: [&str; 6] = [
 ];
 
 /// The settings of a launcher that its child sessions take over.
-pub(crate) const INHERITED_SETTINGS: [&str; 5] = [
+pub(crate) const INHERITED_SETTINGS: [&str; 6] = [
     "CLAUDE_SSH_AGENT",
     "CLAUDE_SSH_FETCH",
+    "CLAUDE_REVIEW",
     "CLAUDE_GPU",
     "CLAUDE_GATEWAY",
     "CLAUDE_PRESET",

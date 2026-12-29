@@ -173,6 +173,7 @@ pub(crate) fn goal(brief: &str, out: &str, inbox: &str) -> String {
 pub(crate) struct Inherited {
     ssh_agent: String,
     ssh_fetch: String,
+    review: String,
     gpu: String,
     gateway: String,
     preset: String,
@@ -185,6 +186,7 @@ impl Inherited {
         Self {
             ssh_agent: setting(task::ENV_SSH_AGENT),
             ssh_fetch: setting(task::ENV_SSH_FETCH),
+            review: setting(task::ENV_REVIEW),
             gpu: setting(task::ENV_GPU),
             gateway: setting(task::ENV_GATEWAY),
             preset: setting(task::ENV_PRESET),
@@ -229,6 +231,7 @@ pub(crate) fn environment(
         // started, would otherwise hand on that launcher's value.
         (task::ENV_SSH_AGENT, inherited.ssh_agent.clone()),
         (task::ENV_SSH_FETCH, inherited.ssh_fetch.clone()),
+        (task::ENV_REVIEW, inherited.review.clone()),
         (task::ENV_GPU, inherited.gpu.clone()),
         (task::ENV_GATEWAY, inherited.gateway.clone()),
         (task::ENV_PRESET, inherited.preset(requested).into()),
@@ -255,6 +258,7 @@ mod tests {
         Inherited {
             ssh_agent: value.into(),
             ssh_fetch: value.into(),
+            review: value.into(),
             gpu: value.into(),
             gateway: value.into(),
             preset: value.into(),
@@ -272,6 +276,7 @@ mod tests {
             &Inherited {
                 ssh_agent: "confirm".into(),
                 ssh_fetch: "prompt".into(),
+                review: "local".into(),
                 gpu: "1".into(),
                 gateway: "1".into(),
                 preset: "hetzner".into(),
@@ -281,6 +286,7 @@ mod tests {
         let expected: BTreeMap<String, String> = [
             ("CLAUDE_SSH_AGENT", "confirm"),
             ("CLAUDE_SSH_FETCH", "prompt"),
+            ("CLAUDE_REVIEW", "local"),
             ("CLAUDE_GPU", "1"),
             ("CLAUDE_GATEWAY", "1"),
             ("CLAUDE_PRESET", "hetzner"),
@@ -331,6 +337,7 @@ mod tests {
         for name in [
             "CLAUDE_SSH_AGENT",
             "CLAUDE_SSH_FETCH",
+            "CLAUDE_REVIEW",
             "CLAUDE_GPU",
             "CLAUDE_GATEWAY",
         ] {
@@ -382,6 +389,7 @@ mod tests {
             "CLAUDE_BIND_RW",
             "CLAUDE_SSH_AGENT",
             "CLAUDE_SSH_FETCH",
+            "CLAUDE_REVIEW",
             "CLAUDE_GPU",
             "CLAUDE_GATEWAY",
             "CLAUDE_PRESET",
