@@ -70,3 +70,7 @@ out=$(hook_input PreToolUse default | CLAUDE_HANDOFF_DIR=$task_handoffs "$guard"
 printf '%s\n' "$out" | jq -e --arg p "$task_handoffs/pending/-home-user-Code-example--$session.md" \
   '.hookSpecificOutput.additionalContext | contains($p)' >/dev/null || fail "context guard ignored CLAUDE_HANDOFF_DIR: $out"
 [[ -f "$task_handoffs/state/$session" ]] || fail "context guard state not under CLAUDE_HANDOFF_DIR"
+
+out=$(cwd=/home/user/Code/elsewhere hook_input PreToolUse default | CLAUDE_PROJECT_DIR=$cwd CLAUDE_HANDOFF_DIR=$home/moved "$guard")
+printf '%s\n' "$out" | jq -e --arg p "$home/moved/pending/-home-user-Code-example--$session.md" \
+  '.hookSpecificOutput.additionalContext | contains($p)' >/dev/null || fail "context guard names another handoff file after a cd: $out"

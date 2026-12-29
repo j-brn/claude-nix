@@ -12,8 +12,8 @@ if [[ -n "$(jq -r '.agent_id // empty' <<<"$input")" ]]; then
   exit 0
 fi
 
-cwd=$(jq -r '.cwd // empty' <<<"$input")
-if [[ -z $cwd ]]; then
+directory=$(handoff_directory "$input")
+if [[ -z $directory ]]; then
   exit 0
 fi
 session=$(jq -r '.session_id // empty' <<<"$input")
@@ -35,8 +35,8 @@ if [[ -n $claimed && -r $claimed ]]; then
 else
   # The session's own file is left for the Stop hook.
   # A second `--` means another directory's slug, such as a worktree below this one.
-  newest=$(find "$handoffs/pending" -maxdepth 1 -name "$(handoff_name "$cwd" '*')" ! -name "$(handoff_name "$cwd" '*--*')" \
-    ! -name "$(handoff_name "$cwd" "$session")" -printf '%T@ %p\n' 2>/dev/null |
+  newest=$(find "$handoffs/pending" -maxdepth 1 -name "$(handoff_name "$directory" '*')" ! -name "$(handoff_name "$directory" '*--*')" \
+    ! -name "$(handoff_name "$directory" "$session")" -printf '%T@ %p\n' 2>/dev/null |
     sort -n | tail -n 1 | cut -d' ' -f2- || true)
   if [[ -n $newest ]]; then
     consumed=$handoffs/consumed/$(basename -- "$newest")
@@ -56,7 +56,7 @@ if [[ $event = SessionStart && -n $session ]]; then
   else
     ending="end your turn with one line giving the user the handoff's path and telling them to start a new claude session in this directory; the handoff is loaded there automatically."
   fi
-  context="${context:+$context }This session's handoff file is $handoffs/pending/$(handoff_name "$cwd" "$session"). Once a plan is approved and you are outside plan mode, at each handoff point in the plan write the handoff there, as the handoff section of your instructions describes, then $ending"
+  context="${context:+$context }This session's handoff file is $handoffs/pending/$(handoff_name "$directory" "$session"). Once a plan is approved and you are outside plan mode, at each handoff point in the plan write the handoff there, as the handoff section of your instructions describes, then $ending"
 fi
 
 if [[ -n $context ]]; then

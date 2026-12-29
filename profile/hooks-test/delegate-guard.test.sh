@@ -44,6 +44,16 @@ out=$(edit_input default Write "$task_handoffs/pending/${own##*/}" | CLAUDE_HAND
 printf '%s\n' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "allow"' >/dev/null || fail "own handoff under CLAUDE_HANDOFF_DIR not allowed: $out"
 out=$(edit_input default Write "$own" | CLAUDE_HANDOFF_DIR=$task_handoffs "$delegate")
 [[ -z "$out" ]] || fail "handoff outside CLAUDE_HANDOFF_DIR allowed: $out"
+out=$(session='' edit_input default Write "${own%--*}--.md" | "$delegate")
+[[ -z "$out" ]] || fail "handoff allowed without a session id: $out"
+
+moved=/home/user/Code/elsewhere
+out=$(cwd=$moved edit_input default Write "$own" | CLAUDE_PROJECT_DIR=$cwd "$delegate")
+printf '%s\n' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "allow"' >/dev/null || fail "own handoff not allowed after a cd: $out"
+out=$(cwd=$moved edit_input default Write "${own%--*}--99999999-2222-3333-4444-555555555555.md" | CLAUDE_PROJECT_DIR=$cwd "$delegate")
+[[ -z "$out" ]] || fail "another session's handoff allowed after a cd: $out"
+out=$(cwd=$moved edit_input default Write "$pending/-home-user-Code-elsewhere--$session.md" | CLAUDE_PROJECT_DIR=$cwd "$delegate")
+[[ -z "$out" ]] || fail "handoff named for the directory after a cd allowed: $out"
 
 out=$(printf '{"cwd":"%s","hook_event_name":"PreToolUse","tool_name":"NotebookEdit","tool_input":{"notebook_path":"%s/analysis.ipynb"}}' "$cwd" "$cwd" | "$delegate")
 printf '%s\n' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null || fail "notebook edit not denied: $out"

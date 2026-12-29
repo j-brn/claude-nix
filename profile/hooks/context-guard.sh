@@ -13,7 +13,7 @@ if [[ -z $session || ! -r $transcript ]]; then
 fi
 
 event=$(jq -r '.hook_event_name // "PostToolUse"' <<<"$input")
-cwd=$(jq -r '.cwd // empty' <<<"$input")
+directory=$(handoff_directory "$input")
 mode=$(jq -r '.permission_mode // empty' <<<"$input")
 threshold=${CLAUDE_HANDOFF_THRESHOLD_TOKENS:-600000}
 renudge=${CLAUDE_HANDOFF_RENUDGE_TOKENS:-100000}
@@ -53,7 +53,7 @@ fi
 mkdir -p -- "$handoffs/state" "$handoffs/pending"
 printf '%s\n' "$tokens" >"$state"
 
-target=$handoffs/pending/$(handoff_name "$cwd" "$session")
+target=$handoffs/pending/$(handoff_name "$directory" "$session")
 where=$target
 name=", starting with a 'Session name: ' line that names the work in a few words"
 

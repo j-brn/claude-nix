@@ -9,17 +9,23 @@ if [[ -z $loop || -n "$(jq -r '.agent_id // empty' <<<"$input")" ]]; then
 fi
 
 session=$(jq -r '.session_id // empty' <<<"$input")
-cwd=$(jq -r '.cwd // empty' <<<"$input")
 mode=$(jq -r '.permission_mode // empty' <<<"$input")
 transcript=$(jq -r '.transcript_path // empty' <<<"$input")
-if [[ -z $session || -z $cwd ]]; then
+if [[ ! $session =~ ^[A-Za-z0-9-]+$ ]]; then
   exit 0
 fi
 
 handoffs=$(handoffs_dir)
-pending=$handoffs/pending/$(handoff_name "$cwd" "$session")
+pending=
 
-if [[ ! -f $pending ]]; then
+# Found by the session id alone, because `.cwd` follows a `cd` and need not be the directory in the name.
+for file in "$handoffs/pending/"*"--$session.md"; do
+  if [[ -f $file && ! -L $file && (-z $pending || $file -nt $pending) ]]; then
+    pending=$file
+  fi
+done
+
+if [[ -z $pending ]]; then
   exit 0
 fi
 

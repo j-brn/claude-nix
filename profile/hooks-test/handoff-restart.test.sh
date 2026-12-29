@@ -60,6 +60,55 @@ wait "$unit" 2>/dev/null || true
 [[ ! -e "$handoffs/state/restart-unit-t" ]] || fail "restart marker written outside CLAUDE_HANDOFF_DIR"
 rm "$task_handoffs/state/restart-unit-t"
 
+# Runs the hook on the input on stdin and prints the path it claimed, or nothing.
+claim() {
+  local marker=$handoffs/state/restart-unit-c pid
+
+  sleep 300 >/dev/null &
+  pid=$!
+  INVOCATION_ID=unit-c CLAUDE_HANDOFF_LOOP_PID=$pid "$restart" || fail "restart hook failed"
+
+  if [[ ! -e $marker ]]; then
+    kill "$pid"
+    return
+  fi
+  wait "$pid" 2>/dev/null || true
+  sed -n 1p "$marker"
+  rm "$marker"
+}
+echo "# mine" >"$pending/-home-user-Code-example--$session.md"
+got=$(cwd=/home/user/Code/elsewhere hook_input Stop default | claim)
+[[ "$got" = "$consumed" ]] || fail "handoff not claimed after a cd: $got"
+echo "# mine" >"$pending/-home-user-Code-example--$session.md"
+got=$(printf '{"session_id":"%s"}' "$session" | claim)
+[[ "$got" = "$consumed" ]] || fail "handoff not claimed without .cwd: $got"
+
+echo "# theirs" >"$pending/-home-user-Code-example--other-$session.md"
+got=$(hook_input Stop default | claim)
+[[ -z "$got" ]] || fail "claimed the handoff of a session whose id ends in this one's: $got"
+[[ -f "$pending/-home-user-Code-example--other-$session.md" ]] || fail "handoff of a session whose id ends in this one's was moved"
+
+echo "# star" >"$pending/-home-user-Code-example--*.md"
+got=$(session='*' hook_input Stop default | claim)
+[[ -z "$got" ]] || fail "an id with a pattern character claimed a handoff: $got"
+[[ -f "$pending/-home-user-Code-example--*.md" ]] || fail "an id with a pattern character moved a handoff"
+
+mkdir "$pending/-home-directory--$session.md"
+ln -s "$pending/-home-user-Code-example--other-session.md" "$pending/-home-link--$session.md"
+got=$(hook_input Stop default | claim)
+[[ -z "$got" ]] || fail "claimed a directory or a symlink: $got"
+
+echo "# old" >"$pending/-home-a--$session.md"
+echo "# new" >"$pending/-home-b--$session.md"
+echo "# old" >"$pending/-home-c--$session.md"
+touch -d '1 hour ago' "$pending/-home-a--$session.md" "$pending/-home-c--$session.md"
+got=$(hook_input Stop default | claim)
+[[ "$got" = "$handoffs/consumed/-home-b--$session.md" ]] || fail "did not claim the newest of several handoffs: $got"
+rm -r "$pending"/*"--$session.md"
+
+got=$(hook_input Stop default | CLAUDE_HANDOFF_DIR=$home/none claim)
+[[ -z "$got" ]] || fail "claimed a handoff without a pending directory: $got"
+
 restart_model() {
   local marker=$handoffs/state/restart-unit-m pid
 

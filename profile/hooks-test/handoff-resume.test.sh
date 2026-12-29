@@ -101,3 +101,10 @@ nested=$task_handoffs/pending/-home-user-Code-example--claude-worktrees-x--neste
 echo "# nested" >"$nested"
 out=$(printf '{"session_id":"task","cwd":"%s","hook_event_name":"UserPromptSubmit","prompt":"go"}' "$cwd" | CLAUDE_HANDOFF_DIR=$task_handoffs "$resume")
 [[ -z "$out" && -f "$nested" ]] || fail "took the handoff of a directory below: $out"
+
+moved='{"session_id":"moved","cwd":"/home/user/Code/elsewhere","hook_event_name":"SessionStart","source":"compact"}'
+out=$(printf '%s' "$moved" | CLAUDE_PROJECT_DIR=$cwd "$resume")
+note "$out" moved || fail "own handoff path changed after a cd: $out"
+announced "$out" || fail "handoff of the start directory not announced after a cd: $out"
+out=$(printf '{"session_id":"moved","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$cwd" | CLAUDE_PROJECT_DIR='' "$resume")
+note "$out" moved || fail "empty CLAUDE_PROJECT_DIR not replaced by .cwd: $out"

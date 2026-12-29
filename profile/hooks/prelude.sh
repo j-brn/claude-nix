@@ -6,7 +6,17 @@ handoffs_dir() {
   printf '%s\n' "${CLAUDE_HANDOFF_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/handoffs}"
 }
 
-# The handoff file name of session $2 in working directory $1.
+# The directory that names a session's handoff, for hook input $1. `.cwd` follows a `cd` of the Bash tool, so it is only the fallback.
+# shellcheck disable=SC2329 # pkgs/default.nix prepends this to hooks that do not all call it
+handoff_directory() {
+  if [[ -n ${CLAUDE_PROJECT_DIR:-} ]]; then
+    printf '%s\n' "$CLAUDE_PROJECT_DIR"
+  else
+    jq -r '.cwd // empty' <<<"$1"
+  fi
+}
+
+# The handoff file name of session $2 in directory $1, as handoff_directory gives it.
 # shellcheck disable=SC2329 # pkgs/default.nix prepends this to hooks that do not all call it
 handoff_name() {
   local slug

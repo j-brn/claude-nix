@@ -7,8 +7,8 @@ if [[ -n "$(jq -r '.agent_id // empty' <<<"$input")" ]]; then
 fi
 
 session=$(jq -r '.session_id // empty' <<<"$input")
-cwd=$(jq -r '.cwd // empty' <<<"$input")
-own=$(handoffs_dir)/pending/$(handoff_name "$cwd" "$session")
+directory=$(handoff_directory "$input")
+own=$(handoffs_dir)/pending/$(handoff_name "$directory" "$session")
 
 if [[ -n $session ]] && jq -e --arg own "$own" \
   '.tool_name == "Write" and (.permission_mode // "plan") != "plan" and .tool_input.file_path == $own' <<<"$input" >/dev/null; then
