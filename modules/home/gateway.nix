@@ -1,6 +1,6 @@
 # claude-gateway: a local CLIProxyAPI that a jailed session uses when launched with CLAUDE_GATEWAY=1,
 # by default when claude.gateway.default is set, or with a preset that routes through it, such as hetzner.
-{ claude-gateway, claude-gateway-stats, claude-prices }:
+{ claude-gateway, claude-gateway-stats, claude-prices, net-confine }:
 { config, lib, options, ... }:
 let
   inherit (config.claude.hetzner) keyFile;
@@ -16,6 +16,8 @@ let
   sandbox = {
     ProtectSystem = "strict";
     ProtectHome = "tmpfs";
+    # Otherwise it could freeze and kill the user's other units, since strict leaves /sys writable.
+    ProtectControlGroups = true;
     BindPaths = state;
     PrivateTmp = true;
     NoNewPrivileges = true;
@@ -38,6 +40,11 @@ let
   hiddenFromAll = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" "-/var/log/journal" ]
     ++ lib.optional config.claude.review.enable "-${config.claude.review.tokenFile}";
   hiddenFromGatewayAndWatch = hiddenFromAll ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
+
+  # The front of an ExecStart that leaves the program only these TCP ports.
+  confine = { connect ? [ ], bind ? [ ] }: lib.concatStringsSep " "
+    ([ (lib.getExe net-confine) ] ++ map (port: "--connect ${port}") (lib.unique connect) ++ map (port: "--bind ${port}") bind ++ [ "-- " ]);
+  portOf = url: let port = builtins.match "https://[^/]*:([0-9]+)(/.*)?" url; in if port == null then "443" else lib.head port;
 
   # Such a unit runs only while the gateway does.
   boundToGateway = {
@@ -113,7 +120,10 @@ in
         Wants = lib.mkIf (timers != [ ]) timers;
       };
       Service = sandbox // {
-        ExecStart = "${claude-gateway}/bin/claude-gateway start";
+        ExecStart = confine {
+          connect = [ "443" "53" (portOf (import ../../lib/hetzner.nix).baseUrl) ];
+          bind = [ (toString config.claude.net.gatewayPort) ];
+        } + "${claude-gateway}/bin/claude-gateway start";
         Restart = "on-failure";
         RestartSec = 5;
         # Optional, so a missing secret leaves the claude.ai upstream running.
@@ -131,7 +141,7 @@ in
       Unit = boundToGateway // { Description = "Limits of the Claude gateway's accounts"; };
       Service = sandbox // {
         Type = "oneshot";
-        ExecStart = "${claude-gateway}/bin/claude-gateway watch";
+        ExecStart = confine { connect = [ "443" "53" ]; } + "${claude-gateway}/bin/claude-gateway watch";
         # The end of the gateway during a look is no failure, which systemd would see in a oneshot.
         SuccessExitStatus = "SIGTERM";
         StateDirectory = "claude-gateway-usage claude-gateway-report claude-gateway-limits";
@@ -148,7 +158,8 @@ in
       # Without the gateway's state, which holds the account tokens. The gateway cannot replace any source of a bind here.
       Service = removeAttrs sandbox [ "BindPaths" ] // {
         Type = "oneshot";
-        ExecStart = "${claude-gateway-stats}/bin/claude-gateway-stats tick --usage ${state}-usage --state ${state}-stats"
+        ExecStart = confine { connect = lib.optionals (stats.push != null) [ (portOf stats.push.url) "53" ]; }
+          + "${claude-gateway-stats}/bin/claude-gateway-stats tick --usage ${state}-usage --state ${state}-stats"
           + " --projects %h/.claude/projects --prices ${claude-prices} --report ${state}-report"
           + lib.optionalString (stats.push != null) " --url ${stats.push.url} --token-file ${stats.push.tokenFile}";
         # The sync ends by itself after 120 s; the rest is for the sums.

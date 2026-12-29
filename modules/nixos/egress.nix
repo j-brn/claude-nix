@@ -104,7 +104,19 @@ in
         assertion = !(lib.elem "lo" cfg.egress.excludeInterfaces);
         message = "claude.egress.excludeInterfaces must not contain lo; host loopback stays closed to the jail apart from the forwarded ports.";
       }
+      {
+        assertion = lib.versionAtLeast config.boot.kernelPackages.kernel.version "6.12";
+        message = "claude-gateway starts through net-confine, which needs Linux 6.12 or newer; boot.kernelPackages is older.";
+      }
+      {
+        assertion = lib.elem "landlock" config.security.lsm;
+        message = "claude-gateway starts through net-confine, which needs Landlock; security.lsm must contain landlock.";
+      }
     ];
+
+    # The callback ports of the antigravity and claude logins. A listen without a bind passes net-confine's Landlock rules,
+    # so a compromised gateway could take them; the logins bind them explicitly, which still works.
+    boot.kernel.sysctl."net.ipv4.ip_local_reserved_ports" = "51121,54545";
 
     users.groups.claude-net.gid = cfg.egress.gid;
 

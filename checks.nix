@@ -33,7 +33,7 @@ let
     ];
   }).config;
   host = hostWith { };
-  usagePush = { url = "https://usage.example.com"; tokenFile = "/run/agenix/claude-usage-token"; };
+  usagePush = { url = "https://usage.example.com:8443"; tokenFile = "/run/agenix/claude-usage-token"; };
   httpsFetch = { "github.com" = [ "NixOS" "nix-community" ]; "git.example.org" = { except = [ "acme" "widgets/private" ]; }; };
   fixture = host { } "/run/secrets/hetzner/inference-token" { inherit httpsFetch; promptTimeout = 540; };
   gitSuffixFailures = lib.filter (a: !a.assertion) (host { } null { httpsFetch."git.example.org" = { except = [ "acme/x.git" ]; }; }).assertions;
@@ -53,6 +53,15 @@ let
   # Without a push, so it also serves as the case with the review relay on and no push.
   mismatchHost = hostWith { stats.push = null; } { gatewayPort = 18318; } "/run/agenix/hetzner-token" { };
   mismatchFailures = lib.filter (a: !a.assertion) mismatchHost.assertions;
+  unconfinableHost = (inputs.nixpkgs.lib.nixosSystem {
+    modules = [ inputs.self.nixosModules.default ({ pkgs, lib, ... }: {
+      nixpkgs.hostPlatform = system;
+      claude.enable = true;
+      # The option calls extend on its value, so this stand-in for an old kernel does not depend on one that nixpkgs still has.
+      boot.kernelPackages.extend = _: pkgs.linuxPackages // { kernel = pkgs.linuxPackages.kernel // { version = "6.11"; }; };
+      security.lsm = lib.mkForce [ "yama" ];
+    }) ];
+  }).config;
   managedSettings = builtins.fromJSON fixture.environment.etc."claude-code/managed-settings.json".text;
   alice = fixture.home-manager.users.alice;
   inherit (alice.claude.jail) presets;
@@ -84,8 +93,10 @@ let
     && (jailConfig.tmuxConf == "${packages.jail-tmux-conf}") == !watch
     && lib.all (file: lib.hasInfix "/.local/state/claude-gateway-${file}" cleanup == !watch) [ "report/limits.txt" "usage/limits.json" ]
     && lib.all (file: lib.hasInfix "/.local/state/claude-gateway-${file}" cleanup == (home.claude.gateway.stats.push == null)) [ "report/stats.txt" "report/stats.new" "stats/rollup/peers" "stats/sync.json" ];
-  # The gateway unit with everything off, apart from its ExecStart.
+  confine = ports: "${packages.net-confine}/bin/net-confine ${ports}--";
+  # The gateway unit with everything off.
   plainGatewayService = {
+    ExecStart = [ "${confine "--connect 443 --connect 53 --bind 18317 "} ${packages.claude-gateway}/bin/claude-gateway start" ];
     BindPaths = "%h/.local/state/claude-gateway";
     BindReadOnlyPaths = [ "-/run/systemd/resolve" ];
     Environment = [ ];
@@ -97,6 +108,7 @@ let
     NoNewPrivileges = true;
     PrivateDevices = true;
     PrivateTmp = true;
+    ProtectControlGroups = true;
     ProtectHome = "tmpfs";
     ProtectSystem = "strict";
     Restart = "on-failure";
@@ -387,7 +399,7 @@ in
     assert lib.assertMsg (lib.all followsOptions gatewayStates)
       "claude.gateway.watch and claude.gateway.stats do not switch exactly their units, timers, variables, F6, report and cleanup, in: ${
         lib.concatMapStringsSep ", " (state: "watch ${lib.boolToString state.watch} stats ${lib.boolToString state.stats}") (lib.filter (state: !followsOptions state) gatewayStates)}";
-    assert lib.assertMsg (removeAttrs plainAlice.systemd.user.services.claude-gateway.Service [ "ExecStart" ] == plainGatewayService)
+    assert lib.assertMsg (plainAlice.systemd.user.services.claude-gateway.Service == plainGatewayService)
       "the gateway unit differs from the plain one although everything is off";
     assert lib.assertMsg (hidesTokens alice [ "/run/agenix/claude-review-token" usagePush.tokenFile ]
       && hidesTokens watchHost.home-manager.users.alice [ usagePush.tokenFile ]
@@ -408,17 +420,25 @@ in
       && statsUnit.StateDirectory == "claude-gateway-usage claude-gateway-stats claude-gateway-report" && statsUnit.StateDirectoryMode == "0700"
       && statsUnit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-/run/systemd/resolve" "-${usagePush.tokenFile}" ])
       "the statistics unit sees more or less than the statistics, the session names, the resolver and the service's token";
-    assert lib.assertMsg (toString statsUnit.ExecStart == "${packages.claude-gateway-stats}/bin/claude-gateway-stats tick"
+    assert lib.assertMsg (alice.systemd.user.services.claude-gateway.Service.ExecStart == plainGatewayService.ExecStart
+      && lib.hasInfix " --bind 18318 -- " (toString mismatchHost.home-manager.users.alice.systemd.user.services.claude-gateway.Service.ExecStart)
+      && toString alice.systemd.user.services.claude-gateway-watch.Service.ExecStart
+        == "${confine "--connect 443 --connect 53 "} ${packages.claude-gateway}/bin/claude-gateway watch")
+      "the gateway or the watch unit runs another command, or net-confine leaves it other ports";
+    assert lib.assertMsg (toString statsUnit.ExecStart == "${confine "--connect 8443 --connect 53 "} ${packages.claude-gateway-stats}/bin/claude-gateway-stats tick"
         + " --usage %h/.local/state/claude-gateway-usage --state %h/.local/state/claude-gateway-stats --projects %h/.claude/projects"
         + " --prices ${packages.claude-prices} --report %h/.local/state/claude-gateway-report --url ${usagePush.url} --token-file ${usagePush.tokenFile}"
       && statsUnit.TimeoutStartSec == "5min"
       && lib.all (name: alice.systemd.user.timers.${name}.Timer == { OnActiveSec = "10s"; OnUnitInactiveSec = "5min"; }) [ "claude-gateway-stats" "claude-gateway-watch" ])
       "the statistics unit runs another command, or it or a timer has other times";
     assert lib.assertMsg (let unit = statsAlice.systemd.user.services.claude-gateway-stats.Service; in
-      unit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-/run/systemd/resolve" ] && !lib.hasInfix "--url" (toString unit.ExecStart))
+      unit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-/run/systemd/resolve" ] && !lib.hasInfix "--url" (toString unit.ExecStart)
+      && lib.hasPrefix "${confine ""} ${packages.claude-gateway-stats}/bin/claude-gateway-stats tick " (toString unit.ExecStart))
       "the statistics unit reaches a service without claude.gateway.stats.push";
     assert lib.assertMsg (lib.any (a: lib.hasInfix "push needs claude.gateway.stats.enable" a.message) (lib.filter (a: !a.assertion) watchHost.assertions))
       "claude.gateway.stats.push without claude.gateway.stats.enable did not trip the assertion";
+    assert lib.assertMsg (lib.all (need: lib.any (a: !a.assertion && lib.hasInfix "net-confine, which needs ${need}" a.message) unconfinableHost.assertions) [ "Linux 6.12" "Landlock" ])
+      "an older kernel or security.lsm without landlock did not trip the assertions for net-confine";
     assert lib.assertMsg (usageHubHost.services.claude-usage-hub.package == packages.claude-usage-hub)
       "nixosModules.usage-hub does not run this flake's claude-usage-hub";
     assert lib.assertMsg ((plainAlice.programs.claude-code.context.src or null) == ./profile/instructions.md

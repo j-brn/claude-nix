@@ -228,7 +228,7 @@ in {
   imports = [
     ../net-options.nix
     (import ./agent-sweep.nix { inherit (p) agent-sweep; })
-    (import ./gateway.nix { inherit (p) claude-gateway claude-gateway-stats claude-prices; })
+    (import ./gateway.nix { inherit (p) claude-gateway claude-gateway-stats claude-prices net-confine; })
     (import ./gitlab.nix { inherit (p) gitlab-mcp; })
     ./mem-sync.nix
     (import ./review.nix { inherit (p) claude-review-relay; })

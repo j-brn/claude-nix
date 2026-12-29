@@ -172,8 +172,8 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - `claude-gateway login` runs the provider tool on the host, outside the gateway's sandbox, in a private directory that the gateway does not see.
 - Of what the tool writes there, only the new account file goes into the gateway's directory.
 - `login` prints the tool's output without filtering control characters.
-- During a login the gateway shares the loopback with the login's callback port, so a compromised one can put text on your terminal or take the port.
-- A Claude login uses PKCE, so a gateway that takes the port cannot redeem the code. The `antigravity` login has no such verifier. A compromised gateway that catches its redirect, also on the IPv6 loopback where the login does not listen, gets that Google account's tokens, and you see only a failed login. After a failed `antigravity` login, revoke the app's access in the Google account. The other providers use device flows without a callback.
+- With the NixOS module, a compromised gateway cannot take the callback port of a login, 54545 for `claude` and 51121 for `antigravity`, on IPv4 or IPv6, and cannot connect to it. `net-confine` allows it neither, and the module reserves both ports, so a `listen` without a bind does not get them. A host that reserves ports of its own must set `net.ipv4.ip_local_reserved_ports` to one value with `lib.mkForce` that keeps 51121 and 54545, or this protection is gone.
+- Without that reservation it can take the port with a `listen` without a bind. A Claude login uses PKCE, so a gateway that takes the port cannot redeem the code. The `antigravity` login has no such verifier. A compromised gateway that catches its redirect, also on the IPv6 loopback where the login does not listen, gets that Google account's tokens, and you see only a failed login. After a failed `antigravity` login, revoke the app's access in the Google account. The other providers use device flows without a callback.
 - A compromised gateway can delete, replace or add account files, and can make `login` and `key` fail.
 - Under the Hetzner preset a small model judges auto mode permissions, through an undocumented variable that an update may drop.
 - A session started without the jail launcher gets no preset variables, so no pinned models or routes.
@@ -196,13 +196,16 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - The push token and the review relay's token (`claude.review.tokenFile`) are also masked by path. A token file outside `/run` that is created or replaced while the gateway runs may become readable to it.
 - The gateway keeps the Hetzner key it saw when it started. After changing the key, run `systemctl --user try-restart claude-gateway`.
 - If `/etc/resolv.conf` links to another directory below `/run`, such as `/run/NetworkManager`, the gateway and the watch unit cannot resolve names. The statistics unit has the same limit; without name resolution it cannot push.
-- The gateway shares the host's loopback, so a compromised one can reach the MCP server of an open IDE on its own port (`claude.net.ideMcp.<name>.upstream`) without the filter in front of it. Whatever tools that server offers act with your rights, so it may still get both tokens.
+- `claude-gateway` and its watch and statistics units start through `net-confine`, which limits TCP with Landlock and seccomp. The gateway connects only to ports 443 and 53 and binds only `claude.net.gatewayPort`, the watch unit connects only to 443 and 53, and the statistics unit only to the port of `claude.gateway.stats.push.url` and 53, with no TCP without a push. They cannot send signals to processes outside or use their abstract unix sockets, but can still end your processes through `prlimit`, with a low limit on CPU time. On a kernel that cannot do this they do not start, and no option turns it off.
+- The allowed ports are open on any address, also on loopback and in the LAN, since Landlock's port rules have no address.
+- These units can send UDP to any address.
+- A `listen` without a bind still takes any free port of the ephemeral range (32768-60999 by default), except 54545 and 51121 where the NixOS module reserves them.
 - A compromised gateway writes the answers of the models, so it can make a session write project files that host tools run later, or ask for a `host-run`.
 - `claude-gateway usage`, `offer` and `reset` follow links among the account files, which the gateway writes. A token found that way goes only to `api.anthropic.com`.
 - A FIFO among the account files makes these commands hang.
 - A jail can replace `~/.claude/projects` with a link, which the statistics unit follows. A directory there that holds a `<session id>.jsonl` of a recorded session then gives its name to the report. No content is read.
 - F6 runs `claude-gateway offer` on the host with your rights.
-- The watch unit connects to the tmux sockets in `$XDG_RUNTIME_DIR/claude-tmux` and `claude-task/*` to show the notice. Whoever controls that unit can run commands with your rights through them, and so still get both tokens.
+- The watch unit connects to the tmux sockets in `$XDG_RUNTIME_DIR/claude-tmux` and `claude-task/*` to show the notice. Whoever controls that unit can run commands with your rights through them, and so still get both tokens; the port limits are no boundary for this unit.
 - A process that can create a socket in those directories gets the watch unit's connection. A jail cannot reach them.
 
 ## Usage service

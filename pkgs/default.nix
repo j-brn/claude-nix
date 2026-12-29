@@ -103,6 +103,7 @@ let
     install -D -m 755 -- ${claude-tools}/bin/${name} "$out/bin/${name}"
   '';
 
+  net-confine = programOnly "net-confine";
   tmux = import ./tmux.nix { inherit pkgs; };
   usage = import ./usage.nix { inherit pkgs programOnly; };
 
@@ -164,7 +165,7 @@ let
   };
 
 in {
-  inherit cliproxyapi graphify;
+  inherit cliproxyapi graphify net-confine;
 
   impeccable = import ../profile/impeccable.nix { inherit inputs pkgs; };
   claude-mem-marketplace = claudeMem.marketplace;
@@ -302,8 +303,6 @@ in {
     ln -s -- ${claude-tools}/bin/claude-git-ssh "$out/bin/claude-git-ssh"
   '';
 
-  net-confine = programOnly "net-confine";
-
   claude-gateway = pkgs.runCommand "claude-gateway-checked" {
     nativeBuildInputs = [ pkgs.bubblewrap pkgs.jq pkgs.util-linux tmux.jail-tmux ];
   } ''
@@ -340,4 +339,5 @@ in {
   '';
 } // tmux // usage
 // import ./review-relay.nix { inherit pkgs inputs programOnly; }
+// import ./net-confine.nix { inherit pkgs inputs net-confine; inherit (usage) claude-gateway-stats claude-prices; claude-gateway = gatewayScript; }
 // import ./review.nix { inherit pkgs inputs claude-tools review; }

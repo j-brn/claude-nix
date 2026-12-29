@@ -16,6 +16,7 @@ The jail is configured through `claude.*` options. [SECURITY.md](SECURITY.md) li
 The home module needs the NixOS module, which provides the egress filter.
 Your user must be in the groups `claude-net` and `claude-docker`; without them the jail has no network and no docker. A user manager that keeps running, for example through linger, has the new groups only after it restarts.
 Keep your user and its groups out of `nix.settings.trusted-users`, since the jail reaches the Nix daemon as your user.
+The gateway needs Linux 6.12 or newer with Landlock active, which NixOS has by default. The NixOS module checks this; with the home module alone, the gateway's units fail at their start instead.
 
 ## Commands
 
