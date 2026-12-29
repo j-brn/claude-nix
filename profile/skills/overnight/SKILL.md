@@ -14,7 +14,7 @@ Do not call `host-run` or `jail-job start` during the run: nobody answers their 
 2. Write the remaining work packages into the plan file in order, each with its checks. Add no scope beyond the task.
 3. Write the goal on one line that names only those work packages and grants nothing beyond them, for example: every work package in `<plan path>` is committed and reviewed with passing checks or listed under "For the morning", and the final report is written. Before finishing, print the package status and `git log --oneline` for the run, so the evaluator sees them in the transcript.
 4. Check whether the session can restart itself: `printenv CLAUDE_HANDOFF_LOOP_PID`. It can when `CLAUDE_HANDOFF_LOOP_PID` is set.
-5. If it can, write the handoff to the path printed by this command, run from the session's starting directory, then stop. The Stop hook restarts the session under `/goal <condition>`.
+5. If it can, write the handoff to this session's handoff file, as the session start named it, when that name ends in `--${CLAUDE_SESSION_ID}.md`, and in every other case to the path this command prints, run from the session's starting directory. Then stop. The Stop hook restarts the session under `/goal <condition>`.
 
    ```sh
    printf '%s/pending/%s--%s.md\n' "${CLAUDE_HANDOFF_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/handoffs}" "$(printf '%s' "$PWD" | tr -c 'A-Za-z0-9\n' '-')" '${CLAUDE_SESSION_ID}'

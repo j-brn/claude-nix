@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 Write a handoff in the form the Handoffs section of your instructions describes. If the user passed arguments, treat them as what the next session will focus on and tailor the handoff to it. Where the work is committed, name the last reviewed commit even when nothing after it is waiting for review.
 
-Outside plan mode, write it to the path this command prints, run from the session's starting directory:
+Outside plan mode, write it to this session's handoff file, as the session start named it, when that name ends in `--${CLAUDE_SESSION_ID}.md`, and in every other case to the path this command prints, run from the session's starting directory:
 
 ```sh
 printf '%s/pending/%s--%s.md\n' "${CLAUDE_HANDOFF_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/handoffs}" "$(printf '%s' "$PWD" | tr -c 'A-Za-z0-9\n' '-')" '${CLAUDE_SESSION_ID}'
