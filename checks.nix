@@ -50,7 +50,9 @@ let
     ];
   }).home-manager.users.alice;
   relayed = statsAlice.claude.internal.jailConfig;
-  mismatchFailures = lib.filter (a: !a.assertion) (host { gatewayPort = 18318; } "/run/agenix/hetzner-token" { }).assertions;
+  # Without a push, so it also serves as the case with the review relay on and no push.
+  mismatchHost = hostWith { stats.push = null; } { gatewayPort = 18318; } "/run/agenix/hetzner-token" { };
+  mismatchFailures = lib.filter (a: !a.assertion) mismatchHost.assertions;
   managedSettings = builtins.fromJSON fixture.environment.etc."claude-code/managed-settings.json".text;
   alice = fixture.home-manager.users.alice;
   inherit (alice.claude.jail) presets;
@@ -85,7 +87,9 @@ let
   # The gateway unit with everything off, apart from its ExecStart.
   plainGatewayService = {
     BindPaths = "%h/.local/state/claude-gateway";
+    BindReadOnlyPaths = [ "-/run/systemd/resolve" ];
     Environment = [ ];
+    InaccessiblePaths = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" ];
     LockPersonality = true;
     MemoryDenyWriteExecute = true;
     MemoryMax = "512M";
@@ -99,6 +103,7 @@ let
     RestrictAddressFamilies = "AF_INET AF_INET6 AF_UNIX";
     RestrictNamespaces = true;
     SystemCallFilter = "@system-service";
+    TemporaryFileSystem = "/run:ro";
     UMask = "0077";
   };
   usageHubHost = (inputs.nixpkgs.lib.nixosSystem {
@@ -114,6 +119,8 @@ let
   routing = import ./profile/routing.nix;
   hetznerModels = (import ./lib/hetzner.nix).models;
   hetznerRoutes = [ routing.hetzner.main routing.hetzner.subagentDefault ] ++ lib.attrValues routing.hetzner.agents;
+  # Whether the gateway and the watch unit of a home hide exactly these token files.
+  hidesTokens = home: files: lib.all (name: home.systemd.user.services.${name}.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths ++ map (file: "-${file}") files) [ "claude-gateway" "claude-gateway-watch" ];
   # Spelled out rather than imported from lib/secrets.nix, so that a mask dropped there fails the check.
   secretMasks = map (dir: "-/run/${dir}") [ "agenix" "agenix.d" "keys" "secrets" "secrets.d" "secrets-for-users" "secrets-for-users.d" ];
   modelVars = env: lib.attrValues (lib.filterAttrs (name: _: lib.hasSuffix "_MODEL" name) env);
@@ -369,8 +376,10 @@ in
   modules =
     assert lib.assertMsg (lib.any (a: lib.hasInfix "claude.net differs" a.message) mismatchFailures)
       "a claude.net mismatch between NixOS and home-manager did not trip the \"differs\" assertion";
-    assert lib.assertMsg (fixture.home-manager.users.alice.systemd.user.services.claude-gateway.Service.BindReadOnlyPaths == "-/run/secrets/hetzner/inference-token")
-      "claude.hetzner.keyFile did not give the gateway unit its optional bind";
+    assert lib.assertMsg (lib.all (name: alice.systemd.user.services.${name}.Service.TemporaryFileSystem == "/run:ro") [ "claude-gateway" "claude-gateway-watch" ]
+      && alice.systemd.user.services.claude-gateway.Service.BindReadOnlyPaths == [ "-/run/systemd/resolve" "-/run/secrets/hetzner/inference-token" ]
+      && alice.systemd.user.services.claude-gateway-watch.Service.BindReadOnlyPaths == [ "-%t/claude-tmux" "-%t/claude-task" "-/run/systemd/resolve" ])
+      "the gateway or the watch unit sees more or less below /run than the resolver, the gateway's optional key file and the watch unit's tmux directories";
     assert lib.assertMsg (alice.claude.internal.jailConfig.gatewayDefault && !plain.home-manager.users.alice.claude.internal.jailConfig.gatewayDefault)
       "claude.gateway.default does not reach the launcher's configuration";
     assert lib.assertMsg (lib.all followsOptions gatewayStates)
@@ -378,12 +387,15 @@ in
         lib.concatMapStringsSep ", " (state: "watch ${lib.boolToString state.watch} stats ${lib.boolToString state.stats}") (lib.filter (state: !followsOptions state) gatewayStates)}";
     assert lib.assertMsg (removeAttrs plainAlice.systemd.user.services.claude-gateway.Service [ "ExecStart" ] == plainGatewayService)
       "the gateway unit differs from the plain one although everything is off";
-    assert lib.assertMsg (lib.all (unit: unit.InaccessiblePaths == "-${usagePush.tokenFile}" && unit.StateDirectoryMode == "0700" && unit.BindPaths == plainGatewayService.BindPaths)
+    assert lib.assertMsg (hidesTokens alice [ usagePush.tokenFile "/run/agenix/claude-review-token" ]
+      && hidesTokens watchHost.home-manager.users.alice [ usagePush.tokenFile ]
+      && hidesTokens mismatchHost.home-manager.users.alice [ "/run/agenix/claude-review-token" ]
+      && lib.all (unit: unit.StateDirectoryMode == "0700" && unit.BindPaths == plainGatewayService.BindPaths)
         (map (name: alice.systemd.user.services.${name}.Service) [ "claude-gateway" "claude-gateway-watch" ])
       && alice.systemd.user.services.claude-gateway.Service.StateDirectory == "claude-gateway-usage"
       && alice.systemd.user.services.claude-gateway-watch.Service.StateDirectory == "claude-gateway-usage claude-gateway-report claude-gateway-limits"
-      && !(statsAlice.systemd.user.services.claude-gateway.Service ? InaccessiblePaths))
-      "the gateway or the watch unit sees the service's token, or more or less of the statistics than it writes";
+      && statsAlice.systemd.user.services.claude-gateway.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths)
+      "the gateway or the watch unit hides other token files than those of the usage service and the review relay, or sees more or less of the statistics than it writes";
     assert lib.assertMsg (statsUnit.ProtectHome == "tmpfs" && statsUnit.InaccessiblePaths == "-/run/secrets/hetzner/inference-token"
       && !(statsUnit ? BindPaths) && statsUnit.TemporaryFileSystem == "/run:ro"
       && statsUnit.StateDirectory == "claude-gateway-usage claude-gateway-stats claude-gateway-report" && statsUnit.StateDirectoryMode == "0700"
@@ -433,6 +445,8 @@ in
       "claude.review does not give both review helpers its hosts and port";
     assert lib.assertMsg (reviewUnit.LoadCredential == "token:/run/agenix/claude-review-token" && lib.hasInfix " --token-file %d/token " (toString reviewUnit.ExecStart))
       "claude.review does not give the tunnel unit its token as a credential";
+    assert lib.assertMsg (reviewUnit.LimitCORE == 0)
+      "the review tunnel unit can write a core dump, which holds its token";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " reviewUnit.InaccessiblePaths)) secretMasks)
       "the review tunnel unit does not mask every secret directory";
     assert lib.assertMsg (lib.elem reviewPort (lib.splitString "," alice.claude.internal.jailConfig.forwardTcp)

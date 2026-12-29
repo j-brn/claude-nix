@@ -21,7 +21,7 @@ The jail narrows what a session can write. It does not control everything a host
 - Fetches sent over HTTPS by `claude.jail.httpsFetch` rest on the web PKI instead of the pinned host key, and you no longer see them.
 - The `httpsFetch` rules match names by case, so an exception spelled differently from the remote URL is fetched over HTTPS.
 - Containers can reach greetd's socket under `/run`, and `/run/systemd/resolve.hook/` stays visible to them.
-- The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts. The docker, GitLab, claude-mem sync, review tunnel and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories; `claude-gateway` does not, since its key file may lie there. The IDE MCP filter can still read the directories of Home Manager's sops-nix and agenix modules (`$XDG_RUNTIME_DIR/secrets.d`, `~/.config/sops-nix`, `$XDG_RUNTIME_DIR/agenix`, `$XDG_RUNTIME_DIR/agenix.d`).
+- The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts. The docker, GitLab, claude-mem sync, review tunnel and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories; `claude-gateway` sees almost nothing below `/run`. The IDE MCP filter can still read the directories of Home Manager's sops-nix and agenix modules (`$XDG_RUNTIME_DIR/secrets.d`, `~/.config/sops-nix`, `$XDG_RUNTIME_DIR/agenix`, `$XDG_RUNTIME_DIR/agenix.d`).
 
 ## Loopback ports
 
@@ -191,13 +191,18 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - A session can send another session's id with its calls and so book its tokens on that session's project.
 - The gateway cannot see the report directory. It writes `~/.local/state/claude-gateway` and `claude-gateway-usage`, so a compromised gateway can fake the usage data.
 - The names and numbers in the reports come from files the gateway writes, so a compromised one can still pass text to every session, account tokens included.
-- A compromised gateway can read what your user can read below `/run`, outside `/run/user`.
-- The push token is hidden from the gateway, but a copy that a new secrets generation puts below `/run` while the gateway runs is readable.
+- Below `/run`, the gateway and the watch unit see only `/run/systemd/resolve`, the gateway also its Hetzner key file and the watch unit also the tmux socket directories.
+- The push token and the review relay's token (`claude.review.tokenFile`) are also masked by path. A token file outside `/run` that is created or replaced while the gateway runs may become readable to it.
+- The gateway keeps the Hetzner key it saw when it started. After changing the key, run `systemctl --user try-restart claude-gateway`.
+- If `/etc/resolv.conf` links to another directory below `/run`, such as `/run/NetworkManager`, the gateway and the watch unit cannot resolve names. The statistics unit has the same limit; without name resolution it cannot push.
+- The gateway shares the host's loopback, so a compromised one can reach the MCP server of an open IDE on its own port (`claude.net.ideMcp.<name>.upstream`) without the filter in front of it. Whatever tools that server offers act with your rights, so it may still get both tokens.
+- A compromised gateway writes the answers of the models, so it can make a session write project files that host tools run later, or ask for a `host-run`.
+- If systemd-coredump is set to `Storage=journal`, core dumps lie in the journal, where a compromised gateway can read the tokens in them.
 - `claude-gateway usage`, `offer` and `reset` follow links among the account files, which the gateway writes. A token found that way goes only to `api.anthropic.com`.
 - A FIFO among the account files makes these commands hang.
 - A jail can replace `~/.claude/projects` with a link, which the statistics unit follows. A directory there that holds a `<session id>.jsonl` of a recorded session then gives its name to the report. No content is read.
 - F6 runs `claude-gateway offer` on the host with your rights.
-- The watch unit connects to the tmux sockets in `$XDG_RUNTIME_DIR/claude-tmux` and `claude-task/*` to show the notice. Whoever controls that unit can run commands with your rights through them.
+- The watch unit connects to the tmux sockets in `$XDG_RUNTIME_DIR/claude-tmux` and `claude-task/*` to show the notice. Whoever controls that unit can run commands with your rights through them, and so still get both tokens.
 - A process that can create a socket in those directories gets the watch unit's connection. A jail cannot reach them.
 
 ## Usage service

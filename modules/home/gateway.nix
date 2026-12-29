@@ -27,10 +27,15 @@ let
     MemoryDenyWriteExecute = true;
     PrivateDevices = true;
     UMask = "0077";
+    # Other secrets and the sockets of the user's session are below /run; name resolution needs the one directory.
+    TemporaryFileSystem = "/run:ro";
   };
 
-  # Below /run the gateway and the look at the limits could read it.
-  withoutPushToken = lib.mkIf (stats.push != null) "-${stats.push.tokenFile}";
+  # Core dumps hold other services' tokens, terminals take the user's input, the Nix daemon gives a trusted user root,
+  # and a token file may lie outside /run.
+  hidden = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" ]
+    ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}"
+    ++ lib.optional config.claude.review.enable "-${config.claude.review.tokenFile}";
 
   # Such a unit runs only while the gateway does.
   boundToGateway = {
@@ -110,13 +115,13 @@ in
         Restart = "on-failure";
         RestartSec = 5;
         # Optional, so a missing secret leaves the claude.ai upstream running.
-        BindReadOnlyPaths = lib.mkIf (keyFile != null) "-${keyFile}";
+        BindReadOnlyPaths = [ "-/run/systemd/resolve" ] ++ lib.optional (keyFile != null) "-${keyFile}";
         Environment = lib.optional (keyFile != null) "CLAUDE_GATEWAY_HETZNER_KEY_FILE=${keyFile}"
           ++ lib.optional stats.enable "CLAUDE_GATEWAY_STATS=1"
           ++ lib.optional watch.enable "CLAUDE_GATEWAY_WATCH=1";
         StateDirectory = lib.mkIf (timers != [ ]) "claude-gateway-usage";
         StateDirectoryMode = lib.mkIf (timers != [ ]) "0700";
-        InaccessiblePaths = withoutPushToken;
+        InaccessiblePaths = hidden;
       };
     };
 
@@ -129,8 +134,8 @@ in
         SuccessExitStatus = "SIGTERM";
         StateDirectory = "claude-gateway-usage claude-gateway-report claude-gateway-limits";
         StateDirectoryMode = "0700";
-        BindReadOnlyPaths = [ "-%t/claude-tmux" "-%t/claude-task" ];
-        InaccessiblePaths = withoutPushToken;
+        BindReadOnlyPaths = [ "-%t/claude-tmux" "-%t/claude-task" "-/run/systemd/resolve" ];
+        InaccessiblePaths = hidden;
       };
     };
 
@@ -149,8 +154,6 @@ in
         SuccessExitStatus = "SIGTERM";
         StateDirectory = "claude-gateway-usage claude-gateway-stats claude-gateway-report";
         StateDirectoryMode = "0700";
-        # Other secrets and the sockets of the user's session are below /run; name resolution needs the one directory.
-        TemporaryFileSystem = "/run:ro";
         BindReadOnlyPaths = [ "-%h/.claude/projects" "-/run/systemd/resolve" ] ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
         InaccessiblePaths = lib.mkIf (keyFile != null) "-${keyFile}";
       };
