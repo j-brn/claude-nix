@@ -27,15 +27,17 @@ let
     MemoryDenyWriteExecute = true;
     PrivateDevices = true;
     UMask = "0077";
+    # A process of the same user could crash it and read the tokens from the core dump.
+    LimitCORE = 0;
     # Other secrets and the sockets of the user's session are below /run; name resolution needs the one directory.
     TemporaryFileSystem = "/run:ro";
   };
 
-  # Core dumps hold other services' tokens, terminals take the user's input, the Nix daemon gives a trusted user root,
-  # and a token file may lie outside /run.
-  hidden = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" ]
-    ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}"
+  # Core dumps and journal hold tokens, terminals take input, the Nix daemon gives a trusted user root, and a token
+  # file may lie outside /run. The statistics unit needs the push token, so only the gateway and watch units hide it.
+  hiddenFromAll = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" "-/var/log/journal" ]
     ++ lib.optional config.claude.review.enable "-${config.claude.review.tokenFile}";
+  hiddenFromGatewayAndWatch = hiddenFromAll ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
 
   # Such a unit runs only while the gateway does.
   boundToGateway = {
@@ -121,7 +123,7 @@ in
           ++ lib.optional watch.enable "CLAUDE_GATEWAY_WATCH=1";
         StateDirectory = lib.mkIf (timers != [ ]) "claude-gateway-usage";
         StateDirectoryMode = lib.mkIf (timers != [ ]) "0700";
-        InaccessiblePaths = hidden;
+        InaccessiblePaths = hiddenFromGatewayAndWatch;
       };
     };
 
@@ -135,7 +137,7 @@ in
         StateDirectory = "claude-gateway-usage claude-gateway-report claude-gateway-limits";
         StateDirectoryMode = "0700";
         BindReadOnlyPaths = [ "-%t/claude-tmux" "-%t/claude-task" "-/run/systemd/resolve" ];
-        InaccessiblePaths = hidden;
+        InaccessiblePaths = hiddenFromGatewayAndWatch;
       };
     };
 
@@ -155,7 +157,7 @@ in
         StateDirectory = "claude-gateway-usage claude-gateway-stats claude-gateway-report";
         StateDirectoryMode = "0700";
         BindReadOnlyPaths = [ "-%h/.claude/projects" "-/run/systemd/resolve" ] ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
-        InaccessiblePaths = lib.mkIf (keyFile != null) "-${keyFile}";
+        InaccessiblePaths = hiddenFromAll ++ lib.optional (keyFile != null) "-${keyFile}";
       };
     };
 

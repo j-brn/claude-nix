@@ -37,10 +37,12 @@ const RUN_KEPT: [&str; 4] = [
     "-/run/opengl-driver",
     "-/run/claude-docker",
 ];
-const PROTECT: [&str; 3] = [
+const PROTECT: [&str; 4] = [
     "ProtectSystem=strict",
     "ProtectKernelTunables=yes",
     "ProtectControlGroups=yes",
+    // Crash entries hold the environment of the crashed program, so other programs' tokens.
+    "InaccessiblePaths=-/var/lib/systemd/coredump -/var/log/journal",
 ];
 const DOCKER_HOST: &str = "DOCKER_HOST=unix:///run/claude-docker/docker.sock";
 const ENVIRONMENT_DONE: &str = "__NIXOS_SET_ENVIRONMENT_DONE=1";
@@ -582,7 +584,7 @@ mod tests {
             .collect()
     }
 
-    const JAIL_UNIT_ARGV: [&str; 78] = [
+    const JAIL_UNIT_ARGV: [&str; 80] = [
         "/store/systemd-run",
         "--user",
         "-t",
@@ -618,6 +620,8 @@ mod tests {
         "ProtectKernelTunables=yes",
         "-p",
         "ProtectControlGroups=yes",
+        "-p",
+        "InaccessiblePaths=-/var/lib/systemd/coredump -/var/log/journal",
         "-p",
         "UnsetEnvironment=TMUX TMUX_PANE CLAUDE_JAIL_TMUX CLAUDE_JAIL_DIR \
          CLAUDE_PROMPT_DISPLAY CLAUDE_PROMPT_ORIGIN CLAUDE_JAIL_ARGS",

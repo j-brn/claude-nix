@@ -424,7 +424,8 @@ in {
         MemoryDenyWriteExecute = true;
         PrivateDevices = true;
         UMask = "0077";
-        InaccessiblePaths = [ "-%h/.ssh" "-%h/.gnupg" ] ++ import ../../lib/secrets.nix;
+        # The sockets in the runtime directory, such as the user bus, would lead around the masks.
+        InaccessiblePaths = [ "-%h/.ssh" "-%h/.gnupg" "-%t" ] ++ import ../../lib/secrets.nix;
       };
       Install.WantedBy = [ "default.target" ];
     }) cfg.net.ideMcp;

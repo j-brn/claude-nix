@@ -54,6 +54,8 @@ in
         LockPersonality = true;
         PrivateDevices = true;
         UMask = "0077";
+        # A process of the same user, such as the gateway, could crash it and read the token from the core dump.
+        LimitCORE = 0;
       };
       Install.WantedBy = [ "default.target" ];
     };

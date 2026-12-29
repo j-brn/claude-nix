@@ -72,8 +72,9 @@ Answer in English unless the user writes in another language; then answer in tha
   `/run/docker` are hidden (`/run` is an empty tmpfs with only `/run/current-system`,
   `/run/wrappers`, `/run/opengl-driver`, `/run/claude-docker` and `/run/systemd/resolve`, all
   read-only, plus the session's own runtime sockets), so `systemctl --user`, `busctl` and the
-  Secret Service are unavailable. Nix does not trust this user: `--option` for restricted
-  settings and a flake's `nixConfig` are refused or ignored.
+  Secret Service are unavailable. The core dumps and the journal of the host are hidden too; a host
+  log is read through `host-run`. Nix does not trust this user: `--option` for restricted settings
+  and a flake's `nixConfig` are refused or ignored.
 - Docker works through a separate sandboxed daemon (`DOCKER_HOST` is set); run containers, builds
   and tests there. It cannot read my home, so a bind mount of the repo (`-v $PWD:/app`, a compose
   `volumes: .:/app`) fails with `mkdir /home/…: permission denied`. That failure is expected and

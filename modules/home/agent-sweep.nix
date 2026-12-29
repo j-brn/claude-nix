@@ -68,7 +68,7 @@ in
           # No ProtectKernelTunables, ProtectProc or ProcSubset: their /proc overmounts make
           # the kernel refuse the worker's own /proc mount.
           TemporaryFileSystem = "/run";
-          InaccessiblePaths = "-/nix/var/nix/daemon-socket -/dev/pts";
+          InaccessiblePaths = "-/nix/var/nix/daemon-socket -/dev/pts -/var/lib/systemd/coredump -/var/log/journal";
         };
       };
 

@@ -89,7 +89,8 @@ let
     BindPaths = "%h/.local/state/claude-gateway";
     BindReadOnlyPaths = [ "-/run/systemd/resolve" ];
     Environment = [ ];
-    InaccessiblePaths = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" ];
+    InaccessiblePaths = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" "-/var/log/journal" ];
+    LimitCORE = 0;
     LockPersonality = true;
     MemoryDenyWriteExecute = true;
     MemoryMax = "512M";
@@ -122,7 +123,8 @@ let
   # Whether the gateway and the watch unit of a home hide exactly these token files.
   hidesTokens = home: files: lib.all (name: home.systemd.user.services.${name}.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths ++ map (file: "-${file}") files) [ "claude-gateway" "claude-gateway-watch" ];
   # Spelled out rather than imported from lib/secrets.nix, so that a mask dropped there fails the check.
-  secretMasks = map (dir: "-/run/${dir}") [ "agenix" "agenix.d" "keys" "secrets" "secrets.d" "secrets-for-users" "secrets-for-users.d" ];
+  secretMasks = map (dir: "-/run/${dir}") [ "agenix" "agenix.d" "keys" "secrets" "secrets.d" "secrets-for-users" "secrets-for-users.d" ]
+    ++ [ "-/var/lib/systemd/coredump" "-/var/log/journal" "-/run/log/journal" ];
   modelVars = env: lib.attrValues (lib.filterAttrs (name: _: lib.hasSuffix "_MODEL" name) env);
   frontmatter = text: lib.splitString "\n" (lib.elemAt (lib.splitString "---\n" text) 1);
   # Checks that all tmux configurations of a home give a popup key its program, and none without the module's option.
@@ -387,7 +389,7 @@ in
         lib.concatMapStringsSep ", " (state: "watch ${lib.boolToString state.watch} stats ${lib.boolToString state.stats}") (lib.filter (state: !followsOptions state) gatewayStates)}";
     assert lib.assertMsg (removeAttrs plainAlice.systemd.user.services.claude-gateway.Service [ "ExecStart" ] == plainGatewayService)
       "the gateway unit differs from the plain one although everything is off";
-    assert lib.assertMsg (hidesTokens alice [ usagePush.tokenFile "/run/agenix/claude-review-token" ]
+    assert lib.assertMsg (hidesTokens alice [ "/run/agenix/claude-review-token" usagePush.tokenFile ]
       && hidesTokens watchHost.home-manager.users.alice [ usagePush.tokenFile ]
       && hidesTokens mismatchHost.home-manager.users.alice [ "/run/agenix/claude-review-token" ]
       && lib.all (unit: unit.StateDirectoryMode == "0700" && unit.BindPaths == plainGatewayService.BindPaths)
@@ -396,7 +398,12 @@ in
       && alice.systemd.user.services.claude-gateway-watch.Service.StateDirectory == "claude-gateway-usage claude-gateway-report claude-gateway-limits"
       && statsAlice.systemd.user.services.claude-gateway.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths)
       "the gateway or the watch unit hides other token files than those of the usage service and the review relay, or sees more or less of the statistics than it writes";
-    assert lib.assertMsg (statsUnit.ProtectHome == "tmpfs" && statsUnit.InaccessiblePaths == "-/run/secrets/hetzner/inference-token"
+    assert lib.assertMsg (statsUnit.InaccessiblePaths == plainGatewayService.InaccessiblePaths ++ [ "-/run/agenix/claude-review-token" "-/run/secrets/hetzner/inference-token" ]
+      && statsAlice.systemd.user.services.claude-gateway-stats.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths
+      && mismatchHost.home-manager.users.alice.systemd.user.services.claude-gateway-stats.Service.InaccessiblePaths
+        == plainGatewayService.InaccessiblePaths ++ [ "-/run/agenix/claude-review-token" "-/run/agenix/hetzner-token" ])
+      "the statistics unit does not hide exactly the gateway's paths, less the push token, plus the Hetzner key file";
+    assert lib.assertMsg (statsUnit.ProtectHome == "tmpfs"
       && !(statsUnit ? BindPaths) && statsUnit.TemporaryFileSystem == "/run:ro"
       && statsUnit.StateDirectory == "claude-gateway-usage claude-gateway-stats claude-gateway-report" && statsUnit.StateDirectoryMode == "0700"
       && statsUnit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-/run/systemd/resolve" "-${usagePush.tokenFile}" ])
@@ -418,15 +425,15 @@ in
       && plainAlice.programs.claude-code.skills.limits == ./profile/skills/limits)
       "without a gateway report the instructions or the limits skill are not the original ones";
     assert lib.assertMsg (lib.all (mask: lib.elem mask fixture.systemd.services.claude-docker.serviceConfig.InaccessiblePaths) secretMasks)
-      "the docker unit does not mask every secret directory";
+      "the docker unit does not mask every secret directory, the core dumps and the journal";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " alice.systemd.user.services.claude-gitlab-mcp.Service.InaccessiblePaths)) secretMasks)
-      "the GitLab MCP unit does not mask every secret directory";
+      "the GitLab MCP unit does not mask every secret directory, the core dumps and the journal";
     assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-mem-sync) && !(plainAlice.home.activation ? claudeMemDeviceId))
       "without claude.memSync there is a sync unit or activation step";
     assert lib.assertMsg (alice.home.activation ? claudeMemDeviceId && memSyncUnit.LoadCredential == "token:/run/agenix/claude-mem-sync-token")
       "claude.memSync does not give the sync unit its token or leaves out the activation step";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " memSyncUnit.InaccessiblePaths)) secretMasks)
-      "the claude-mem sync unit does not mask every secret directory";
+      "the claude-mem sync unit does not mask every secret directory, the core dumps and the journal";
     assert lib.assertMsg (lib.elem memSyncPort (lib.splitString "," alice.claude.internal.jailConfig.forwardTcp)
       && lib.elem memSyncPort (lib.splitString "," (import ./lib/net.nix fixture.claude.net).userTcp))
       "claude.net.memSyncPort is not in forwardTcp and userTcp";
@@ -445,17 +452,19 @@ in
       "claude.review does not give both review helpers its hosts and port";
     assert lib.assertMsg (reviewUnit.LoadCredential == "token:/run/agenix/claude-review-token" && lib.hasInfix " --token-file %d/token " (toString reviewUnit.ExecStart))
       "claude.review does not give the tunnel unit its token as a credential";
-    assert lib.assertMsg (reviewUnit.LimitCORE == 0)
-      "the review tunnel unit can write a core dump, which holds its token";
+    assert lib.assertMsg (lib.all (name: alice.systemd.user.services.${name}.Service.LimitCORE == 0)
+        [ "claude-gateway" "claude-gateway-watch" "claude-gateway-stats" "claude-mem-sync" "claude-gitlab-mcp" "claude-review-tunnel" ])
+      "a unit that holds a token can write a core dump, which holds it";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " reviewUnit.InaccessiblePaths)) secretMasks)
-      "the review tunnel unit does not mask every secret directory";
+      "the review tunnel unit does not mask every secret directory, the core dumps and the journal";
     assert lib.assertMsg (lib.elem reviewPort (lib.splitString "," alice.claude.internal.jailConfig.forwardTcp)
       && lib.elem reviewPort (lib.splitString "," (import ./lib/net.nix fixture.claude.net).userTcp))
       "claude.net.reviewPort is not in forwardTcp and userTcp";
     assert lib.assertMsg (lib.naturalSort alice.claude.internal.jailConfig.passEnv == [ "CLAUDE_MAIN_EDITS" "CLAUDE_REVIEW" ])
       "claude.review does not add exactly CLAUDE_REVIEW to the variables the profile passes into the jail";
-    assert lib.assertMsg (alice.claude.net.ideMcp != { } && lib.all (ide: lib.all (mask: lib.elem mask alice.systemd.user.services."claude-mcp-${ide}".Service.InaccessiblePaths) secretMasks) (lib.attrNames alice.claude.net.ideMcp))
-      "an IDE MCP filter unit does not mask every secret directory";
+    assert lib.assertMsg (alice.claude.net.ideMcp != { } && lib.all (ide: lib.all (mask: lib.elem mask alice.systemd.user.services."claude-mcp-${ide}".Service.InaccessiblePaths) (secretMasks ++ [ "-%t" ])) (lib.attrNames alice.claude.net.ideMcp)
+      && alice.systemd.user.services.agent-sweep.Service.InaccessiblePaths == "-/nix/var/nix/daemon-socket -/dev/pts -/var/lib/systemd/coredump -/var/log/journal")
+      "an IDE MCP filter unit does not mask every secret directory, the core dumps, the journal and the runtime directory, or agent-sweep not the core dumps and the journal";
     assert lib.assertMsg (managedSettings == {
       modelPricing.overrides = {
         "zai-org/GLM-5.3" = { input = 0.63; cacheRead = 0.158; cacheWrite = 0.63; output = 2.52; };
