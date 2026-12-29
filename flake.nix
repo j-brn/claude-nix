@@ -132,6 +132,13 @@
                 (withSystem pkgs.stdenv.hostPlatform.system ({ config, ... }: config.packages.claude-usage-hub));
             }) ];
           };
+          nixosModules.review-relay = {
+            key = "claude-nix/review-relay";
+            imports = [ ./modules/nixos/review-relay.nix ({ pkgs, lib, ... }: {
+              services.claude-review-relay.package = lib.mkDefault
+                (withSystem pkgs.stdenv.hostPlatform.system ({ config, ... }: config.packages.claude-review-relay));
+            }) ];
+          };
         };
     });
 }

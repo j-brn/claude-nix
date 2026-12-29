@@ -23,6 +23,7 @@ in {
     gatewayPort = port "Loopback port of the claude-gateway model proxy." // { default = defaults.gatewayPort; };
     gitlabPort = port "Loopback port of the read-only GitLab MCP server." // { default = defaults.gitlabPort; };
     memSyncPort = port "Loopback port of the claude-mem sync proxy." // { default = defaults.memSyncPort; };
+    reviewPort = port "Loopback port on which the review tunnel takes registrations." // { default = defaults.reviewPort; };
     dnsForward = mkOption {
       type = types.str;
       default = defaults.dnsForward;

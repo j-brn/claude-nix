@@ -2,6 +2,7 @@
 let
   inherit (lib) mkOption types;
   cfg = config.services.claude-usage-hub;
+  tokenHashes = import ../../lib/token-hashes.nix { inherit lib; };
 
   socket = address: port: "${if lib.hasInfix ":" address then "[${address}]" else address}:${toString port}";
 in {
@@ -38,35 +39,16 @@ in {
       description = "Port of the Prometheus metrics.";
     };
 
-    tokenHashes = mkOption {
-      type = types.attrsOf (types.strMatching "[0-9a-f]{64}");
-      example = { laptop = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; };
-      description = ''
-        SHA-256 of each machine's token in lowercase hex, by machine name. A name is up to 32 characters
-        of `a-z`, `0-9` and `-`, and not `limits`. A token must be random and have at least 128 bits,
-        since its hash is readable in the Nix store.
-      '';
-    };
+    tokenHashes = tokenHashes.option;
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = cfg.tokenHashes != { };
-        message = "services.claude-usage-hub.tokenHashes needs at least one machine.";
-      }
-      {
-        assertion = lib.allUnique (builtins.attrValues cfg.tokenHashes);
-        message = "services.claude-usage-hub.tokenHashes: two machines have the same hash.";
-      }
+    assertions = tokenHashes.assertions "services.claude-usage-hub.tokenHashes" cfg.tokenHashes ++ [
       {
         assertion = cfg.port != cfg.metricsPort;
         message = "services.claude-usage-hub: port and metricsPort must differ.";
       }
-    ] ++ map (machine: {
-      assertion = builtins.match "[a-z0-9-]{1,32}" machine != null && machine != "limits";
-      message = "services.claude-usage-hub.tokenHashes: the machine name '${machine}' must match [a-z0-9-]{1,32} and not be 'limits'.";
-    }) (builtins.attrNames cfg.tokenHashes);
+    ];
 
     systemd.services.claude-usage-hub = {
       description = "Store of the daily token totals of several machines";
@@ -80,7 +62,7 @@ in {
           "--listen" (socket cfg.listenAddress cfg.port)
           "--metrics-listen" (socket cfg.metricsAddress cfg.metricsPort)
           "--state-dir" "/var/lib/claude-usage-hub"
-        ] ++ lib.mapAttrsToList (machine: hash: "--token-hash=${machine}=${hash}") cfg.tokenHashes);
+        ] ++ tokenHashes.arguments cfg.tokenHashes);
         DynamicUser = true;
         StateDirectory = "claude-usage-hub";
         StateDirectoryMode = "0700";

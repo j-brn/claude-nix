@@ -10,4 +10,5 @@
 .local/state/claude-gateway-stats
 .local/state/claude-gateway-report
 .local/state/claude-gateway-limits
+.local/state/claude-review-tunnel
 .local/state/nix

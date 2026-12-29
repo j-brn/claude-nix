@@ -11,6 +11,7 @@ let
     gatewayPort = toString net.gatewayPort;
     gitlabPort = toString net.gitlabPort;
     memSyncPort = toString net.memSyncPort;
+    reviewPort = toString net.reviewPort;
     idePorts = lib.concatMapStringsSep " and " toString (lib.sort lib.lessThan (lib.mapAttrsToList (_: ide: ide.port) net.ideMcp));
   };
   instructions = if gatewayReport then pkgs.concatText "instructions.md" [ baseInstructions ./limits-report/instructions.md ] else baseInstructions;

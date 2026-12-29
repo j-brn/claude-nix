@@ -10,6 +10,8 @@
   promptTimeout ? (import ../lib/prompt-timeout.nix).default,
   # { port, dataDir, excludeProjects } lets claude-mem sync through the proxy on that loopback port.
   memSync ? null,
+  # { url, frameUrl, port, localOnly } lets the review helpers register at the review tunnel on that loopback port.
+  review ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -96,8 +98,13 @@ let
   gatewaySource = lib.concatMapStrings builtins.readFile [ ../tools/gateway-limits.sh ../tools/gateway-offer.sh ../tools/gateway.sh ];
   gatewayFile = pkgs.writeText "gateway.sh" gatewaySource;
 
+  # Copied out of claude-tools, so the server does not carry the other tools.
+  programOnly = name: pkgs.runCommand name { meta.mainProgram = name; } ''
+    install -D -m 755 -- ${claude-tools}/bin/${name} "$out/bin/${name}"
+  '';
+
   tmux = import ./tmux.nix { inherit pkgs; };
-  usage = import ./usage.nix { inherit pkgs claude-tools; };
+  usage = import ./usage.nix { inherit pkgs programOnly; };
 
   gatewayScript = pkgs.writeShellApplication {
     name = "claude-gateway";
@@ -330,4 +337,5 @@ in {
     ${pkgs.bash}/bin/bash ${../tools/agent-sweep.test.sh} ${agentSweep}/bin/agent-sweep
   '';
 } // tmux // usage
+// import ./review-relay.nix { inherit pkgs inputs programOnly; }
 // import ./review.nix { inherit pkgs inputs claude-tools; }

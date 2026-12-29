@@ -123,6 +123,10 @@ fn refuses_an_extra_path_at_a_path_the_jail_binds() {
             ".local/state/claude-gateway-limits",
             ".local/state/claude-gateway-limits",
         ),
+        (
+            ".local/state/claude-review-tunnel",
+            ".local/state/claude-review-tunnel",
+        ),
     ] {
         let mut f = Launch::new();
 

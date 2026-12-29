@@ -25,6 +25,7 @@ let
           # All on in `fixture` and off in `plain`, so the check sees both values.
           claude.gateway = let on = hetznerKeyFile != null; in lib.recursiveUpdate { default = on; stats = { enable = on; push = if on then usagePush else null; }; watch.enable = on; } gateway;
           claude.memSync = lib.mkIf (hetznerKeyFile != null) { enable = true; hubUrl = "https://memory.example.com"; tokenFile = "/run/agenix/claude-mem-sync-token"; };
+          claude.review = lib.mkIf (hetznerKeyFile != null) { enable = true; url = "https://review.example.com"; frameUrl = "https://review-frame.example.com"; tokenFile = "/run/agenix/claude-review-token"; };
           claude.hetzner.keyFile = hetznerKeyFile;
           claude.jail = jail;
         };
@@ -103,6 +104,11 @@ let
   usageHubHost = (inputs.nixpkgs.lib.nixosSystem {
     modules = [ inputs.self.nixosModules.usage-hub { nixpkgs.hostPlatform = system; } ];
   }).config;
+  reviewRelayHost = (inputs.nixpkgs.lib.nixosSystem {
+    modules = [ inputs.self.nixosModules.review-relay { nixpkgs.hostPlatform = system; } ];
+  }).config;
+  reviewPort = toString alice.claude.net.reviewPort;
+  reviewUnit = alice.systemd.user.services.claude-review-tunnel.Service;
   memSyncPort = toString alice.claude.net.memSyncPort;
   memSyncUnit = alice.systemd.user.services.claude-mem-sync.Service;
   routing = import ./profile/routing.nix;
@@ -347,7 +353,7 @@ in
   } ''
     export HOME=$TMPDIR
     caddy validate --adapter caddyfile --config ${./modules/home/mem-sync.Caddyfile}
-    grep -F 'tcp dport { ${toString fixture.claude.net.gitlabPort}, ${memSyncPort} } meta skgid != ' \
+    grep -F 'tcp dport { ${toString fixture.claude.net.gitlabPort}, ${memSyncPort}, ${reviewPort} } meta skgid != ' \
       ${lib.last (lib.splitString " " fixture.systemd.services.claude-egress.serviceConfig.ExecStart)}
     touch -- "$out"
   '';
@@ -414,6 +420,20 @@ in
       "claude.net.memSyncPort is not in forwardTcp and userTcp";
     assert lib.assertMsg (alice.claude.internal.packages.claude-mem-marketplace.drvPath != plainAlice.claude.internal.packages.claude-mem-marketplace.drvPath)
       "claude.memSync does not change the claude-mem build";
+    assert lib.assertMsg (reviewRelayHost.services.claude-review-relay.package == packages.claude-review-relay)
+      "nixosModules.review-relay does not run this flake's claude-review-relay";
+    assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-review-tunnel) && !(lib.elem "CLAUDE_REVIEW" plainAlice.claude.jail.passEnv)
+      && lib.all (name: plainAlice.claude.internal.packages.${name}.drvPath == packages.${name}.drvPath) [ "human-review" "design-review" ])
+      "without claude.review there is a tunnel unit, CLAUDE_REVIEW passes into the jail or the review helpers differ";
+    assert lib.assertMsg (reviewUnit.LoadCredential == "token:/run/agenix/claude-review-token" && lib.hasInfix " --token-file %d/token " (toString reviewUnit.ExecStart))
+      "claude.review does not give the tunnel unit its token as a credential";
+    assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " reviewUnit.InaccessiblePaths)) secretMasks)
+      "the review tunnel unit does not mask every secret directory";
+    assert lib.assertMsg (lib.elem reviewPort (lib.splitString "," alice.claude.internal.jailConfig.forwardTcp)
+      && lib.elem reviewPort (lib.splitString "," (import ./lib/net.nix fixture.claude.net).userTcp))
+      "claude.net.reviewPort is not in forwardTcp and userTcp";
+    assert lib.assertMsg (lib.naturalSort alice.claude.internal.jailConfig.passEnv == [ "CLAUDE_MAIN_EDITS" "CLAUDE_REVIEW" ])
+      "claude.review does not add exactly CLAUDE_REVIEW to the variables the profile passes into the jail";
     assert lib.assertMsg (alice.claude.net.ideMcp != { } && lib.all (ide: lib.all (mask: lib.elem mask alice.systemd.user.services."claude-mcp-${ide}".Service.InaccessiblePaths) secretMasks) (lib.attrNames alice.claude.net.ideMcp))
       "an IDE MCP filter unit does not mask every secret directory";
     assert lib.assertMsg (managedSettings == {

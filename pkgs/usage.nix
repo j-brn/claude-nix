@@ -1,10 +1,5 @@
-{ pkgs, claude-tools }:
+{ pkgs, programOnly }:
 let
-  # Copied out of claude-tools, so the server does not carry the other tools.
-  programOnly = name: pkgs.runCommand name { meta.mainProgram = name; } ''
-    install -D -m 755 -- ${claude-tools}/bin/${name} "$out/bin/${name}"
-  '';
-
   usageHub = programOnly "claude-usage-hub";
   gatewayStats = programOnly "claude-gateway-stats";
 
