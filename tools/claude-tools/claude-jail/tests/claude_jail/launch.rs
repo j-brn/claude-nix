@@ -234,6 +234,44 @@ fn refuses_when_a_helper_does_not_start() {
 }
 
 #[test]
+fn removes_a_left_over_deny_marker_only_with_a_phrase_file() {
+    for phrase in [false, true] {
+        let mut f = Launch::new();
+
+        f.config["systemctl"] = serde_json::json!(fake(
+            &f.base,
+            "leaving-systemctl",
+            "#!/bin/sh\n\
+             mkdir -p \"$XDG_RUNTIME_DIR/claude-prompt\"\n\
+             cd \"$XDG_RUNTIME_DIR/claude-prompt\" && touch claude-jail-$PPID.unlock-denied other.unlock-denied\n",
+        ));
+        f.config["sshFilter"] = serde_json::json!(fake(
+            &f.base,
+            "listing-filter",
+            "#!/bin/sh\nls \"$XDG_RUNTIME_DIR/claude-prompt\" > '@base@/markers'\nexit 1\n",
+        ));
+
+        if phrase {
+            f.config["unlockPhraseFile"] = serde_json::json!(f.home.join(".config/phrase"));
+        }
+
+        f.assert_refused(
+            "Fatal: the SSH agent filter did not start; see journalctl --user -t \
+             claude-ssh-agent.\n",
+        );
+
+        let markers = f.read("markers");
+
+        assert!(markers.ends_with("other.unlock-denied\n"), "{markers}");
+        assert_eq!(
+            markers.lines().count(),
+            if phrase { 1 } else { 2 },
+            "{markers}"
+        );
+    }
+}
+
+#[test]
 fn refuses_when_a_helper_hangs_past_the_default_timeout() {
     let mut f = Launch::new();
 

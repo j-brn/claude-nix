@@ -49,6 +49,13 @@ pub(crate) fn start_ssh_filter(
                 .iter()
                 .flat_map(|unlock| ["--unlock", unlock.as_str()]),
         )
+        .args(
+            config
+                .ssh_agent_unlock
+                .iter()
+                .zip(&config.unlock_phrase_file)
+                .flat_map(|(_, phrase)| ["--unlock-phrase", phrase]),
+        )
         .args(fetch_sock.iter().flat_map(|sock| {
             [
                 OsStr::new("--relay"),
@@ -111,6 +118,13 @@ pub(crate) fn start_host_broker(
         .arg(&jail.config_path)
         .arg("--systemctl")
         .arg(&config.systemctl)
+        .args(
+            config
+                .ssh_agent_unlock
+                .iter()
+                .zip(&config.unlock_phrase_file)
+                .flat_map(|(unlock, phrase)| ["--unlock", unlock, "--unlock-phrase", phrase]),
+        )
         .args(meta.into_iter().flat_map(|id| [OsStr::new("--meta"), id]))
         .arg(&host_sock)
         .arg(unit)
@@ -126,6 +140,15 @@ pub(crate) fn start_host_broker(
     host_sock
 }
 
+/// Removes a file that an earlier launch with the same unit name may have left.
+pub(crate) fn remove_stale(path: &Path) {
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        fatal(&format!("cannot remove {}: {e}.", path.display()));
+    }
+}
+
 fn start_helper(mut helper: Command, timeout: NonZeroU32, socks: &[&Path], failure: &str) {
     let parent = process::id();
 
@@ -137,11 +160,7 @@ fn start_helper(mut helper: Command, timeout: NonZeroU32, socks: &[&Path], failu
         }
 
         // A stale socket left in place would pass wait_socket while the new helper is dead.
-        if let Err(e) = fs::remove_file(sock)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            fatal(&format!("cannot remove {}: {e}.", sock.display()));
-        }
+        remove_stale(sock);
     }
 
     helper.stdin(Stdio::null()).env_remove("CLAUDE_JAIL_ARGS");

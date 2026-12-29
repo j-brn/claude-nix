@@ -31,7 +31,7 @@ const SANDBOX: [&str; 8] = [
 ];
 // Host daemons listen under /run (the rootful docker, nscd, clamd, polkit), so the jail gets an
 // empty /run with only what it uses bound back.
-const RUN_KEPT: [&str; 4] = [
+pub(crate) const RUN_KEPT: [&str; 4] = [
     "/run/current-system",
     "/run/wrappers",
     "-/run/opengl-driver",
@@ -503,6 +503,7 @@ mod tests {
             host_exec: "/store/host-exec".into(),
             ssh_agent_mode: "confirm".into(),
             ssh_agent_unlock: None,
+            unlock_phrase_file: None,
             ssh_fetch_mode: "relay".into(),
             ssh: "/store/ssh".into(),
             git_ssh: "/store/claude-git-ssh".into(),

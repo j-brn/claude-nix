@@ -24,6 +24,7 @@ let
 
   claude-code = cfg.package;
   loop = cfg.jail.sessionLoop;
+  phraseFile = cfg.jail.unlockPhraseFile;
 
   resolveDir = pkgs.runCommand "claude-jail-resolve" { } ''
     mkdir -- "$out"
@@ -133,7 +134,7 @@ let
     httpsFetch = httpsFetchConfig;
     gatewayDefault = cfg.gateway.default;
     gatewayReport = cfg.gateway.watch.enable || cfg.gateway.stats.enable;
-    inherit (cfg.jail) env passEnv sshAgentMode sshAgentUnlock sshFetchMode hostExecMode promptMode promptTimeout;
+    inherit (cfg.jail) env passEnv sshAgentMode sshAgentUnlock unlockPhraseFile sshFetchMode hostExecMode promptMode promptTimeout;
     inherit (cfg) projectsDir;
     extraBindPaths = lib.unique cfg.jail.extraBindPaths;
     presets = {
@@ -224,6 +225,7 @@ let
 
   reservedPaths = lib.filter (path: path != "") (lib.splitString "\n" (builtins.readFile ../../tools/claude-tools/claude-jail/src/reserved-paths));
   overlaps = a: b: lib.hasPrefix "${a}/" "${b}/" || lib.hasPrefix "${b}/" "${a}/";
+  isNormalized = path: !lib.any (c: c == "" || c == "." || c == "..") (lib.splitString "/" path);
 in {
   imports = [
     ../net-options.nix
@@ -289,14 +291,24 @@ in {
         type = types.nullOr types.path;
         default = null;
         description = ''
-          Program that unlocks the keys of the SSH agent, such as a password manager's opener, or null. It is started without arguments in two places: by the SSH agent filter when a jail lists the agent's keys and the agent holds none, so any jail can start it, and by F7 in a tmux popup on the host. With null, an empty agent is left alone and F7 goes to the pane. The program must ask on the controlling terminal when it has one, as it does on F7. From the filter it has none.
+          Program that unlocks the keys of the SSH agent, such as a password manager's opener, or null. It is started without arguments by the SSH agent filter when a jail lists the agent's keys and the agent holds none, so any jail can start it, by F7 in a tmux popup on the host and, with claude.jail.unlockPhraseFile set, by the host command broker while an approved `host-run` command waits for the vault. With null, an empty agent is left alone and F7 goes to the pane. The program must ask on the controlling terminal when it has one, as it does on F7. From the filter it has none.
 
           It gets a cleared environment with `HOME`, `USER`, `LANG`, `XDG_RUNTIME_DIR` and, where set, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `GNUPGHOME`. On F7 it also gets `TERM`, and from the filter `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` and `DBUS_SESSION_BUS_ADDRESS` where set. It gets no `PATH` and has to bring its own.
 
           `CLAUDE_UNLOCK_UNTIL=<epoch seconds>` means that a Claude session caused the call and there is no terminal: wait at most until then. The filter sets it to now plus claude.jail.promptTimeout. Approved `host-run` commands get it too, as the arrival of the request plus that timeout.
 
           To tell you to press F7 while it waits, a program runs `''${config.claude.internal.packages.claude-unlock-wait}/bin/claude-unlock-wait <epoch seconds> <check> [args…]`. It shows a notice on the terminals of the Claude sessions until `<check>` succeeds, then exits 0. It exits 1 at the deadline and 3 when no tmux server answers. Each check is cut off after 2 s, or at the deadline when that is sooner, but always gets at least a second, and one that succeeds wins over the deadline.
+
+          With claude.jail.unlockPhraseFile set, the program must also take the password from stdin, which `CLAUDE_UNLOCK_STDIN=1` tells it. It is then started without arguments in `/`, in a new session without a controlling terminal, with inherited descriptors closed and with stdout and stderr on `/dev/null`. stdin carries the password until it ends: at most 1024 bytes, without a newline. An empty stdin means to load the keys if the vault is open, and not to ask. Besides `CLAUDE_UNLOCK_STDIN` it gets only the variables from `HOME` to `GNUPGHOME` above, so neither `DISPLAY` nor `CLAUDE_UNLOCK_UNTIL`. It must exit 0 when the vault is unlocked, 4 when the password was wrong or the vault is still locked, and with any other status on another failure. It may go on after its screen has closed, while Esc during the unlock sends SIGTERM to its process group.
+
+          Approved `host-run` commands then also get `CLAUDE_UNLOCK_PIPE`, the path of a FIFO over which `claude-unlock-wait` tells the broker whether the vault is locked. A program that clears its environment must pass it on to `claude-unlock-wait`. With it, `claude-unlock-wait` shows no notice and never exits 3, and it exits 1 when the path is no FIFO and the vault is locked.
         '';
+      };
+      unlockPhraseFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/home/alice/.config/claude-unlock-phrase";
+        description = "File with a personal phrase, or null. With a file, you type the vault's password on the approval screen of a session, and the program of claude.jail.sshAgentUnlock must read it from stdin. A jail can draw the same screen but does not know the phrase, so type the password only when the screen shows it. Without a regular file of yours that is no symlink and that group and others cannot access, there is no such screen. It is a string, since a path literal would copy the file to the store, which jails can read. The path must be below the home directory or `/run/`, and the launcher refuses to start a session whose jail could read the file, such as one in its directory. End every session whose directory holds the file before you write it, since the launcher checks only when a session or a job starts. The check does not see a second path to the same file, such as the source of a bind mount like `/persist`. With null, claude.jail.sshAgentUnlock never gets a password on stdin.";
       };
       hostExecMode = mkOption {
         type = types.enum [ "on" "off" ];
@@ -354,8 +366,7 @@ in {
         description = "Program the jail runs claude through, with the real binary in CLAUDE_HANDOFF_CLAUDE, so a session can restart itself; null runs claude directly.";
       };
       extraBindPaths = mkOption {
-        type = types.listOf (types.addCheck (types.strMatching "[A-Za-z0-9._/-]+")
-          (path: !lib.any (c: c == "" || c == "." || c == "..") (lib.splitString "/" path)));
+        type = types.listOf (types.addCheck (types.strMatching "[A-Za-z0-9._/-]+") isNormalized);
         default = [ ];
         description = "Directories relative to the home directory that the jail can write, created when missing; the launcher refuses an entry that passes through a symlink, is not a directory, or overlaps the projects directory, `~/.local/state/claude-task`, `~/.local/state/claude-job` or a path the jail binds itself, such as `~/.cache`, `~/.claude` or `~/.config/git`. A job gets them too, except `~/.claude-mem`.";
       };
@@ -392,6 +403,17 @@ in {
         lib.any (overlaps path) reservedPaths || overlaps "${config.home.homeDirectory}/${path}" cfg.projectsDir
       ) cfg.jail.extraBindPaths;
       message = "claude.jail.extraBindPaths must not hold the projects directory or any of ${lib.concatMapStringsSep ", " (path: "~/${path}") reservedPaths}, a directory above one of them or a path inside one: a jail must not be able to write them.";
+    } {
+      assertion = phraseFile == null || cfg.jail.sshAgentUnlock != null;
+      message = "claude.jail.unlockPhraseFile needs claude.jail.sshAgentUnlock, whose program gets the password.";
+    } {
+      assertion = phraseFile == null
+        || lib.any (dir: lib.hasPrefix dir phraseFile) [ "${config.home.homeDirectory}/" "/run/" ] && isNormalized (lib.removePrefix "/" phraseFile);
+      message = "claude.jail.unlockPhraseFile must be an absolute path below the home directory or /run/, without empty, `.` or `..` components: jails can read files elsewhere, such as in the store.";
+    } {
+      assertion = phraseFile == null || !lib.any (overlaps phraseFile)
+        ([ cfg.projectsDir ] ++ map (path: "${config.home.homeDirectory}/${path}") (reservedPaths ++ cfg.jail.extraBindPaths));
+      message = "claude.jail.unlockPhraseFile must not lie in the projects directory, in a claude.jail.extraBindPaths entry or in any of ${lib.concatMapStringsSep ", " (path: "~/${path}") reservedPaths}: a jail must not be able to read it.";
     } ];
 
     home.packages = [ claudeAttach ] ++ lib.optional cfg.task.enable claudeMeta;

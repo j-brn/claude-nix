@@ -21,7 +21,7 @@ use crate::held::hold;
 use crate::jail::{Jail, TICK, main_pid};
 use crate::launch::{require_egress, runtime_dir};
 use crate::mounts::Mounts;
-use crate::root::refuse_root;
+use crate::root::{refuse_bound_phrase, refuse_root};
 
 // The payload itself gives up when it has no route after 10 seconds.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -198,7 +198,11 @@ fn mounts(config: &Config, record: &Record, home: &Path) -> Mounts {
         ));
     }
 
-    Mounts::job(config, home, (root, file), record.git, task_root.as_deref())
+    let mounts = Mounts::job(config, home, (root, file), record.git, task_root.as_deref());
+
+    refuse_bound_phrase(config, home, &mounts.bind, &mounts.read_only);
+
+    mounts
 }
 
 fn start(mut run: Command) -> Result<(), String> {

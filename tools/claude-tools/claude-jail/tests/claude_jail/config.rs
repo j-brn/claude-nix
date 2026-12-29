@@ -1,4 +1,4 @@
-use crate::fixture::{Launch, property, sibling};
+use crate::fixture::{FAKE_UNUSED, Launch, fake, property, sibling};
 
 #[test]
 fn uses_the_configured_modes_and_prompt_timeout() {
@@ -27,6 +27,61 @@ fn uses_the_configured_modes_and_prompt_timeout() {
         "{helpers:?}"
     );
     assert_eq!(property(&argv, "CLAUDE_HOST_EXEC_SOCK"), "");
+}
+
+/// The command line of the one helper that a launch with `modes` starts, which is a stand-in.
+fn helper_argv(unlock: bool, phrase: bool, modes: [(&'static str, &str); 2]) -> String {
+    let mut f = Launch::new();
+    let unused = serde_json::json!(fake(&f.base, "helper", FAKE_UNUSED));
+
+    f.config["sshFilter"] = unused.clone();
+    f.config["hostExec"] = unused;
+
+    if unlock {
+        f.config["sshAgentUnlock"] = serde_json::json!("/store/unlock");
+    }
+
+    if phrase {
+        f.config["unlockPhraseFile"] = serde_json::json!(f.home.join(".config/phrase"));
+    }
+
+    for (name, mode) in modes {
+        f.set(name, Some(mode));
+    }
+
+    assert_eq!(f.run().0, Some(2), "{}", f.read("stderr"));
+
+    let helpers = f.helpers();
+
+    assert_eq!(helpers.len(), 1, "{helpers:?}");
+
+    helpers[0].1.replace(f.home.to_str().unwrap(), "~")
+}
+
+#[test]
+fn only_a_phrase_file_gives_the_helpers_the_unlock_screen() {
+    let filter = [("CLAUDE_SSH_AGENT", "auto"), ("CLAUDE_HOST_EXEC", "off")];
+    let broker = [("CLAUDE_SSH_AGENT", "off"), ("CLAUDE_HOST_EXEC", "on")];
+    let screen = " --unlock /store/unlock --unlock-phrase ~/.config/phrase ";
+
+    for modes in [filter, broker] {
+        let argv = helper_argv(true, true, modes);
+
+        assert_eq!(argv.matches(screen).count(), 1, "{argv}");
+        assert_eq!(argv.matches("--unlock").count(), 2, "{argv}");
+
+        let argv = helper_argv(false, true, modes);
+
+        assert!(!argv.contains("--unlock"), "{argv}");
+    }
+
+    let argv = helper_argv(true, false, filter);
+
+    assert!(argv.contains(" --unlock /store/unlock auto "), "{argv}");
+
+    let argv = helper_argv(true, false, broker);
+
+    assert!(!argv.contains("--unlock"), "{argv}");
 }
 
 #[test]

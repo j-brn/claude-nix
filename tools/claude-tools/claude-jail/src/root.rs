@@ -5,13 +5,17 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use host_service::{job, task};
 
 use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::hold;
+use crate::jail::RUN_KEPT;
+
+// The kernel follows no more in one path.
+const MAX_LINKS: u32 = 40;
 
 pub(crate) fn refuse_symlinked_cwd(cwd: &Path) {
     if let Some(pwd) = env::var_os("PWD").map(PathBuf::from).filter(|pwd| {
@@ -137,6 +141,91 @@ pub(crate) fn refuse_root(
             "refusing to launch from {git_root:?}, since it is, contains or lies below the job \
              root {jobs:?}."
         ));
+    }
+}
+
+/// Refuses a launch whose jail could read or replace the phrase that tells the real unlock screen
+/// from one a jail draws.
+pub(crate) fn refuse_bound_phrase(
+    config: &Config,
+    home: &Path,
+    bind: &[(PathBuf, PathBuf)],
+    read_only: &[PathBuf],
+) {
+    let Some(file) = config.unlock_phrase_file.as_deref().map(Path::new) else {
+        return;
+    };
+    let way = way_to(file).unwrap_or_else(|link| {
+        fatal(&format!(
+            "refusing to launch, since the symlink {link:?} on the way to the phrase file \
+             {file:?} does not resolve."
+        ))
+    });
+    let mut bound = bind
+        .iter()
+        .flat_map(|(source, target)| [source.as_path(), target])
+        .chain(read_only.iter().map(PathBuf::as_path))
+        .chain(RUN_KEPT.map(|path| Path::new(path.trim_start_matches('-'))))
+        .map(resolved);
+
+    if let Some(dir) = bound.find(|dir| way.iter().any(|path| path.starts_with(dir))) {
+        fatal(&format!(
+            "refusing to launch, since the jail gets {dir:?}, which holds the phrase file \
+             {file:?} or a part of the way to it."
+        ));
+    }
+
+    let real = resolved(file);
+
+    // Outside these two the jail sees the host's files read-only without a bind.
+    if ![&resolved(home), Path::new("/run")]
+        .iter()
+        .any(|hidden| real.starts_with(hidden))
+    {
+        fatal(&format!(
+            "refusing to launch, since the phrase file {real:?} is neither below HOME nor below \
+             /run, so the jail could read it."
+        ));
+    }
+}
+
+/// The real place of each directory and symlink on the way to `file` and of the file itself, since a
+/// jail that can write one could lead the way elsewhere, or the symlink that does not resolve.
+fn way_to(file: &Path) -> Result<Vec<PathBuf>, PathBuf> {
+    let (mut at, mut rest) = (PathBuf::from("/"), file.to_path_buf());
+    let (mut way, mut links) = (Vec::new(), 0);
+
+    loop {
+        let mut parts = rest.components();
+        let Some(part) = parts.next() else {
+            return Ok(way);
+        };
+        let mut after = parts.as_path().to_path_buf();
+
+        match part {
+            Component::Normal(name) => {
+                at.push(name);
+                way.push(at.clone());
+
+                if let Ok(target) = fs::read_link(&at) {
+                    links += 1;
+
+                    if links > MAX_LINKS || fs::metadata(&at).is_err() {
+                        return Err(at);
+                    }
+
+                    at.pop();
+                    after = target.join(after);
+                }
+            }
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::RootDir => at = "/".into(),
+            Component::CurDir | Component::Prefix(_) => {}
+        }
+
+        rest = after;
     }
 }
 

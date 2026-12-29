@@ -452,6 +452,20 @@ fn refuses_before_the_unit_starts() {
 }
 
 #[test]
+fn refuses_a_root_that_holds_the_phrase_file() {
+    let mut f = Fixture::new();
+    let file = f.launch.repo.join("phrase");
+
+    f.launch.config["unlockPhraseFile"] = serde_json::json!(file);
+    f.assert_fails(&format!(
+        "refusing to launch, since the jail gets {:?}, which holds the phrase file {file:?} or a \
+         part of the way to it.",
+        f.launch.repo
+    ));
+    assert!(!f.launch.base.join("main.pid").exists());
+}
+
+#[test]
 fn a_job_that_ends_early_or_gets_no_network_is_stopped_and_reported() {
     let stopped = [
         format!("--user stop claude-job-{ID}.service"),

@@ -38,6 +38,20 @@ let
   fixture = host { } "/run/secrets/hetzner/inference-token" { inherit httpsFetch; promptTimeout = 540; };
   gitSuffixFailures = lib.filter (a: !a.assertion) (host { } null { httpsFetch."git.example.org" = { except = [ "acme/x.git" ]; }; }).assertions;
   plain = host { } null { };
+  phraseHome = unlockPhraseFile: jail: (host { } null ({ inherit unlockPhraseFile; sshAgentUnlock = "/run/unlock"; } // jail)).home-manager.users.alice;
+  phraseFile = "/home/alice/.config/claude-unlock-phrase";
+  # Each file with the text of the one assertion on it that must fail, or null for none.
+  phraseCases = map (case: { jail = { }; } // case) ([
+    { file = phraseFile; expected = null; }
+    { file = "/run/agenix/phrase"; expected = null; }
+    { file = phraseFile; jail.sshAgentUnlock = null; expected = "needs claude.jail.sshAgentUnlock"; }
+    { file = "/home/alice/notes/phrase"; jail.extraBindPaths = [ "notes" ]; expected = "must not lie in"; }
+  ] ++ map (file: { inherit file; expected = "must be an absolute path"; })
+    [ "phrase" "/nix/store/phrase" "/home/alice/.config/../Code/phrase" ]
+  ++ map (file: { inherit file; expected = "must not lie in"; }) [ "/home/alice/Code/phrase" "/home/alice/.cache/phrase" ]);
+  isPhraseCaseMet = { file, jail, expected }:
+    let failures = lib.filter (a: !a.assertion && lib.hasInfix "claude.jail.unlockPhraseFile" a.message) (phraseHome file jail).assertions; in
+    if expected == null then failures == [ ] else lib.length failures == 1 && lib.hasInfix expected (lib.head failures).message;
   # The relay serves only git.example.org of these: github.com appears with a port, a marker, another case or a bad key,
   # and git_lab.example.org is no host name the relay accepts.
   statsAlice = (hostWith { stats.enable = true; } { } null {
@@ -396,6 +410,12 @@ in
       "the gateway or the watch unit sees more or less below /run than the resolver, the gateway's optional key file and the watch unit's tmux directories";
     assert lib.assertMsg (alice.claude.internal.jailConfig.gatewayDefault && !plain.home-manager.users.alice.claude.internal.jailConfig.gatewayDefault)
       "claude.gateway.default does not reach the launcher's configuration";
+    assert lib.assertMsg ((phraseHome phraseFile { }).claude.internal.jailConfig.unlockPhraseFile == phraseFile
+      && plainAlice.claude.internal.jailConfig.unlockPhraseFile == null)
+      "claude.jail.unlockPhraseFile does not reach the launcher's configuration";
+    assert lib.assertMsg (lib.all isPhraseCaseMet phraseCases)
+      "the assertions on claude.jail.unlockPhraseFile do not fail as expected for: ${
+        lib.concatMapStringsSep ", " (case: case.file) (lib.filter (case: !isPhraseCaseMet case) phraseCases)}";
     assert lib.assertMsg (lib.all followsOptions gatewayStates)
       "claude.gateway.watch and claude.gateway.stats do not switch exactly their units, timers, variables, F6, report and cleanup, in: ${
         lib.concatMapStringsSep ", " (state: "watch ${lib.boolToString state.watch} stats ${lib.boolToString state.stats}") (lib.filter (state: !followsOptions state) gatewayStates)}";

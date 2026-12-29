@@ -40,6 +40,7 @@ pub(crate) struct Config {
     pub(crate) host_exec: String,
     pub(crate) ssh_agent_mode: String,
     pub(crate) ssh_agent_unlock: Option<String>,
+    pub(crate) unlock_phrase_file: Option<String>,
     pub(crate) ssh_fetch_mode: String,
     pub(crate) ssh: String,
     pub(crate) git_ssh: String,

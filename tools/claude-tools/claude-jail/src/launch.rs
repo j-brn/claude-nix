@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs, io, process};
 
-use host_service::{job, task, without_ld};
+use host_service::{job, prompt, task, without_ld};
 
 use crate::config::{Config, fetch_mode, host_exec_mode, prompt_mode, ssh_mode, task_role};
 use crate::exit::{fail, fatal};
@@ -19,8 +19,8 @@ use crate::mcp_servers::refuse_undeclared_mcp_servers;
 use crate::mounts::Mounts;
 use crate::net::{is_alive, parse_pid};
 use crate::preset::preset;
-use crate::root::{git_root, holds, refuse_symlinked_cwd, role_checks};
-use crate::services::{start_host_broker, start_ssh_filter};
+use crate::root::{git_root, holds, refuse_bound_phrase, refuse_symlinked_cwd, role_checks};
+use crate::services::{remove_stale, start_host_broker, start_ssh_filter};
 use crate::task_binds::{TaskBinds, meta_roots, task_env};
 use crate::wrap::{read_args, wrap, write_private};
 
@@ -62,6 +62,8 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
 
         key
     });
+
+    refuse_bound_phrase(&config, &home, &mounts.bind, &mounts.read_only);
 
     let runtime = runtime_dir();
     let pid = process::id();
@@ -117,6 +119,13 @@ fn start_services(
     tmux: Option<&str>,
     meta: Option<&[PathBuf]>,
 ) {
+    // It would silence the unlock screen for a session that never denied one.
+    if jail.config.unlock_phrase_file.is_some() {
+        let marker = format!("{}{}", jail.unit, prompt::UNLOCK_DENIED);
+
+        remove_stale(&runtime.join(prompt::DIR).join(marker));
+    }
+
     if ssh_mode != "off" {
         let dir = runtime.join("claude-ssh");
 

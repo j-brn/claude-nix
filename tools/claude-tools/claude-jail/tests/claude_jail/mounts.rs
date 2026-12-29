@@ -199,3 +199,153 @@ fn refuses_an_extra_path_that_is_the_root() {
          bound only once.\n"
     ));
 }
+
+fn phrase_refusal(dir: &Path, file: &Path) -> String {
+    format!(
+        "Fatal: refusing to launch, since the jail gets {dir:?}, which holds the phrase file \
+         {file:?} or a part of the way to it.\n"
+    )
+}
+
+#[test]
+fn refuses_a_bind_that_holds_the_phrase_file() {
+    for (file, bound) in [
+        ("repo/phrase", "repo"),
+        ("repo/sub/phrase", "repo"),
+        (".cache/claude-jail/phrase", ".cache/claude-jail"),
+        (".cache/phrase", ".cache"),
+        (".claude/phrase", ".claude"),
+        (".claude.json", ".claude.json"),
+        (".config/git/phrase", ".config/git"),
+        (".local/share/extra/phrase", ".local/share/extra"),
+        (
+            ".local/state/claude-gateway-report/phrase",
+            ".local/state/claude-gateway-report",
+        ),
+        ("Code/other/phrase", "Code/other"),
+        (
+            ".local/state/claude-task/t/phrase",
+            ".local/state/claude-task/t",
+        ),
+        (
+            ".local/state/claude-task/t.out/a/phrase",
+            ".local/state/claude-task/t.out/a",
+        ),
+    ] {
+        let mut f = Launch::new();
+        let file = f.home.join(file);
+        let read_only = format!("{}:{}", f.other.display(), f.task.join("t").display());
+
+        fs::create_dir_all(f.home.join(".config/git")).unwrap();
+        f.cwd = f.repo.clone();
+        f.config["gatewayReport"] = serde_json::json!(true);
+        f.config["unlockPhraseFile"] = serde_json::json!(file);
+        f.set("CLAUDE_HOST_EXEC", Some("off"));
+        f.set("CLAUDE_TASK_ROLE", Some("child"));
+        f.set("CLAUDE_BIND_RO", Some(&read_only));
+        f.set("CLAUDE_BIND_RW", f.task.join("t.out/a").to_str());
+        f.assert_refused(&phrase_refusal(&f.home.join(bound), &file));
+        assert!(f.helpers().is_empty());
+    }
+
+    let mut f = Launch::new();
+    let file = Path::new("/run/claude-docker/phrase");
+
+    f.config["unlockPhraseFile"] = serde_json::json!(file);
+    f.assert_refused(&phrase_refusal(Path::new("/run/claude-docker"), file));
+}
+
+#[test]
+fn follows_symlinks_to_the_phrase_file_and_to_a_bind() {
+    let launch = |link: &str, target: &str, file: &str| {
+        let mut f = Launch::new();
+
+        for dir in [".config", "private"] {
+            fs::create_dir(f.home.join(dir)).unwrap();
+        }
+
+        fs::create_dir(f.base.join("elsewhere")).unwrap();
+        fs::write(f.repo.join("phrase"), "").unwrap();
+        symlink(f.home.join(target), f.home.join(link)).unwrap();
+        f.config["unlockPhraseFile"] = serde_json::json!(f.home.join(file));
+
+        f
+    };
+
+    for (link, target, file) in [
+        (".config/phrase", "repo/phrase", ".config/phrase"),
+        (".config/dir", "repo", ".config/dir/phrase"),
+    ] {
+        let f = launch(link, target, file);
+
+        f.assert_refused(&phrase_refusal(&f.repo, &f.home.join(file)));
+    }
+
+    let f = launch("repo/dir", "private", "repo/dir/phrase");
+
+    f.assert_refused(&phrase_refusal(&f.repo, &f.repo.join("dir/phrase")));
+
+    let f = launch(".config/dir", "repo/hop", ".config/dir/phrase");
+
+    symlink(f.home.join("private"), f.repo.join("hop")).unwrap();
+    f.assert_refused(&phrase_refusal(&f.repo, &f.home.join(".config/dir/phrase")));
+
+    let f = launch(".nix-profile", "private", "private/phrase");
+
+    f.assert_refused(&phrase_refusal(
+        &f.home.join("private"),
+        &f.home.join("private/phrase"),
+    ));
+
+    let f = launch(".config/dir", "../elsewhere", ".config/dir/phrase");
+
+    f.assert_refused(&format!(
+        "Fatal: refusing to launch, since the phrase file {:?} is neither below HOME nor below \
+         /run, so the jail could read it.\n",
+        f.base.join("elsewhere/phrase")
+    ));
+}
+
+#[test]
+fn refuses_a_symlink_to_the_phrase_file_that_does_not_resolve() {
+    for target in ["../repo/gone", "gone", "dir"] {
+        let mut f = Launch::new();
+        let link = f.home.join(".config/dir");
+        let file = link.join("phrase");
+
+        fs::create_dir(f.home.join(".config")).unwrap();
+        symlink(target, &link).unwrap();
+        f.config["unlockPhraseFile"] = serde_json::json!(file);
+        f.assert_refused(&format!(
+            "Fatal: refusing to launch, since the symlink {link:?} on the way to the phrase \
+             file {file:?} does not resolve.\n"
+        ));
+    }
+}
+
+#[test]
+fn launches_with_a_phrase_file_that_no_bind_holds() {
+    for file in [
+        ".config/phrase",
+        "repo-phrase",
+        "missing/phrase",
+        ".config/link/phrase",
+        ".config/relative/phrase",
+    ] {
+        let mut f = Launch::new();
+
+        fs::create_dir_all(f.home.join(".config/git")).unwrap();
+        fs::create_dir(f.home.join("private")).unwrap();
+        symlink(f.home.join("private"), f.home.join(".config/link")).unwrap();
+        symlink(
+            "../private/../.config/link",
+            f.home.join(".config/relative"),
+        )
+        .unwrap();
+        f.config["unlockPhraseFile"] = serde_json::json!(f.home.join(file));
+        f.set("CLAUDE_SSH_AGENT", Some("off"));
+        f.set("CLAUDE_HOST_EXEC", Some("off"));
+
+        assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+    }
+}
