@@ -18,7 +18,7 @@ use http_body_util::{BodyExt, Limited};
 use hyper::server::conn::http1 as server;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use review_access::{Access, forbid_storing_and_sniffing, forbidden, localhost_host};
+use review_access::{Access, HostForm, forbid_storing_and_sniffing, forbidden};
 use tokio::net::TcpListener;
 use tokio::time;
 
@@ -115,18 +115,12 @@ impl Page {
     }
 
     async fn handle(&'static self, request: Request) -> Response {
-        let (parts, body) = request.into_parts();
-        let port = |label: &str| {
-            localhost_host(&parts.headers, label)
-                .and_then(|host| host.rsplit_once(':'))
-                .map(|(_, port)| port.to_owned())
-        };
-        let shell_port = port(self.review.id());
-        let frame_port = port(&self.frame);
+        let (mut parts, body) = request.into_parts();
+        let shell = self.review.site();
 
-        let mut response = if let Some(port) = shell_port {
-            let frame = format!("http://{}.localhost:{port}", self.frame);
-            let mut response = self.shell(parts, body, &frame).await;
+        let mut response = if let Some(form) = shell.form(&parts.headers) {
+            let frame = self.frame.csp_source(&form);
+            let mut response = self.shell(&form, parts, body).await;
             let headers = response.headers_mut();
 
             headers.insert(CONTENT_SECURITY_POLICY, header(format!("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src {frame}; frame-src {frame}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")));
@@ -135,11 +129,17 @@ impl Page {
             headers
                 .entry(REFERRER_POLICY)
                 .or_insert(HeaderValue::from_static("same-origin"));
+            self.review.identify(&form, headers);
             response
-        } else if let Some(port) = frame_port {
-            let shell = format!("http://{}.localhost:{port}", self.review.id());
-            let frame = format!("http://{}.localhost:{port}", self.frame);
-            let mut response = self.frame(&parts);
+        } else if let Some(form) = self.frame.form(&parts.headers) {
+            let shell = shell.origin(&form);
+            let frame = self.frame.csp_source(&form);
+            let mut response = if let Some(uri) = self.frame.strip_prefix(&form, &parts.uri) {
+                parts.uri = uri;
+                self.frame(&parts)
+            } else {
+                forbidden()
+            };
             let headers = response.headers_mut();
 
             headers.insert(CONTENT_SECURITY_POLICY, header(format!("default-src 'none'; script-src {frame} 'unsafe-inline'; style-src {frame} 'unsafe-inline'; img-src {frame} data: blob:; font-src {frame} data:; media-src {frame}; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; frame-ancestors {shell}; sandbox allow-scripts; webrtc 'block'")));
@@ -149,6 +149,7 @@ impl Page {
                 HeaderName::from_static("x-dns-prefetch-control"),
                 HeaderValue::from_static("off"),
             );
+            self.review.identify(&form, headers);
             response
         } else {
             let mut response = forbidden();
@@ -165,10 +166,10 @@ impl Page {
         response
     }
 
-    async fn shell(&self, parts: Parts, body: Body, frame: &str) -> Response {
-        match self.review.check(&parts) {
+    async fn shell(&self, form: &HostForm, mut parts: Parts, body: Body) -> Response {
+        match self.review.check(form, &mut parts) {
             Access::Forbidden => return forbidden(),
-            Access::TokenPage => return self.review.token_page("Design review"),
+            Access::TokenPage => return self.review.token_page(form, "Design review"),
             Access::Granted => {}
         }
 
@@ -183,7 +184,9 @@ impl Page {
             (&Method::GET, "/__dr/state") => page(
                 StatusCode::OK,
                 "application/json",
-                self.lock().view(&self.task, frame).to_string(),
+                self.lock()
+                    .view(&self.task, &self.frame.base(form))
+                    .to_string(),
             ),
             (&Method::POST, "/__dr/verdict") => self.verdict(body).await,
             _ => not_found(),

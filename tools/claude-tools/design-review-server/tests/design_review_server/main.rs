@@ -5,6 +5,7 @@ mod access;
 mod ctl;
 mod fixture;
 mod hosts;
+mod public;
 mod publish;
 mod settings;
 mod verdict;

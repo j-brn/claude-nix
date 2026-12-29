@@ -64,6 +64,11 @@ fn malformed_settings_exit_non_zero() {
         ("HR_TOKEN", String::new()),
         ("HR_ID", "0123456789abcdeg".to_string()),
         ("HR_ID", String::new()),
+        ("REVIEW_PUBLIC_HOST", "review.example:443".to_string()),
+        (
+            "REVIEW_PUBLIC_HOST",
+            "review.example; script-src *".to_string(),
+        ),
     ];
 
     for (name, value) in &cases {

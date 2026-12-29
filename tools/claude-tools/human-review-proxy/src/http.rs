@@ -30,7 +30,7 @@ const HOP_BY_HOP: [&str; 9] = [
     "upgrade",
 ];
 const MAX_INDEX: usize = 1 << 20;
-const BAR_TAG: &str = "<script src=\"/__hr/bar.js\" defer></script></head>";
+const BAR_TAG: &str = "<script src=\"__hr/bar.js\" defer></script></head>";
 
 pub(crate) fn page(
     status: StatusCode,

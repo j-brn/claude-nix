@@ -83,7 +83,7 @@
   text.append(el("span", "hr-label", "human review"), hint);
   const form = el("form", "hr-actions");
   form.setAttribute("method", "post");
-  form.setAttribute("action", "/__hr/finish");
+  form.setAttribute("action", "__hr/finish");
   form.append(
     button("hr-btn", "feedback", "Send feedback"),
     button("hr-btn hr-btn--primary", "approve", "Approve"),

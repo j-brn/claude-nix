@@ -99,7 +99,7 @@ fn the_page_gets_the_bar_and_the_bar_is_served() {
         reply.body,
         INDEX.replace(
             "</head>",
-            r#"<script src="/__hr/bar.js" defer></script></head>"#
+            r#"<script src="__hr/bar.js" defer></script></head>"#
         )
     );
     assert_eq!(

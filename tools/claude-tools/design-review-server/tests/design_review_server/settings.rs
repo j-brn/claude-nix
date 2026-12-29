@@ -14,6 +14,9 @@ fn malformed_settings_exit_non_zero() {
         ("DR_TASK", "a/b".to_string()),
         ("DR_TASK", "x".repeat(129)),
         ("DR_PORT", "port".to_string()),
+        ("REVIEW_PUBLIC_HOST", "review.example:443".to_string()),
+        ("REVIEW_PUBLIC_FRAME_HOST", "Frame.example".to_string()),
+        ("REVIEW_PUBLIC_FRAME_HOST", "frame.example".to_string()),
     ];
 
     for (name, value) in &cases {

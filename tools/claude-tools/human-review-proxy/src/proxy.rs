@@ -14,7 +14,7 @@ use axum::response::Response;
 use hyper::server::conn::http1 as server;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use review_access::{Access, Review, forbid_storing_and_sniffing, forbidden};
+use review_access::{Access, HostForm, Review, forbid_storing_and_sniffing, forbidden};
 use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::oneshot;
 use tokio::time;
@@ -80,7 +80,11 @@ impl Proxy {
     }
 
     async fn handle(&'static self, request: Request, on_close: OnClose) -> Response {
-        let mut response = self.route(request, on_close).await;
+        let form = self.review.site().form(request.headers());
+        let mut response = match &form {
+            Some(form) => self.route(form, request, on_close).await,
+            None => forbidden(),
+        };
         let headers = response.headers_mut();
 
         headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
@@ -91,15 +95,24 @@ impl Proxy {
             .or_insert(HeaderValue::from_static("same-origin"));
         forbid_storing_and_sniffing(headers);
 
+        if let Some(form) = &form {
+            self.review.identify(form, headers);
+        }
+
         response
     }
 
-    async fn route(&'static self, request: Request, on_close: OnClose) -> Response {
-        let (parts, body) = request.into_parts();
+    async fn route(
+        &'static self,
+        form: &HostForm,
+        request: Request,
+        on_close: OnClose,
+    ) -> Response {
+        let (mut parts, body) = request.into_parts();
 
-        match self.review.check(&parts) {
+        match self.review.check(form, &mut parts) {
             Access::Forbidden => return forbidden(),
-            Access::TokenPage => return self.review.token_page("Human review"),
+            Access::TokenPage => return self.review.token_page(form, "Human review"),
             Access::Granted => {}
         }
 
@@ -114,7 +127,7 @@ impl Proxy {
                 return page(StatusCode::METHOD_NOT_ALLOWED, TEXT, "method not allowed");
             }
 
-            return outcome::finish(self.upstream, body, on_close).await;
+            return outcome::finish(self.upstream, body, on_close, form).await;
         }
 
         if path.starts_with("/__hr/") {

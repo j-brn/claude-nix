@@ -68,7 +68,7 @@ fn the_frame_host_never_serves_the_shell() {
                     "{path}"
                 );
                 assert!(!reply.body.contains("dr-main"), "{path}");
-                assert!(!reply.body.contains("src=\"/page.js\""), "{path}");
+                assert!(!reply.body.contains("src=\"page.js\""), "{path}");
                 assert!(!reply.body.contains(TOKEN), "{path}");
             } else {
                 assert_eq!(reply.body, "not found", "{path} {dest}");

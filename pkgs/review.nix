@@ -17,12 +17,26 @@ let
     };
     nativeBuildInputs = [ pkgs.nodejs-slim pkgs.pnpm_11 pkgs.pnpmConfigHook pkgs.pnpmBuildHook pkgs.nukeReferences ];
     # The human review reads better in one column; difit has no flag for its default view.
+    # Behind the relay the page is served below a path, so its URLs must be relative. Tailwind
+    # would take class names with absolute URLs from the demo data.
     postPatch = ''
       substituteInPlace src/utils/diffMode.ts \
         --replace-fail "DEFAULT_DIFF_VIEW_MODE: DiffViewMode = 'split'" "DEFAULT_DIFF_VIEW_MODE: DiffViewMode = 'unified'"
+      substituteInPlace vite.config.ts \
+        --replace-fail "root: 'src/client'," "root: 'src/client', base: './',"
+      rm -r public/site-data
+      find src/client -name '*.ts*' ! -name '*.test.*' -exec sed -i -E "s#(['\"\`])/api/#\1api/#g" {} +
     '';
     installPhase = ''
       runHook preInstall
+      status=0
+      grep -rnoE "([\"'\`]|url\()/([A-Za-z0-9_-]+[/.]|api\b).{0,40}" dist/client || status=$?
+
+      if [ "$status" -ne 1 ]; then
+        echo "difit's client bundle has absolute URLs or could not be searched" >&2
+        exit 1
+      fi
+
       rm -rf node_modules
       pnpm install --offline --prod --ignore-scripts --frozen-lockfile --filter difit
       mkdir -p "$out/lib/node_modules/difit"

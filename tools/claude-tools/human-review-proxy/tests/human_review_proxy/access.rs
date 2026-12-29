@@ -144,7 +144,7 @@ fn right_token_sets_the_cookie_and_answers_the_refresh_page() {
         assert!(
             reply
                 .body
-                .contains(r#"<meta http-equiv="refresh" content="0;url=/">"#)
+                .contains(r#"<meta http-equiv="refresh" content="0;url=./">"#)
         );
     }
 

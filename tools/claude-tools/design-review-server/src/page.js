@@ -3,6 +3,7 @@
   const SIZES = { desktop: [1280, 800], phone: [390, 844] };
   const MOCKUP = /\.html?$/i;
   const MAX_AREAS = 20;
+  const PUBLIC = location.protocol === "https:";
   // The characters the server refuses in mockup-written text, and lone surrogates.
   const REFUSED =
     /[\p{Cs}\p{Cc}\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFE00-\uFE0F\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
@@ -33,6 +34,7 @@
   let sending = false;
   let ended = false;
   let fails = 0;
+  let failingSince = null;
   let timer = 0;
   let inflight = null;
   let locked = false;
@@ -124,18 +126,23 @@
   function poll() {
     if (ended) return Promise.resolve();
     clearTimeout(timer);
-    inflight ??= fetch("/__dr/state", { cache: "no-store", signal: AbortSignal.timeout(5000) })
+    inflight ??= fetch("__dr/state", { cache: "no-store", signal: AbortSignal.timeout(5000) })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then(
         (data) => {
           if (ended) return;
           fails = 0;
+          failingSince = null;
           apply(data);
+
+          if (data.ending) end();
         },
         () => {
           fails += 1;
+          failingSince ??= performance.now();
 
-          if (fails >= 2) end();
+          // A relay that restarts answers nothing useful for a while, which does not end the review.
+          if (PUBLIC ? fails >= 6 && performance.now() - failingSince >= 60_000 : fails >= 2) end();
         },
       )
       .catch(reportError)
@@ -150,7 +157,7 @@
   function schedule() {
     clearTimeout(timer);
 
-    if (!ended && !document.hidden) timer = setTimeout(poll, 2000);
+    if (!ended && !document.hidden) timer = setTimeout(poll, Math.min(2000 * 2 ** Math.max(fails - 1, 0), 10_000));
   }
 
   function apply(data) {
@@ -1087,7 +1094,8 @@
   }
 
   function plainPath(path) {
-    const prefix = `/r/${context.rev.revision}/`;
+    const base = new URL(state.frame).pathname.replace(/\/$/, "");
+    const prefix = `${base}/r/${context.rev.revision}/`;
 
     if (typeof path !== "string" || !path.startsWith(prefix) || path.length > prefix.length + 200) return null;
 
@@ -1619,7 +1627,7 @@
     form.setAttribute("aria-busy", "true");
 
     try {
-      response = await fetch("/__dr/verdict", {
+      response = await fetch("__dr/verdict", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -1804,8 +1812,14 @@
   });
   window.addEventListener("message", onMessage);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearTimeout(timer);
-    else void poll();
+    if (document.hidden) {
+      clearTimeout(timer);
+      return;
+    }
+
+    // Nothing polls in a hidden tab, so that time must not count as unanswered.
+    failingSince = null;
+    void poll();
   });
   // Deferred to the next frame so resizing the frames inside the observer does not loop.
   new ResizeObserver(() => requestAnimationFrame(applyFrames)).observe(main);

@@ -428,7 +428,7 @@ impl State {
         Ok(())
     }
 
-    /// The JSON of `GET /__dr/state`.
+    /// The JSON of `GET /__dr/state`, with `ending` only once the server is ending.
     pub(crate) fn view(&self, task: &str, frame: &str) -> Value {
         let revisions: Vec<Value> = self
             .revisions
@@ -440,7 +440,14 @@ impl State {
             })
             .collect();
 
-        json!({"task": task, "frame": frame, "current": self.current(), "revisions": revisions})
+        let mut view = json!({"task": task, "frame": frame, "current": self.current(),
+                              "revisions": revisions});
+
+        if self.ending {
+            view["ending"] = true.into();
+        }
+
+        view
     }
 
     /// The result line for wait number `wait`, with the revision whose verdict it delivered.
@@ -504,8 +511,12 @@ mod tests {
             verdict: None,
             delivered: false,
         });
+
+        assert_eq!(state.view("", "").get("ending"), None);
+
         state.ending = true;
 
+        assert_eq!(state.view("", "")["ending"], true);
         assert!(matches!(
             state.decide(form("feedback").unwrap()),
             Err(Refused::Conflict(_))

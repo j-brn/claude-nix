@@ -8,7 +8,7 @@ use std::{env, process};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use review_access::{Review, hex_setting};
+use review_access::Review;
 use tokio::net::TcpListener;
 
 mod ctl;
@@ -49,7 +49,7 @@ fn socket_path(data: &Path) -> PathBuf {
 
 fn run() -> Result<()> {
     let review = Review::from_env("DR_TOKEN", "DR_ID", COOKIE)?;
-    let frame = hex_setting("DR_FRAME", 32)?;
+    let frame = review.frame_from_env("DR_FRAME")?;
     let task = env::var_os("DR_TASK")
         .unwrap_or_default()
         .into_string()

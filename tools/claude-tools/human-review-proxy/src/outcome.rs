@@ -19,12 +19,13 @@ use tokio::time;
 
 use crate::difit::{FINISHING, exit, fail};
 use crate::http::{HTML, TEXT, page, send};
-use review_access::values;
+use review_access::{HostForm, values};
 
 const DONE_PAGE: &str = include_str!("done.html");
 const MAX_FORM: usize = 4096;
 const MAX_COMMENTS: usize = 64 << 20;
 const BEACON_MARGIN: Duration = Duration::from_millis(300);
+const PUBLIC_BEACON_MARGIN: Duration = Duration::from_secs(2);
 const COMMENTS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Resolves once the connection that carries a request has ended.
@@ -97,7 +98,12 @@ impl From<DifitThread> for Thread {
 }
 
 /// Ends the review with the verdict in the form `body`, once its connection has closed.
-pub(crate) async fn finish(port: u16, body: Body, on_close: OnClose) -> Response {
+pub(crate) async fn finish(
+    port: u16,
+    body: Body,
+    on_close: OnClose,
+    host_form: &HostForm,
+) -> Response {
     let Ok(body) = Limited::new(body, MAX_FORM).collect().await else {
         return page(StatusCode::PAYLOAD_TOO_LARGE, TEXT, "the form is too large");
     };
@@ -124,12 +130,16 @@ pub(crate) async fn finish(port: u16, body: Body, on_close: OnClose) -> Response
         .take()
         .expect("FINISHING lets only one finish through");
     let (reply, sent) = oneshot::channel();
+    // Margin for the comments the page sends with sendBeacon while it unloads.
+    let margin = match host_form {
+        HostForm::Local { .. } => BEACON_MARGIN,
+        HostForm::Public => PUBLIC_BEACON_MARGIN,
+    };
 
     // Its own task, so a tab closed mid-request does not cancel the result. The line is written
     // once the connection is done, so exiting cannot cut off the page.
     tokio::spawn(async move {
-        // Margin for the comments the page sends with sendBeacon while it unloads.
-        time::sleep(BEACON_MARGIN).await;
+        time::sleep(margin).await;
 
         let line = outcome(port, verdict).await;
 
