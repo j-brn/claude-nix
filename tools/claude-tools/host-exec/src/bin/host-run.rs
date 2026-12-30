@@ -1,7 +1,7 @@
 //! The host broker's client inside the jail: runs one shell string on the host and
 //! exits with its code, 128+N for signal N, or 125 when it did not run.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::{env, io, process};
 
 use clap::Parser;
@@ -20,9 +20,14 @@ struct Cli {
     /// What the command does and what for, in 10 to 120 characters; the prompt shows it.
     #[arg(long, allow_hyphen_values = true)]
     reason: Option<OsString>,
+    /// Approves commands ahead, or ends that, with one line of JSON:
+    /// '{"grant":"request","minutes":M,"reason":"…","commands":[{"cmd":"…","cwd":"/…","runs":N}]}'
+    /// or '{"grant":"revoke"}'.
+    #[arg(long, value_name = "JSON", conflicts_with_all = ["reason", "cmd"])]
+    grant: Option<OsString>,
     /// Shell string to run on the host.
-    #[arg(allow_hyphen_values = true)]
-    cmd: OsString,
+    #[arg(allow_hyphen_values = true, required_unless_present = "grant")]
+    cmd: Option<OsString>,
 }
 
 fn request(cmd: &str, reason: &str) -> io::Result<String> {
@@ -34,7 +39,7 @@ fn request(cmd: &str, reason: &str) -> io::Result<String> {
     ))
 }
 
-fn run(cmd: &str, reason: Option<&OsStr>) -> i32 {
+fn run(cli: &Cli) -> i32 {
     let sock = env::var_os("CLAUDE_HOST_EXEC_SOCK").unwrap_or_default();
 
     if sock.is_empty() {
@@ -44,25 +49,37 @@ fn run(cmd: &str, reason: Option<&OsStr>) -> i32 {
         );
     }
 
-    let Some(reason) = reason else {
+    if let Some(grant) = &cli.grant {
+        let grant = grant.to_string_lossy();
+
+        return if grant.contains('\n') {
+            fail(NAME, "the grant must be a single line")
+        } else {
+            ask(NAME, &sock, &grant)
+        };
+    }
+
+    let Some(reason) = &cli.reason else {
         return fail(
             NAME,
             "state a reason: host-run --reason '<what it does and what for>' '<command>'",
         );
     };
 
-    match request(cmd, &reason.to_string_lossy()) {
+    let cmd = cli.cmd.as_deref().unwrap_or_default();
+
+    match request(&cmd.to_string_lossy(), &reason.to_string_lossy()) {
         Ok(request) => ask(NAME, &sock, &request),
         Err(e) => fail(NAME, &format!("current directory: {e}")),
     }
 }
 
 fn main() {
-    let Cli { reason, cmd } = Cli::parse();
+    let cli = Cli::parse();
 
     // Restores SIGPIPE so `host-run … | head` ends the client and with it the host command.
     // SAFETY: no other thread exists yet, and SIG_DFL is a valid disposition.
     let _ = unsafe { signal(Signal::SIGPIPE, SigHandler::SigDfl) };
 
-    process::exit(run(&cmd.to_string_lossy(), reason.as_deref()));
+    process::exit(run(&cli));
 }

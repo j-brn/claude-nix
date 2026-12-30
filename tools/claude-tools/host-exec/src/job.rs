@@ -424,7 +424,8 @@ impl Broker {
     }
 
     fn start_job(&self, client: Client, name: &str, command: HostCommand) {
-        let Some((_, real)) = self.check(client, &command) else {
+        let Some((_, real)) = self.check(client, &command.cmd, &command.cwd, &command.reason)
+        else {
             return;
         };
 

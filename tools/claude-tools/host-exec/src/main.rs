@@ -1,6 +1,6 @@
-//! The host broker: runs each shell string a jail requests once the user approves it and streams
-//! the output back, and starts, lists and stops the jobs of its repository; invalid requests are
-//! refused before any prompt.
+//! The host broker: runs each shell string a jail requests once the user approves it, or has
+//! approved it ahead in a grant, and streams the output back, and starts, lists and stops the jobs
+//! of its repository; invalid requests are refused before any prompt.
 
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -13,7 +13,9 @@ use host_prompt::Prompt;
 use nix::sys::signal::Signal;
 
 mod broker;
+mod cwd;
 mod exec;
+mod grant;
 mod job;
 mod request;
 mod unlock;

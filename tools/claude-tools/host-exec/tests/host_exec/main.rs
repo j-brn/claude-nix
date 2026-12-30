@@ -4,6 +4,7 @@
 
 mod exec;
 mod fixture;
+mod grant;
 mod job;
 mod prompt;
 mod request;

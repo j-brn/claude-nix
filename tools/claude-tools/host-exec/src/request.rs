@@ -4,6 +4,7 @@ use host_prompt::MARK;
 use host_service::printable;
 use serde::Deserialize;
 
+const MAX_CMD: usize = 1000;
 // With the mark, the widest row the terminal prompt shows whole at 80 columns.
 pub(crate) const WRAP: usize = 71;
 
@@ -23,6 +24,11 @@ pub(crate) enum Refusal {
     Gone,
     Connections,
     Name,
+    Grant,
+    GrantUnshown,
+    GrantExists,
+    GrantCancelled,
+    NotGranted,
 }
 
 impl Refusal {
@@ -71,6 +77,27 @@ impl Refusal {
                 "the name must be 1 to 32 of a-z, 0-9 and -, and not start with -".into(),
             ),
             Self::Connections => ("connections", "too many open connections".into()),
+            Self::Grant => (
+                "bad-grant",
+                "a grant takes 1 to 1440 minutes and at most 4 different commands with 1 to 9 \
+                 runs each"
+                    .into(),
+            ),
+            Self::GrantUnshown => (
+                "no-terminal",
+                "undecided, no terminal could answer the prompt in time, or none could show it and \
+                 the grant is too long for a dialog"
+                    .into(),
+            ),
+            Self::GrantExists => (
+                "grant-exists",
+                "there is an away grant already; revoke it first".into(),
+            ),
+            Self::GrantCancelled => (
+                "cancelled",
+                "not granted, a revoke or another grant came first".into(),
+            ),
+            Self::NotGranted => ("not-granted", "not in the away grant; /back ends it".into()),
         }
     }
 }
@@ -81,6 +108,7 @@ impl Refusal {
 pub(crate) enum Request {
     Job(JobRequest),
     Command(HostCommand),
+    Grant(GrantRequest),
 }
 
 /// What `jail-job` asks for.
@@ -105,6 +133,28 @@ pub(crate) enum JobRequest {
     },
 }
 
+/// What `host-run --grant` asks for.
+#[derive(Deserialize)]
+#[serde(tag = "grant", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum GrantRequest {
+    Request {
+        minutes: u32,
+        #[serde(default)]
+        reason: String,
+        commands: Vec<GrantCommand>,
+    },
+    Revoke {},
+}
+
+/// A command to approve ahead, the directory it is to run in and how often it may run.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantCommand {
+    pub(crate) cmd: String,
+    pub(crate) cwd: String,
+    pub(crate) runs: u32,
+}
+
 /// A shell string, the directory it is to run in and the session's reason.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +164,21 @@ pub(crate) struct HostCommand {
     // Without one the request gets the refusal that states the rule, not "malformed request".
     #[serde(default)]
     pub(crate) reason: String,
+}
+
+/// What is wrong with a command by its text alone.
+pub(crate) fn validate(cmd: &str, cwd: &str, reason: &str) -> Result<(), Refusal> {
+    if !printable(cmd.as_bytes()) || !printable(cwd.as_bytes()) {
+        Err(Refusal::ControlChar)
+    } else if cmd.is_empty() || cmd.len() > MAX_CMD {
+        Err(Refusal::Length)
+    } else if !valid_reason(reason) {
+        Err(Refusal::Reason)
+    } else if !cwd.starts_with('/') {
+        Err(Refusal::CwdOutside)
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn parse(line: &[u8]) -> Result<Request, Refusal> {
