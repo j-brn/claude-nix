@@ -358,7 +358,7 @@ in {
           "github.com" = { except = [ "my-account" "acme/private-repo" ]; };
           "git.example.org" = [ "NixOS" "nix-community" ];
         };
-        description = "Hosts whose repositories git in the jail fetches over HTTPS without an SSH login or host prompt, trusting the web PKI instead of claude.jail.knownHosts; while the read relay is on, a host that knownHosts lists by plain name stays on SSH and goes through the relay. Each value is a list of owners, or `{ except = [ ... ]; }` for everything on the host but the listed `owner` or `owner/repo` entries.";
+        description = "Hosts whose repositories git in the jail fetches over HTTPS without an SSH login or host prompt, trusting the web PKI instead of claude.jail.knownHosts; while the git relay is on, a host that knownHosts lists by plain name stays on SSH and goes through the relay. Each value is a list of owners, or `{ except = [ ... ]; }` for everything on the host but the listed `owner` or `owner/repo` entries.";
       };
       sessionLoop = mkOption {
         type = types.nullOr types.path;

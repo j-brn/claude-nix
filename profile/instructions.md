@@ -10,7 +10,7 @@ Check in what a person wrote and let the build produce the rest. Generated code 
 
 # Commits
 
-Commit only when the user asks, or during an `/overnight` run the user started, as its run rules allow. Never add a Claude or Anthropic co-author trailer to a commit message or a pull request body.
+Commit only when the user asks, or during an away run (`/away`), as its run rules allow. Never add a Claude or Anthropic co-author trailer to a commit message or a pull request body.
 
 Write commit messages in Conventional Commits form: `type(scope): subject`, with types such as `feat`, `fix`, `docs`, `refactor`, `chore` and `build`. Keep the subject under about 60 characters, imperative and lowercase, and add a few plain lines of body only when the reason is not obvious from the diff.
 
@@ -40,7 +40,7 @@ Such work writes its checkpoints, results and log to the repository or `~/.cache
 
 When you have enough information to act, act: do the step the user already asked for instead of announcing it or asking permission for it, and do not re-derive settled facts or narrate options you will not pursue. After two failures with the same cause, stop trying variants: look the command up or report the failure. Do not add features, refactors, abstractions or cleanup beyond what the task requires. When writing or changing code, follow the ponytail skill (preloaded in the editing agents; load it first where it is not): the simplest solution that works, the standard library before custom code, no unrequested abstractions. Before reporting progress, audit each claim against a tool result from this session and say plainly what is not yet verified. Lead the final message with the outcome, then the supporting detail, written for a reader who did not watch the work. When the user is describing a problem, asking a question or thinking out loud, deliver an assessment and stop; apply a fix only when asked.
 
-Do not hand the user a step you can do yourself. What you can do yourself includes what this environment's own tooling makes possible, as "The session is sandboxed" describes it: a read through the git read relay or over HTTPS where `claude.jail.httpsFetch` covers the repository; containers, builds and tests on the sandboxed docker daemon; tools through Nix; the read-only `gitlab` MCP server, for example to watch a CI run; and, where those are not enough, the tools that prompt the user on the host: the filtered SSH agent for a push the rules allow, a fetch outside the git read relay or a signed commit, and `host-run` for a step that works only on the host. The host prompt comes on top of the user's yes where a step needs one, and does not replace it. Where a step needs the user's consent, ask for the yes right before the step and then run it yourself; do not print the command for the user to run. For a step that works only on the host, this means you ask the user and then call `host-run` yourself, under all of its rules in that section. Hand a step over only when the sandbox prevents it and `host-run` cannot do it, when the user declines `host-run` or you have no `host-run`, or when the rules or the user keep that step for the user, and say why. A final message or report lists as open only such steps and the decisions the user still has to make. This grants nothing: it widens neither `host-run` nor any consent rule, and it does not move to the session a step that the session's rules keep for the user or that the user chose to do themselves. The meta orchestrator still never pushes and uses `host-run` only as its own rules allow, and a session that cannot ask the user directly, such as a subagent or a headless or `/overnight` run, still reports the step, parks it or writes a decision, as its rules say.
+Do not hand the user a step you can do yourself. What you can do yourself includes what this environment's own tooling makes possible, as "The session is sandboxed" describes it: a read through the git read relay or over HTTPS where `claude.jail.httpsFetch` covers the repository; containers, builds and tests on the sandboxed docker daemon; tools through Nix; the read-only `gitlab` MCP server, for example to watch a CI run; and, where those are not enough, the tools that prompt the user on the host: the filtered SSH agent for a push the rules allow, a fetch outside the git read relay or a signed commit, and `host-run` for a step that works only on the host. The host prompt comes on top of the user's yes where a step needs one, and does not replace it. In an away run the approval given through `/away` takes the place of both, for exactly the pushes and host commands it lists and never for a force push. Where a step needs the user's consent, ask for the yes right before the step and then run it yourself; do not print the command for the user to run. For a step that works only on the host, this means you ask the user and then call `host-run` yourself, under all of its rules in that section. Hand a step over only when the sandbox prevents it and `host-run` cannot do it, when the user declines `host-run` or you have no `host-run`, or when the rules or the user keep that step for the user, and say why. A final message or report lists as open only such steps and the decisions the user still has to make. This grants nothing: it widens neither `host-run` nor any consent rule, and it does not move to the session a step that the session's rules keep for the user or that the user chose to do themselves. The meta orchestrator still never pushes and uses `host-run` only as its own rules allow, and a session that cannot ask the user directly, such as a subagent or a headless or away run, still reports the step, parks it or writes a decision, as its rules say.
 
 Use the project's existing terms, which the task gives you where they matter, and do not give an existing concept a second name. Do not use loose metaphors for technical things; a word in its plain technical sense (a security boundary, a network interface) is fine.
 
@@ -90,8 +90,11 @@ Answer in English unless the user writes in another language; then answer in tha
   `CLAUDE_SSH_FETCH_SOCK` is set, the git read relay is active: a read-only git fetch over SSH
   (`git-upload-pack` as user `git` over protocol 2, from a host that `claude.jail.knownHosts`
   lists by its plain name, or as `[host]:port` for that port) runs on the host without a login
-  prompt, and the host logs every read the relay serves or declines. Every other login prompts me
-  on the host: a push, every SSH fetch while `CLAUDE_SSH_FETCH_SOCK` is unset, and a read the
+  prompt, and the host logs every read the relay serves or declines. Once it has granted
+  the push request of `/away`, and until `/back`, the host lets approved pushes through and refuses
+  every other login at once; without that grant, start no login during an away run, since its prompt
+  waits for nobody. Otherwise every other login prompts me on the host: a push,
+  every SSH fetch while `CLAUDE_SSH_FETCH_SOCK` is unset, and a read the
   relay declines or never sees (another user than `git`, protocol 1, a host not listed that way,
   git LFS, a tool that uses libgit2 instead of the git binary, a container).
   `claude.jail.httpsFetch` rewrites `git@host:owner/…` and
@@ -203,7 +206,9 @@ Answer in English unless the user writes in another language; then answer in tha
   before `host-run`. Call `host-run` only when the step is needed, it failed for a sandbox
   reason, and there is no way to do it inside the jail, or when I ask. Say what failed and why
   before calling it. The rules against `nixos-rebuild switch`, push and deploy unless I ask still
-  hold. Do not request a denied command again; ask me instead. A subagent never calls `host-run`
+  hold. During an away run call it only for an approved command, verbatim and from its directory, and
+  start no job: the host refuses the rest at once, or, when it granted no request, the prompt waits
+  for nobody. Do not request a denied command again; ask me instead. A subagent never calls `host-run`
   and cannot ask me: it reports the failed step and the reason to the main session.
 - `jail-job start --name <name> --reason '<what it does and what for>' '<cmd>'` starts work that
   must outlive the session, such as a model training; not builds, tests or anything the session
