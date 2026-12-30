@@ -101,12 +101,7 @@ case $cmd in
   logs) echo 'server stderr line' >&2 ;;
   rm)
     [[ $1 != -f ]] || shift
-    if [[ $1 == design-review-* ]]; then
-      rm -f -- "$FAKE/state"
-    elif [[ -e $FAKE/rm_fails ]]; then
-      echo "Error response from daemon: No such container: $1" >&2
-      exit 1
-    fi
+    rm -f -- "$FAKE/state"
     printf '%s\n' "$@"
     ;;
   *) exit 1 ;;
@@ -147,7 +142,7 @@ expect() {
 }
 reset() {
   rm -rf -- "$FAKE/argv" "$FAKE/state" "$FAKE/incoming" "$FAKE/revision" "$FAKE/exited" "$FAKE/publish_fails" \
-    "$FAKE/noport" "$FAKE/wait_stops" "$FAKE/wait_fails" "$FAKE/finish_fails" "$FAKE/rm_fails" \
+    "$FAKE/noport" "$FAKE/wait_stops" "$FAKE/wait_fails" "$FAKE/finish_fails" \
     "$FAKE/wait_exits" "$FAKE/status_stops" "$FAKE/status_fails" "$FAKE/late" "$FAKE/public" "$FAKE/body"
 }
 
@@ -161,6 +156,7 @@ printf '<p>a</p>\n' >"$task/layout/a.html"
 name=design-review-$(printf '%s' "$task" | sha256sum | cut -c1-12)
 manifest='{"title":"t","stage":"layout","artifacts":[{"file":"layout/a.html","stage":"layout","title":"A"}]}'
 tunnel='design-review: to open the URL on another machine, run there: ssh -N -L 29123:127.0.0.1:29123 box-1.example'
+other=design-review-000000000000
 url_re='^http://[0-9a-f]{16}\.localhost:29123/\?t=[A-Za-z0-9_-]{22}$'
 
 reset
@@ -182,7 +178,6 @@ grep -qx -- "exec $name design-review-server ctl publish" "$FAKE/argv" || fail "
 [[ $(<"$task/review.json") == "$manifest" ]] || fail "review.json: $(<"$task/review.json")"
 cmp -s -- "$task/review.json" "$FAKE/incoming/review.json" || fail "review.json not copied"
 [[ -f $FAKE/incoming/layout/a.html ]] || fail "artifacts not copied"
-grep -qx -- 'ps -aq --filter label=design-review --filter status=exited' "$FAKE/argv" || fail "publish did not look for exited containers"
 
 first=$out
 rm -rf -- "$FAKE/argv" "$FAKE/incoming"
@@ -286,14 +281,9 @@ expect 1 dr finish "$task" 2>/dev/null
 rm -- "$FAKE/down"
 
 reset
-printf 'dead1\ndead2\n' >"$FAKE/exited"
-dr publish "$task" <<<"$manifest" >/dev/null 2>&1 || fail "publish with exited containers"
-grep -qx -- 'rm dead1 dead2' "$FAKE/argv" || fail "publish left exited containers: $(<"$FAKE/argv")"
-
-reset
-printf 'gone1\n' >"$FAKE/exited"
-touch -- "$FAKE/rm_fails"
-dr publish "$task" <<<"$manifest" >/dev/null 2>&1 || fail "publish aborted by an exited container removed concurrently"
+echo "$other" >"$FAKE/exited"
+dr publish "$task" <<<"$manifest" >/dev/null 2>&1 || fail "publish beside another task's exited container"
+! grep -q -- "$other" "$FAKE/argv" || fail "publish touched another task's container: $(<"$FAKE/argv")"
 
 reset
 echo running >"$FAKE/state"
@@ -397,12 +387,12 @@ rmdir -- "$task/verdict.json"
 
 reset
 echo running >"$FAKE/state"
-printf 'dead1\n' >"$FAKE/exited"
+echo "$other" >"$FAKE/exited"
 out=$(dr finish "$task" 2>/dev/null) || fail "finish exit status"
 [[ -z $out ]] || fail "finish stdout: $out"
 grep -qx -- "exec $name design-review-server ctl finish" "$FAKE/argv" || fail "ctl finish not called"
 grep -qx -- "rm -f $name" "$FAKE/argv" || fail "finish did not remove the container"
-grep -qx -- 'rm dead1' "$FAKE/argv" || fail "finish left exited containers"
+! grep -q -- "$other" "$FAKE/argv" || fail "finish touched another task's container: $(<"$FAKE/argv")"
 [[ ! -e $FAKE/state ]] || fail "container still there"
 [[ ! -e $task ]] || fail "finish kept a task dir with only review.json"
 
@@ -431,14 +421,6 @@ ln -s -- "$ROOT/outside/r.json" "$task/review.json"
 dr finish "$task" || fail "finish with a symlinked review.json"
 [[ -d $task ]] || fail "finish deleted a task dir whose review.json is a symlink"
 rm -rf -- "$task"
-
-reset
-mkdir -p -- "$task"
-echo '{}' >"$task/review.json"
-printf 'gone1\n' >"$FAKE/exited"
-touch -- "$FAKE/rm_fails"
-dr finish "$task" 2>/dev/null || fail "finish aborted by an exited container removed concurrently"
-[[ ! -e $task ]] || fail "finish kept the task dir after a concurrent removal"
 
 reset
 mkdir -p -- "$task"
@@ -548,7 +530,7 @@ publish_from "$work/plain"
 id=$(<"$FAKE/id")
 rm -- "$FAKE/argv"
 FAKE_RELAY=000 dr finish "$task" 2>/dev/null || fail "finish with a tunnel that does not answer"
-[[ $(grep -v -- '^info\|^container\|^ps' "$FAKE/argv") == "exec $name design-review-server ctl finish
+[[ $(grep -v -- '^info\|^container' "$FAKE/argv") == "exec $name design-review-server ctl finish
 relay DELETE $id
 rm -f $name" ]] || fail "finish of a relayed page: $(<"$FAKE/argv")"
 mkdir -p -- "$task"
@@ -624,17 +606,21 @@ expect_public "sibling of an excluded directory"
 
 id=$(<"$FAKE/id")
 echo exited >"$FAKE/state"
-echo "$name" >"$FAKE/exited"
 publish_from "$work/plain"
 [[ $(requests) == "relay DELETE $id"$'\n'"relay PUT $(<"$FAKE/id")" ]] || fail "publish over an exited relayed page: $(requests)"
+grep -qx -- "rm $name" "$FAKE/argv" || fail "exited page not removed by publish: $(<"$FAKE/argv")"
 
 id=$(<"$FAKE/id")
-rm -- "$FAKE/argv" "$FAKE/exited"
+rm -- "$FAKE/argv"
 touch -- "$FAKE/wait_exits"
 expect 1 dr wait "$task" 2>/dev/null
 [[ $(requests) == "relay DELETE $id" ]] || fail "wait on a relayed page that exits: $(requests)"
 rm -- "$FAKE/argv"
 expect 1 dr wait "$task" 2>/dev/null
 [[ $(requests) == "relay DELETE $id" ]] || fail "wait on an exited relayed page: $(requests)"
+rm -- "$FAKE/argv"
+dr finish "$task" 2>/dev/null || fail "finish of an exited relayed page"
+[[ $(requests) == "relay DELETE $id" ]] || fail "finish of an exited relayed page: $(requests)"
+grep -qx -- "rm -f $name" "$FAKE/argv" || fail "exited page not removed by finish: $(<"$FAKE/argv")"
 
 printf '%s\n' "design-review.test.sh: ok"

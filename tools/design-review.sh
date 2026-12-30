@@ -12,18 +12,6 @@ readonly TOOL=design-review
 readonly PORT=4967
 readonly PREFIX=DR
 
-remove_exited() {
-  local container
-  local -a exited
-
-  mapfile -t exited < <(docker ps -aq --filter label=design-review --filter status=exited)
-
-  for container in "${exited[@]}"; do
-    deregister "$container" || true
-  done
-  ((${#exited[@]} == 0)) || docker rm "${exited[@]}" >/dev/null || true
-}
-
 # end_page <container> <state>: ends the page and removes its container.
 end_page() {
   [[ $2 != true ]] || docker exec "$1" design-review-server ctl finish >&2 || true
@@ -75,7 +63,6 @@ publish() {
   replace_file "$dir" review.json "$manifest" || exit 1
   # A new page counts its revisions from 1 again.
   rm -f -- "$dir/verdict.json"
-  remove_exited
   mode=$(review_mode "$PWD")
   state=$(running "$name")
 
@@ -90,7 +77,10 @@ publish() {
 
   case $state in
     true) ;;
-    false) docker rm "$name" >/dev/null ;&
+    false)
+      deregister "$name" || true
+      docker rm "$name" >/dev/null
+      ;&
     *)
       load_image "$DESIGN_REVIEW_IMAGE" "$DESIGN_REVIEW_IMAGE_STREAM"
 
@@ -156,7 +146,6 @@ finish() {
 
   state=$(running "$name")
   [[ -z $state ]] || end_page "$name" "$state"
-  remove_exited
 
   [[ -f $dir/review.json && ! -L $dir/review.json ]] || return 0
   [[ ! -e $dir/PRODUCT.md && ! -L $dir/PRODUCT.md && ! -e $dir/DESIGN.md && ! -L $dir/DESIGN.md ]] || return 0
