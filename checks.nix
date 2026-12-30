@@ -191,7 +191,7 @@ in
     grep -q '540 s, default No' "$orchestrator"
     grep -q 'at least 570 s' "$orchestrator"
     grep -q 'claude-gateway-report' ${claude.context}
-    grep -q 'after the 540 s prompt' ${claude.skills.overnight}/SKILL.md
+    grep -q 'at least 570 s' ${claude.skills.away}/SKILL.md
     if grep -rniE --include='*.md' '\b(fable|opus|sonnet|haiku)\b|claude-[a-z]+-[0-9]|GLM|Kolibri|Bienenelfe|Qwen' ${./profile}; then
       echo "a prose file under profile/ names a model" >&2
       exit 1
@@ -223,6 +223,16 @@ in
     expect $'Warning: limits.txt is 20 minutes old.\nlimits\n\nstats'
     rm -- "$report/limits.txt"
     expect "$no_limits"$'\n\nstats'
+    touch -- "$out"
+  '';
+  # The command comes from the skill, as above, and runs once with nearly every source missing.
+  # The test gets the raw script, since writeShellApplication's PATH would shadow the fakes.
+  away-check = pkgs.runCommand "claude-away-check-checked" { nativeBuildInputs = [ pkgs.git ]; } ''
+    skill=${alice.programs.claude-code.skills.away}/SKILL.md
+    run=$(sed -n 's/^allowed-tools: Bash(\(.*\))$/\1/p' "$skill")
+    grep -qxF -- "   $run" "$skill" || { echo "allowed-tools does not name the command of the skill" >&2; exit 1; }
+    HOME=$TMPDIR "$run"
+    bash ${./profile/skills/away/check.test.sh} ${./profile/skills/away/check.sh}
     touch -- "$out"
   '';
   # The build sandbox has no network, so real git is asked only how it rewrites URLs.

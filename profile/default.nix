@@ -5,9 +5,10 @@ let
   p = config.claude.internal.packages;
   net = import ../lib/net.nix config.claude.net;
   inherit (config.claude.internal.jailConfig) gatewayReport;
+  callTimeout = (import ../lib/prompt-timeout.nix).callTimeout config.claude.jail.promptTimeout;
   baseInstructions = pkgs.replaceVars ./instructions.md {
+    inherit callTimeout;
     inherit (net) dockerTcp dnsForward;
-    callTimeout = (import ../lib/prompt-timeout.nix).callTimeout config.claude.jail.promptTimeout;
     gatewayPort = toString net.gatewayPort;
     gitlabPort = toString net.gitlabPort;
     memSyncPort = toString net.memSyncPort;
@@ -23,8 +24,13 @@ let
   limits = if gatewayReport then pkgs.linkFarm "claude-limits-skill" {
     "SKILL.md" = pkgs.replaceVars ./limits-report/SKILL.md { limitsReport = lib.getExe limitsReport; };
   } else ./skills/limits;
-  overnight = pkgs.linkFarm "claude-overnight-skill" {
-    "SKILL.md" = pkgs.replaceVars ./skills/overnight/SKILL.md { promptTimeout = toString config.claude.jail.promptTimeout; };
+  awayCheck = pkgs.writeShellApplication {
+    name = "claude-away-check";
+    runtimeInputs = [ pkgs.coreutils pkgs.docker-client pkgs.git pkgs.gnugrep pkgs.openssh ];
+    text = builtins.readFile ./skills/away/check.sh;
+  };
+  away = pkgs.linkFarm "claude-away-skill" {
+    "SKILL.md" = pkgs.replaceVars ./skills/away/SKILL.md { inherit callTimeout; awayCheck = lib.getExe awayCheck; };
   };
   hooks = p.claude-code-hooks;
   inherit (p) impeccable;
@@ -355,7 +361,7 @@ in {
 
       programs.claude-code = {
         context = instructions;
-        skills = pinnedSkills // { coding-standards = ./skills/coding-standards; inherit limits overnight; disk-and-worktrees = ./skills/disk-and-worktrees; design = ./skills/design; deep = ./skills/deep; handoff = ./skills/handoff; meta = ./skills/meta; human-review = p.human-review-skill; design-review = p.design-review-skill; };
+        skills = pinnedSkills // { coding-standards = ./skills/coding-standards; inherit away limits; back = ./skills/back; disk-and-worktrees = ./skills/disk-and-worktrees; design = ./skills/design; deep = ./skills/deep; handoff = ./skills/handoff; meta = ./skills/meta; human-review = p.human-review-skill; design-review = p.design-review-skill; };
         agents = lib.mapAttrs mkAgent (let
           advisor = {
             description = "A deliberate second opinion on a conclusion the orchestrator has already reached, such as verifying a risky change, the review of a design the architect-fallback agent wrote, or the first review of a plan file in plan mode when the plan carries no design by the architect agent; also the repeat of a challenger call that was refused. Read-only.";
