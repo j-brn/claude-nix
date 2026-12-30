@@ -96,19 +96,26 @@ fn parse<'a>(
         && host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-    let path_ok = !path.is_empty()
+
+    (protocol == "version=2"
+        && host_ok
+        && is_path(path)
+        && hosts.iter().any(|(_, name)| *name == known))
+    .then_some(Fetch {
+        host,
+        port,
+        path,
+        send_env,
+    })
+}
+
+/// Whether the relay passes `path` on to ssh as the path of a repository.
+pub(crate) fn is_path(path: &str) -> bool {
+    !path.is_empty()
         && !path.starts_with('-')
         && path
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b));
-
-    (protocol == "version=2" && host_ok && path_ok && hosts.iter().any(|(_, name)| *name == known))
-        .then_some(Fetch {
-            host,
-            port,
-            path,
-            send_env,
-        })
+            .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
 }
 
 fn port_number(port: &str) -> Option<u16> {

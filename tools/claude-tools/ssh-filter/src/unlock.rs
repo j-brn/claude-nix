@@ -13,10 +13,10 @@ use std::{env, io, thread};
 use host_prompt::{
     Silence, Snapshot, UNLOCK_TITLE, UnlockExit, Unlocking as Outcome, read_phrase, try_unlock,
 };
-use host_service::{Server, close_inherited, gone};
+use host_service::{Server, boottime, close_inherited, gone};
 use nix::unistd::setsid;
 
-use crate::filter::{Decision, Filter, boottime, forward};
+use crate::filter::{Decision, Filter, forward};
 use crate::peer;
 use crate::unlocking::Unlocking;
 

@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use host_prompt::{Answer, Prompt};
-use host_service::{Server, gone};
-use nix::time::{ClockId, clock_gettime};
+use host_service::{Server, boottime, gone};
 use sha2::{Digest, Sha256};
 
 use crate::agent::{Kind, announces_forwarding, classify, login_name, sign_request};
@@ -26,6 +25,7 @@ const SIGN_REQUEST: u8 = 13;
 const WINDOW_BUTTON: &str = "--extra-button=Allow for 30 min";
 // A row zenity wrapped would read as a row of its own.
 const NO_WRAP: &str = "--no-wrap";
+// Counted on the boot clock, so a closed lid does not stretch the window.
 const WINDOW_LENGTH: Duration = Duration::from_secs(30 * 60);
 // After a wait for the vault: enough to read a question that shows up to 1.5 s late, and less than
 // the 30 s that a call of the session has beyond the wait.
@@ -296,13 +296,6 @@ impl Server for Filter {
         // A closed stderr must not take the filter down with it.
         let _ = writeln!(io::stderr(), "ssh-filter: thread: {e}");
     }
-}
-
-// Unlike Instant, CLOCK_BOOTTIME counts suspended time, so a closed lid does not stretch the window.
-pub(crate) fn boottime() -> Duration {
-    clock_gettime(ClockId::CLOCK_BOOTTIME)
-        .expect("CLOCK_BOOTTIME exists on Linux")
-        .into()
 }
 
 pub(crate) fn known_hosts(text: &str) -> Vec<(Vec<u8>, String)> {

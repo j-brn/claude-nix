@@ -3,7 +3,11 @@
 
 mod agent;
 mod filter;
+#[cfg_attr(not(test), expect(dead_code, reason = "the relay does not use it yet"))]
+mod grant;
 mod peer;
+#[expect(dead_code, reason = "the relay does not use it yet")]
+mod push;
 mod relay;
 mod unlock;
 mod unlocking;
