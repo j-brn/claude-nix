@@ -63,7 +63,7 @@ in
     # The jail can write the data directory, so what it plants there must not stop the rest of the activation.
     home.activation.claudeMemDeviceId = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
       run ${lib.getExe deviceId} ${lib.escapeShellArg "${config.home.homeDirectory}/.claude-mem"} ||
-        warnEcho "claude-mem has no valid device id for the sync; repair ~/.claude-mem/settings.json and run the activation again as claude-nix's README describes under Device id."
+        warnEcho "claude-mem has no valid device id for the sync; repair ~/.claude-mem/settings.json and run the activation again as https://j-brn.github.io/claude-nix/memory-sync.html#device-id describes."
     '';
   };
 }
