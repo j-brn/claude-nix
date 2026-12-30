@@ -1,6 +1,6 @@
 //! The binds and variables a claude-task session gets from its environment.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
@@ -54,6 +54,34 @@ impl TaskBinds {
             projects,
             read_only,
             writable,
+        }
+    }
+
+    /// The id of the session's task: the directory the meta orchestrator starts in, or the task
+    /// directory a child session binds.
+    pub(crate) fn task_id(&self, role: &str, git_root: &Path) -> Option<OsString> {
+        match role {
+            "meta" => git_root.file_name().map(OsString::from),
+            "child" => {
+                let tasks: Vec<&[u8]> = self
+                    .read_only
+                    .iter()
+                    .filter_map(|(path, _)| {
+                        match below_task_root(path, self.task_root.as_deref())[..] {
+                            [id] if is_task(id, b"") => Some(id),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                let [id] = tasks[..] else {
+                    fatal(
+                        "CLAUDE_BIND_RO must list exactly one task directory for a child session.",
+                    );
+                };
+
+                Some(OsStr::from_bytes(id).into())
+            }
+            _ => None,
         }
     }
 }

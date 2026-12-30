@@ -43,7 +43,7 @@ fn runs_claude_in_the_jail_with_both_helpers() {
     assert_eq!(
         property(&argv, "BindReadOnlyPaths"),
         format!(
-            "/nix {home}/.config/git {} {READ_ONLY_TAIL}",
+            "/nix {} {home}/.config/git {READ_ONLY_TAIL}",
             f.read_only_binds(&[&f.repo])
         )
     );
@@ -67,9 +67,12 @@ fn runs_claude_in_the_jail_with_both_helpers() {
             .any(|arg| arg.starts_with("ANTHROPIC_BASE_URL="))
     );
     assert!(argv.ends_with(&["--resume".into(), "a b".into()]));
+
+    let [extra, git] = [".local/share/extra", ".config/git"].map(|name| f.home.join(name));
+
     assert_eq!(
         checked(&argv),
-        f.checks(&f.repo, &[&f.repo], &[&f.home.join(".local/share/extra")])
+        f.checks(&f.repo, &[&f.repo], &[&extra, &git])
     );
     assert!(f.home.join(".claude.json").is_file());
     assert!(f.home.join(".local/share/extra").is_dir());
@@ -81,7 +84,8 @@ fn runs_claude_in_the_jail_with_both_helpers() {
         [
             format!(
                 "-t claude-ssh-agent {} --zenity {} --tmux {} --prompt-timeout 60 --known-hosts \
-                 {} confirm {agent} {} {unit} {repo}",
+                 {} --push-grant {rt}/claude-ssh/grants/{unit} --push-grant-owner confirm \
+                 {agent} {} {unit} {repo}",
                 sibling("ssh-filter"),
                 f.base.join("zenity").display(),
                 f.tmux.path().display(),

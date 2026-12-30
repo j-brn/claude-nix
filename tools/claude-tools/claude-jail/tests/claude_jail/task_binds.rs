@@ -125,6 +125,7 @@ fn child_guards_a_repository_it_binds_writable() {
     f.cwd = f.repo.clone();
     f.set("CLAUDE_HOST_EXEC", Some("off"));
     f.set("CLAUDE_TASK_ROLE", Some("child"));
+    f.set("CLAUDE_BIND_RO", f.task.join("t").to_str());
     f.set("CLAUDE_BIND_RW", out.to_str());
 
     assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
@@ -148,7 +149,11 @@ fn child_guards_a_repository_it_binds_writable() {
     );
     assert_eq!(
         property(&argv, "BindReadOnlyPaths"),
-        format!("/nix {} {READ_ONLY_TAIL}", f.read_only_binds(&repos))
+        format!(
+            "/nix {} {} {READ_ONLY_TAIL}",
+            f.read_only_binds(&repos),
+            f.task.join("t").display()
+        )
     );
     assert_eq!(
         fs::read_to_string(out.join(".git/commondir")).unwrap(),
@@ -156,7 +161,11 @@ fn child_guards_a_repository_it_binds_writable() {
     );
     assert_eq!(
         checked(&argv),
-        f.checks(&f.repo, &repos, &[&f.home.join(".local/share/extra"), &out])
+        f.checks(
+            &f.repo,
+            &repos,
+            &[&f.home.join(".local/share/extra"), &f.task.join("t"), &out]
+        )
     );
 }
 
@@ -344,11 +353,12 @@ fn refuses_a_projects_directory_that_holds_home_or_meets_the_task_root() {
 fn refuses_an_entry_bound_twice() {
     let mut f = Launch::new();
     let other = f.other.display().to_string();
+    let task = f.task.join("t").display().to_string();
 
     f.cwd = f.repo.clone();
     f.set("CLAUDE_HOST_EXEC", Some("off"));
     f.set("CLAUDE_TASK_ROLE", Some("child"));
-    f.set("CLAUDE_BIND_RO", Some(&format!("{other}:{other}")));
+    f.set("CLAUDE_BIND_RO", Some(&format!("{other}:{other}:{task}")));
     f.assert_refused(&format!(
         "Fatal: {0:?} and {0:?} are the same file; each path may be bound only once.\n",
         f.other

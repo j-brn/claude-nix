@@ -21,7 +21,7 @@ use crate::held::hold;
 use crate::jail::{Jail, TICK, main_pid};
 use crate::launch::{require_egress, runtime_dir};
 use crate::mounts::Mounts;
-use crate::root::{refuse_bound_phrase, refuse_root};
+use crate::root::{refuse_bound_phrase, refuse_bound_runtime, refuse_root};
 
 // The payload itself gives up when it has no route after 10 seconds.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,6 +79,7 @@ pub(crate) fn main(config_path: &Path, dir: &Path) -> ! {
         read_only: mounts.read_only,
         gateway_key: None,
         preset_env: &BTreeMap::new(),
+        ssh_mode: String::new(),
         agent_sock: PathBuf::new(),
         fetch_sock: None,
         host_sock: PathBuf::new(),
@@ -201,6 +202,7 @@ fn mounts(config: &Config, record: &Record, home: &Path) -> Mounts {
     let mounts = Mounts::job(config, home, (root, file), record.git, task_root.as_deref());
 
     refuse_bound_phrase(config, home, &mounts.bind, &mounts.read_only);
+    refuse_bound_runtime(&runtime_dir(), &mounts);
 
     mounts
 }

@@ -263,6 +263,7 @@ fn gets_nothing_that_belongs_to_a_session() {
     let mut f = Fixture::new();
     let names = [
         "SSH_AUTH_SOCK",
+        "CLAUDE_SSH_AGENT_MODE",
         "CLAUDE_SSH_FETCH_SOCK",
         "CLAUDE_SSH_KNOWN_HOSTS",
         "CLAUDE_HOST_EXEC_SOCK",
@@ -460,6 +461,20 @@ fn refuses_a_root_that_holds_the_phrase_file() {
     f.assert_fails(&format!(
         "refusing to launch, since the jail gets {:?}, which holds the phrase file {file:?} or a \
          part of the way to it.",
+        f.launch.repo
+    ));
+    assert!(!f.launch.base.join("main.pid").exists());
+}
+
+#[test]
+fn refuses_a_root_that_holds_the_runtime_directory() {
+    let mut f = Fixture::new();
+    let runtime = f.launch.repo.join("run");
+
+    f.launch.set("XDG_RUNTIME_DIR", runtime.to_str());
+    f.assert_fails(&format!(
+        "refusing to launch, since the jail gets {:?}, which is, contains or lies below the \
+         runtime directory {runtime:?}.",
         f.launch.repo
     ));
     assert!(!f.launch.base.join("main.pid").exists());

@@ -54,8 +54,9 @@ const JOB: [&str; 4] = [
 ];
 // A job outlives its session, so it gets nothing that belongs to one; the user manager's own
 // environment may hold some of these too.
-const SESSION_ENV: [&str; 15] = [
+const SESSION_ENV: [&str; 16] = [
     "SSH_AUTH_SOCK",
+    "CLAUDE_SSH_AGENT_MODE",
     "GIT_SSH_COMMAND",
     "GIT_SSH_VARIANT",
     "CLAUDE_SSH_FETCH_SOCK",
@@ -91,6 +92,7 @@ pub(crate) struct Jail<'a> {
     pub(crate) read_only: Vec<PathBuf>,
     pub(crate) gateway_key: Option<PathBuf>,
     pub(crate) preset_env: &'a BTreeMap<String, String>,
+    pub(crate) ssh_mode: String,
     pub(crate) agent_sock: PathBuf,
     pub(crate) fetch_sock: Option<PathBuf>,
     pub(crate) host_sock: PathBuf,
@@ -301,7 +303,10 @@ impl Jail<'_> {
     fn add_sockets(&self, run: &mut Command) {
         let config = self.config;
 
-        run.arg("-E").arg(pair("SSH_AUTH_SOCK", &self.agent_sock));
+        run.arg("-E")
+            .arg(pair("SSH_AUTH_SOCK", &self.agent_sock))
+            .arg("-E")
+            .arg(pair("CLAUDE_SSH_AGENT_MODE", &self.ssh_mode));
 
         if let Some(sock) = &self.fetch_sock {
             run.arg("-E")
@@ -566,6 +571,7 @@ mod tests {
             read_only: vec!["/nix".into(), "/home/u/.claude/ide".into()],
             gateway_key: None,
             preset_env: &NO_PRESET_ENV,
+            ssh_mode: "confirm".into(),
             agent_sock: "/run/user/1000/claude-ssh/claude-jail-7.sock".into(),
             fetch_sock: None,
             host_sock: PathBuf::new(),
@@ -585,7 +591,7 @@ mod tests {
             .collect()
     }
 
-    const JAIL_UNIT_ARGV: [&str; 80] = [
+    const JAIL_UNIT_ARGV: [&str; 82] = [
         "/store/systemd-run",
         "--user",
         "-t",
@@ -651,6 +657,8 @@ mod tests {
         "B=x y",
         "-E",
         "SSH_AUTH_SOCK=/run/user/1000/claude-ssh/claude-jail-7.sock",
+        "-E",
+        "CLAUDE_SSH_AGENT_MODE=confirm",
         "-E",
         "CLAUDE_SSH_KNOWN_HOSTS=/store/known_hosts",
         "-E",

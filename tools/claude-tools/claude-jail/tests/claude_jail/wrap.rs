@@ -239,6 +239,7 @@ fn terminal_session_stays_unwrapped_for_dialogs_or_a_marker() {
             f.cwd = f.repo.clone();
             f.set("CLAUDE_HOST_EXEC", Some("off"));
             f.set("CLAUDE_TASK_ROLE", Some("child"));
+            f.set("CLAUDE_BIND_RO", f.task.join("t").to_str());
             f.set("CLAUDE_JAIL_TMUX", Some("1"));
         },
     ];
@@ -264,6 +265,7 @@ fn terminal_child_without_the_marker_runs_again_in_tmux() {
     f.cwd = f.repo.clone();
     f.set("CLAUDE_HOST_EXEC", Some("off"));
     f.set("CLAUDE_TASK_ROLE", Some("child"));
+    f.set("CLAUDE_BIND_RO", f.task.join("t").to_str());
 
     let (_, shown, _) = f.run_on_terminal();
     let calls = f.tmux.calls();

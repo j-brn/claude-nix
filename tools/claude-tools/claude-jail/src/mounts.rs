@@ -37,7 +37,8 @@ impl Mounts {
         task: TaskBinds,
         warn: bool,
     ) -> Self {
-        let (mut bind, mut read_only, cache_held) = mounts(home, git_root, warn);
+        let (mut bind, cache_held) = mounts(home, git_root, warn);
+        let mut read_only = vec![PathBuf::from("/nix")];
         let mut held = vec![
             (git_root.to_path_buf(), root),
             (home.join(".cache"), cache_held),
@@ -67,10 +68,21 @@ impl Mounts {
             held.push((path, file));
         }
 
+        let mut held = identify(held);
+
+        for (path, file) in home_entries(home, git_root) {
+            // Apart from the others, since a read-only mount may show a directory bound elsewhere.
+            if !held.iter().any(|(other, ..)| *other == path) {
+                held.extend(identify(vec![(path.clone(), file)]));
+            }
+
+            read_only.push(path);
+        }
+
         Self {
             bind,
             read_only,
-            held: identify(held),
+            held,
         }
     }
 
@@ -127,11 +139,7 @@ impl Mounts {
     }
 }
 
-fn mounts(
-    home: &Path,
-    git_root: &Path,
-    warn: bool,
-) -> (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>, File) {
+fn mounts(home: &Path, git_root: &Path, warn: bool) -> (Vec<(PathBuf, PathBuf)>, File) {
     let cache = home.join(".cache");
 
     for dir in [cache.clone(), home.join(".claude")] {
@@ -165,15 +173,34 @@ fn mounts(
             .map(|path| (path.clone(), path)),
     );
 
-    let mut read_only = vec![PathBuf::from("/nix")];
+    (bind, file)
+}
 
-    for path in [home.join(".nix-profile"), home.join(".config/git")] {
-        if path.exists() {
-            read_only.push(path);
-        }
-    }
+// Each may be a symlink, and another jail may be able to write a directory on the way, as when
+// dotfiles are a repository. So the file it leads to is held.
+fn home_entries(home: &Path, git_root: &Path) -> Vec<(PathBuf, File)> {
+    [".nix-profile", ".config/git"]
+        .map(|name| home.join(name))
+        .into_iter()
+        .filter(|path| path.exists())
+        .map(|path| {
+            let Some((real, file)) = fs::canonicalize(&path)
+                .ok()
+                .and_then(|real| hold(&real).map(|file| (real, file)))
+            else {
+                fatal(&format!(
+                    "{path:?} was replaced while it was checked; launch again."
+                ));
+            };
 
-    (bind, read_only, file)
+            // The root shows a symlink in it to the jail, which then needs what that leads to.
+            if path.starts_with(git_root) {
+                (real, file)
+            } else {
+                (path, file)
+            }
+        })
+        .collect()
 }
 
 /// The directory where the gateway leaves its reports for the jails. A session starts without it when

@@ -337,6 +337,7 @@ fn a_childs_gateway_preset_goes_with_an_inherited_claude_gateway() {
     f.cwd = f.repo.clone();
     f.set("CLAUDE_HOST_EXEC", Some("off"));
     f.set("CLAUDE_TASK_ROLE", Some("child"));
+    f.set("CLAUDE_BIND_RO", f.task.join("t").to_str());
     f.set("CLAUDE_PRESET", Some("hetzner"));
     f.set("CLAUDE_GATEWAY", Some("1"));
     assert_routes_through_the_gateway(&f, port);

@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use crate::fixture::{Launch, NOT_A_REPOSITORY, property};
+use crate::fixture::{Launch, NOT_A_REPOSITORY, checked, numbers, property};
 
 #[test]
 fn refuses_an_extra_path_through_a_symlink() {
@@ -347,5 +347,154 @@ fn launches_with_a_phrase_file_that_no_bind_holds() {
         f.set("CLAUDE_HOST_EXEC", Some("off"));
 
         assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+    }
+}
+
+fn runtime_refusal(path: &Path, runtime: &Path) -> String {
+    format!(
+        "Fatal: refusing to launch, since the jail gets {path:?}, which is, contains or lies \
+         below the runtime directory {runtime:?}.\n"
+    )
+}
+
+#[test]
+fn refuses_a_root_that_overlaps_the_runtime_directory() {
+    for below in [
+        "",
+        "claude-ssh/grants",
+        "claude-host-exec",
+        "claude-session",
+        "claude-task/t",
+        "claude-tmux",
+        "other",
+    ] {
+        let mut f = Launch::new();
+
+        fs::create_dir_all(f.runtime.join(below)).unwrap();
+        f.cwd = fs::canonicalize(f.runtime.join(below)).unwrap();
+        f.assert_refused(&format!(
+            "{NOT_A_REPOSITORY}{}",
+            runtime_refusal(&f.cwd, &f.runtime)
+        ));
+        assert!(f.helpers().is_empty(), "{:?}", f.helpers());
+    }
+
+    let mut f = Launch::new();
+    let runtime = f.repo.join("run");
+
+    f.set("XDG_RUNTIME_DIR", runtime.to_str());
+    f.assert_refused(&runtime_refusal(&f.repo, &runtime));
+}
+
+#[test]
+fn refuses_a_bind_that_overlaps_the_runtime_directory() {
+    for entry in ["run", "run/claude-ssh"] {
+        let mut f = Launch::new();
+        let runtime = f.home.join("run");
+
+        fs::create_dir(&runtime).unwrap();
+        f.set("XDG_RUNTIME_DIR", runtime.to_str());
+        f.config["extraBindPaths"] = serde_json::json!([entry]);
+        f.assert_refused(&runtime_refusal(&f.home.join(entry), &runtime));
+        assert!(f.helpers().is_empty(), "{:?}", f.helpers());
+    }
+
+    for link in [".config/git", ".nix-profile"] {
+        let f = Launch::new();
+        let sockets = f.runtime.join("claude-ssh");
+
+        fs::create_dir(&sockets).unwrap();
+        fs::create_dir(f.home.join(".config")).unwrap();
+        symlink(&sockets, f.home.join(link)).unwrap();
+        f.assert_refused(&runtime_refusal(&sockets, &f.runtime));
+    }
+}
+
+#[test]
+fn holds_what_the_entries_of_the_home_directory_lead_to() {
+    let f = Launch::new();
+    let [git, profile] = [".config/git", ".nix-profile"].map(|name| f.home.join(name));
+    let dotfiles = f.home.join("dotfiles");
+    let assert_held = |targets: [&Path; 2]| {
+        assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+        let held = checked(&f.run_argv());
+
+        for (target, path) in targets.into_iter().zip([&git, &profile]) {
+            let entry = format!("{}:{}", numbers(target), path.display());
+
+            assert!(held.contains(&entry), "{entry}: {held:?}");
+        }
+    };
+
+    fs::create_dir_all(&git).unwrap();
+    symlink("/nix/store", &profile).unwrap();
+    assert_held([&git, Path::new("/nix/store")]);
+
+    fs::remove_dir_all(f.home.join(".config")).unwrap();
+    fs::remove_file(&profile).unwrap();
+    fs::create_dir_all(dotfiles.join("config/git")).unwrap();
+    fs::create_dir(dotfiles.join("profile")).unwrap();
+    symlink(dotfiles.join("config"), f.home.join(".config")).unwrap();
+    symlink("dotfiles/profile", &profile).unwrap();
+    assert_held([&dotfiles.join("config/git"), &dotfiles.join("profile")]);
+}
+
+#[test]
+fn launches_from_the_git_configuration() {
+    let mut f = Launch::new();
+    let git = f.home.join(".config/git");
+
+    fs::create_dir_all(&git).unwrap();
+    f.cwd.clone_from(&git);
+    f.assert_root(&git, NOT_A_REPOSITORY);
+}
+
+#[test]
+fn launches_from_the_configuration_directory_with_a_symlink_to_the_git_configuration() {
+    let mut f = Launch::new();
+    let config = f.home.join(".config");
+    let git = f.home.join("dotfiles/git");
+
+    fs::create_dir(&config).unwrap();
+    fs::create_dir_all(&git).unwrap();
+    symlink(&git, config.join("git")).unwrap();
+    f.cwd.clone_from(&config);
+    f.assert_root(&config, NOT_A_REPOSITORY);
+
+    let argv = f.run_argv();
+    let held = checked(&argv);
+
+    // The jail sees the symlink, so its target is mounted and checked where that leads.
+    assert!(property(&argv, "BindReadOnlyPaths").contains(&format!(" {} ", git.display())));
+    assert!(
+        held.contains(&format!("{}:{}", numbers(&git), git.display())),
+        "{held:?}"
+    );
+    assert!(!argv.join("\n").contains(".config/git"), "{argv:?}");
+}
+
+#[test]
+fn launches_when_the_git_configuration_is_a_symlink_to_a_bound_directory() {
+    for target in ["repo", ".local/share/extra"] {
+        let f = Launch::new();
+        let git = f.home.join(".config/git");
+        let target = f.home.join(target);
+
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir(f.home.join(".config")).unwrap();
+        symlink(&target, &git).unwrap();
+        f.assert_root(&f.repo, "");
+
+        let argv = f.run_argv();
+        let held = checked(&argv);
+
+        assert!(property(&argv, "BindReadOnlyPaths").contains(&format!(" {} ", git.display())));
+
+        for path in [&target, &git] {
+            let entry = format!("{}:{}", numbers(&target), path.display());
+
+            assert!(held.contains(&entry), "{entry}: {held:?}");
+        }
     }
 }

@@ -123,7 +123,7 @@ fn check_gives_the_command_its_own_devpts_without_capabilities() {
 }
 
 #[test]
-fn check_refuses_a_repeated_file() {
+fn check_refuses_one_mount_for_two_paths() {
     let ran = scratch().join("ran");
     let proc = format!("{}:/proc", numbers(Path::new("/proc")));
 
@@ -131,8 +131,8 @@ fn check_refuses_a_repeated_file() {
         check(&[&proc, &proc], &ran),
         (
             Some(2),
-            "Fatal: the jail's mounts at \"/proc\" and \"/proc\" show the same file; each must \
-             be its own mount.\n"
+            "Fatal: the jail has one mount for \"/proc\" and \"/proc\"; each must be its own \
+             mount.\n"
                 .into(),
             String::new()
         )
@@ -171,16 +171,28 @@ fn check_refuses_a_missing_path() {
 }
 
 fn check_with_binds(binds: &[&Path], target: &Path, path: &Path) -> Option<i32> {
-    let binds: Vec<CString> = binds
+    let binds: Vec<_> = binds.iter().map(|&bind| (bind, bind)).collect();
+
+    check_mounts(&binds, &[(target, path)])
+}
+
+/// Checks that each path shows its file, after the binds from their sources to their targets.
+fn check_mounts(binds: &[(&Path, &Path)], held: &[(&Path, &Path)]) -> Option<i32> {
+    let binds: Vec<_> = binds
         .iter()
-        .map(|bind| CString::new(bind.as_os_str().as_bytes()).unwrap())
+        .map(|&(source, target)| {
+            [source, target].map(|path| CString::new(path.as_os_str().as_bytes()).unwrap())
+        })
         .collect();
     let maps = identity_maps();
     let mut command = Command::new(CLAUDE_JAIL);
 
     command
         .arg("check")
-        .arg(format!("{}:{}", numbers(target), path.display()))
+        .args(
+            held.iter()
+                .map(|(file, path)| format!("{}:{}", numbers(file), path.display())),
+        )
         .args(["--", "true"])
         .stdout(Stdio::null());
     // SAFETY: the hook runs between fork and exec and only makes syscalls on data built before
@@ -189,10 +201,10 @@ fn check_with_binds(binds: &[&Path], target: &Path, path: &Path) -> Option<i32> 
         command.pre_exec(move || {
             enter(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNS, &maps)?;
 
-            for bind in &binds {
-                let source = bind.as_ptr();
+            for [source, target] in &binds {
+                let (source, target) = (source.as_ptr(), target.as_ptr());
 
-                if libc::mount(source, source, ptr::null(), libc::MS_BIND, ptr::null()) != 0 {
+                if libc::mount(source, target, ptr::null(), libc::MS_BIND, ptr::null()) != 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -216,6 +228,60 @@ fn check_runs_the_command_for_a_bound_file_and_directory() {
     fs::write(&file, "").unwrap();
     assert_eq!(check_with_binds(&[&file], &file, &file), Some(0));
     assert_eq!(check_with_binds(&[&base], &base, &base), Some(0));
+}
+
+#[test]
+fn check_tells_two_mounts_of_a_directory_from_one_reached_twice() {
+    if no_userns_mounts() {
+        return;
+    }
+
+    let base = scratch();
+    let [root, git, link] = ["root", "git", "link"].map(|name| base.join(name));
+
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::create_dir(&git).unwrap();
+    symlink(&base, &link).unwrap();
+
+    let through_link = link.join("root");
+
+    assert_eq!(
+        check_mounts(
+            &[(&root, &root), (&root, &git)],
+            &[(&root, &root), (&root, &git)]
+        ),
+        Some(0)
+    );
+    assert_eq!(
+        check_mounts(&[(&root, &root)], &[(&root, &root), (&root, &through_link)]),
+        Some(2)
+    );
+}
+
+#[test]
+fn check_accepts_the_target_of_a_symlink_in_a_mount_but_not_the_symlink() {
+    if no_userns_mounts() {
+        return;
+    }
+
+    let base = scratch();
+    let [config, git] = ["config", "git"].map(|name| base.join(name));
+    let link = config.join("git");
+
+    fs::create_dir(&config).unwrap();
+    fs::create_dir(&git).unwrap();
+    symlink(&git, &link).unwrap();
+
+    let binds = [(&*config, &*config), (&*git, &*git)];
+
+    assert_eq!(
+        check_mounts(&binds, &[(&config, &config), (&git, &git)]),
+        Some(0)
+    );
+    assert_eq!(
+        check_mounts(&binds, &[(&config, &config), (&git, &link)]),
+        Some(2)
+    );
 }
 
 #[test]

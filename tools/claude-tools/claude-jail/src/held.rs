@@ -102,7 +102,7 @@ pub(crate) fn identify(held: Vec<(PathBuf, File)>) -> Vec<(PathBuf, u64, u64, Fi
         })
         .collect();
 
-    // check could match both paths against one mount and leave the other bind unchecked.
+    // Through a second mount the jail could write what is read-only below the first.
     for (later, (path, dev, ino, _)) in held.iter().enumerate() {
         if let Some((earlier, ..)) = held[..later]
             .iter()

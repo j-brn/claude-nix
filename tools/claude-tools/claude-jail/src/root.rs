@@ -3,6 +3,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::ErrorKind;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -13,6 +14,7 @@ use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::hold;
 use crate::jail::RUN_KEPT;
+use crate::mounts::Mounts;
 
 // The kernel follows no more in one path.
 const MAX_LINKS: u32 = 40;
@@ -189,6 +191,36 @@ pub(crate) fn refuse_bound_phrase(
     }
 }
 
+/// Refuses a launch whose jail would get more of the runtime directory than the sockets the launcher
+/// adds later, since that holds the sockets of other jails, the approved pushes and the launch records.
+pub(crate) fn refuse_bound_runtime(runtime: &Path, mounts: &Mounts) {
+    let runtime = resolved(runtime);
+
+    if let Some(path) = overlapping(&runtime, mounts) {
+        fatal(&format!(
+            "refusing to launch, since the jail gets {path:?}, which is, contains or lies below \
+             the runtime directory {runtime:?}."
+        ));
+    }
+}
+
+fn overlapping(runtime: &Path, mounts: &Mounts) -> Option<PathBuf> {
+    // A path may lead elsewhere by now, but the jail starts only with the file held for it.
+    let held = mounts
+        .held
+        .iter()
+        .filter_map(|(.., file)| fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok());
+
+    mounts
+        .bind
+        .iter()
+        .map(|(source, _)| source)
+        .chain(&mounts.read_only)
+        .map(|path| resolved(path))
+        .chain(held)
+        .find(|path| path.starts_with(runtime) || runtime.starts_with(path))
+}
+
 /// The real place of each directory and symlink on the way to `file` and of the file itself, since a
 /// jail that can write one could lead the way elsewhere, or the symlink that does not resolve.
 fn way_to(file: &Path) -> Result<Vec<PathBuf>, PathBuf> {
@@ -272,4 +304,41 @@ pub(crate) fn holds(root: &Path, dir: &Path) -> bool {
     root == dir
         || fs::canonicalize(root)
             .is_ok_and(|root| fs::canonicalize(dir).is_ok_and(|dir| dir.starts_with(root)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::process;
+
+    #[test]
+    fn finds_the_runtime_directory_behind_a_link_that_was_swapped_back() {
+        let dir = fs::canonicalize(env::temp_dir())
+            .unwrap()
+            .join(format!("claude-jail-overlap-{}", process::id()));
+        let (runtime, link) = (dir.join("runtime"), dir.join("link"));
+        let sockets = runtime.join("claude-ssh");
+
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&sockets).unwrap();
+        fs::create_dir(dir.join("harmless")).unwrap();
+        symlink(dir.join("harmless"), &link).unwrap();
+
+        let mut mounts = Mounts {
+            bind: vec![],
+            read_only: vec![link.clone()],
+            held: vec![],
+        };
+        let harmless = overlapping(&runtime, &mounts);
+
+        mounts
+            .held
+            .push((link, 0, 0, File::open(&sockets).unwrap()));
+
+        let swapped = overlapping(&runtime, &mounts);
+
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((harmless, swapped), (None, Some(sockets)));
+    }
 }

@@ -1,36 +1,55 @@
 //! The host services a launch starts for its jail: the SSH agent filter and the host broker.
 
-use std::ffi::OsStr;
-use std::fs::{self, DirBuilder};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
 use std::num::NonZeroU32;
 use std::os;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use nix::fcntl::{Flock, FlockArg};
 use nix::sys::prctl::set_pdeathsig;
 use nix::sys::signal::Signal;
 
-use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::is_socket;
 use crate::jail::{Jail, TICK};
 
+/// The directory of the agent sockets and the approved pushes, in the runtime directory.
+pub(crate) const SSH_DIR: &str = "claude-ssh";
+
+/// What the SSH agent filter of a session gets from its launch.
+pub(crate) struct SshAccess {
+    pub(crate) upstream: OsString,
+    pub(crate) relay: bool,
+    /// The task or the jail unit whose approved pushes the session may use.
+    pub(crate) scope: OsString,
+    /// Whether the session may ask for that approval and revoke it.
+    pub(crate) owner: bool,
+}
+
+impl SshAccess {
+    /// The file of the approved pushes in the directory `dir` of the agent sockets.
+    pub(crate) fn grant(&self, dir: &Path) -> PathBuf {
+        dir.join("grants").join(&self.scope)
+    }
+}
+
 pub(crate) fn start_ssh_filter(
-    config: &Config,
-    (ssh_mode, upstream): (&str, &OsStr),
+    jail: &Jail,
+    access: &SshAccess,
     git_root: &Path,
     dir: &Path,
-    unit: &str,
     tmux: Option<&str>,
-    relay: bool,
 ) -> (PathBuf, Option<PathBuf>) {
+    let (config, unit) = (jail.config, &jail.unit);
     let agent_sock = dir.join(format!("{unit}.sock"));
-    let fetch_sock = relay.then(|| dir.join(format!("{unit}-fetch.sock")));
+    let fetch_sock = access.relay.then(|| dir.join(format!("{unit}-fetch.sock")));
     let mut filter = Command::new(&config.systemd_cat);
 
     filter
@@ -43,6 +62,9 @@ pub(crate) fn start_ssh_filter(
         .arg(config.prompt_timeout.to_string())
         .arg("--known-hosts")
         .arg(&config.known_hosts)
+        .arg("--push-grant")
+        .arg(access.grant(dir))
+        .args(access.owner.then_some("--push-grant-owner"))
         .args(
             config
                 .ssh_agent_unlock
@@ -66,9 +88,9 @@ pub(crate) fn start_ssh_filter(
                 OsStr::new(&config.ssh_config),
             ]
         }))
-        .arg(ssh_mode)
+        .arg(&jail.ssh_mode)
         .arg(&agent_sock)
-        .arg(upstream)
+        .arg(&access.upstream)
         .arg(unit)
         .arg(git_root);
     start_helper(
@@ -138,6 +160,25 @@ pub(crate) fn start_host_broker(
     );
 
     host_sock
+}
+
+/// Removes the approved pushes in `file`, under the lock with which ssh-filter replaces it.
+pub(crate) fn remove_grant(file: &Path) {
+    if matches!(fs::symlink_metadata(file), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        return;
+    }
+
+    let lock = file.with_file_name(".lock");
+    let _held = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock)
+        .and_then(|lock| Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, e)| e.into()))
+        .unwrap_or_else(|e| fatal(&format!("cannot lock {}: {e}.", lock.display())));
+
+    remove_stale(file);
 }
 
 /// Removes a file that an earlier launch with the same unit name may have left.

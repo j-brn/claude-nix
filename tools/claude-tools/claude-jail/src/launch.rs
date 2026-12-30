@@ -19,8 +19,12 @@ use crate::mcp_servers::refuse_undeclared_mcp_servers;
 use crate::mounts::Mounts;
 use crate::net::{is_alive, parse_pid};
 use crate::preset::preset;
-use crate::root::{git_root, holds, refuse_bound_phrase, refuse_symlinked_cwd, role_checks};
-use crate::services::{remove_stale, start_host_broker, start_ssh_filter};
+use crate::root::{
+    git_root, refuse_bound_phrase, refuse_bound_runtime, refuse_symlinked_cwd, role_checks,
+};
+use crate::services::{
+    SSH_DIR, SshAccess, remove_grant, remove_stale, start_host_broker, start_ssh_filter,
+};
 use crate::task_binds::{TaskBinds, meta_roots, task_env};
 use crate::wrap::{read_args, wrap, write_private};
 
@@ -46,6 +50,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
     let task_root = fs::canonicalize(home.join(task::ROOT)).ok();
     let (git_root, root) = git_root(&config, &role, &cwd, &home, task_root.as_deref(), !wraps);
     let task_binds = TaskBinds::from_env(&role, &home, task_root, config.projects_dir.as_deref());
+    let task_id = task_binds.task_id(&role, &git_root);
     let meta_roots = meta_roots(&role, &host_exec, &task_binds.read_only);
     let (ssh_mode, upstream) = ssh_mode(&config, &role, !wraps);
     let relay = fetch_mode(&config) == "relay" && ssh_mode != "off";
@@ -66,6 +71,9 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
     refuse_bound_phrase(&config, &home, &mounts.bind, &mounts.read_only);
 
     let runtime = runtime_dir();
+
+    refuse_bound_runtime(&runtime, &mounts);
+
     let pid = process::id();
     let args = match jail_args {
         Some(path) => read_args(&runtime, Path::new(&path)).unwrap_or_else(|e| fail(&e)),
@@ -74,6 +82,12 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
     };
     let tmux = (prompt == "terminal").then_some(config.tmux.as_str());
     let unit = format!("{}{pid}", job::SESSION_PREFIX);
+    let access = SshAccess {
+        upstream,
+        relay,
+        scope: task_id.unwrap_or_else(|| unit.clone().into()),
+        owner: role != "child",
+    };
     let mut jail = Jail {
         config: &config,
         config_path: config_path.to_path_buf(),
@@ -91,6 +105,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         read_only: mounts.read_only,
         gateway_key,
         preset_env: &preset.env,
+        ssh_mode,
         agent_sock: PathBuf::new(),
         fetch_sock: None,
         host_sock: PathBuf::new(),
@@ -100,7 +115,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
 
     start_services(
         &mut jail,
-        (&ssh_mode, &upstream, relay),
+        &access,
         &host_exec,
         &git_root,
         &runtime,
@@ -112,7 +127,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
 
 fn start_services(
     jail: &mut Jail,
-    (ssh_mode, upstream, relay): (&str, &OsStr, bool),
+    access: &SshAccess,
     host_exec: &str,
     git_root: &Path,
     runtime: &Path,
@@ -126,18 +141,15 @@ fn start_services(
         remove_stale(&runtime.join(prompt::DIR).join(marker));
     }
 
-    if ssh_mode != "off" {
-        let dir = runtime.join("claude-ssh");
+    let dir = runtime.join(SSH_DIR);
 
-        (jail.agent_sock, jail.fetch_sock) = start_ssh_filter(
-            jail.config,
-            (ssh_mode, upstream),
-            git_root,
-            &dir,
-            &jail.unit,
-            tmux,
-            relay,
-        );
+    if jail.ssh_mode == "off" {
+        // No filter of this session removes what the last one of its scope left when it was killed.
+        if access.owner {
+            remove_grant(&access.grant(&dir));
+        }
+    } else {
+        (jail.agent_sock, jail.fetch_sock) = start_ssh_filter(jail, access, git_root, &dir, tmux);
 
         for sock in [&jail.agent_sock].into_iter().chain(&jail.fetch_sock) {
             jail.bind.push((sock.clone(), sock.clone()));
@@ -175,13 +187,6 @@ fn record_session(config: &Config, runtime: &Path, unit: &str, git_root: &Path) 
         fatal(&format!(
             "{dir:?} is not a directory of yours that only you can access; fix it, then launch \
              again."
-        ));
-    }
-
-    if holds(git_root, &dir) || holds(&dir, git_root) {
-        fatal(&format!(
-            "refusing to launch from {git_root:?}, since it is, contains or lies below the \
-             directory of the session records {dir:?}."
         ));
     }
 

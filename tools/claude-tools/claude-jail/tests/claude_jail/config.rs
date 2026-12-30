@@ -12,17 +12,20 @@ fn uses_the_configured_modes_and_prompt_timeout() {
     assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
 
     let argv = f.run_argv();
+    let unit = property(&argv, "--unit");
     let helpers: Vec<String> = f.helpers().into_iter().map(|(_, argv)| argv).collect();
 
     assert_eq!(helpers.len(), 1, "{helpers:?}");
     assert!(
         helpers[0].starts_with(&format!(
             "-t claude-ssh-agent {} --zenity {} --tmux {} --prompt-timeout 15 --known-hosts {} \
-             --unlock /store/unlock auto ",
+             --push-grant {}/claude-ssh/grants/{unit} --push-grant-owner --unlock /store/unlock \
+             auto ",
             sibling("ssh-filter"),
             f.base.join("zenity").display(),
             f.tmux.path().display(),
             f.base.join("known_hosts").display(),
+            f.runtime.display(),
         )),
         "{helpers:?}"
     );
@@ -176,8 +179,8 @@ fn the_relay_gets_its_socket_and_the_jail_its_variables() {
         helpers[0],
         format!(
             "-t claude-ssh-agent {} --zenity {} --tmux {} --prompt-timeout 60 --known-hosts {} \
-             --relay {fetch} --ssh /store/ssh --ssh-config /store/ssh_config confirm {agent} {} \
-             {unit} {repo}",
+             --push-grant {rt}/claude-ssh/grants/{unit} --push-grant-owner --relay {fetch} \
+             --ssh /store/ssh --ssh-config /store/ssh_config confirm {agent} {} {unit} {repo}",
             sibling("ssh-filter"),
             f.base.join("zenity").display(),
             f.tmux.path().display(),

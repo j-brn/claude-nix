@@ -30,24 +30,24 @@ pub(crate) fn main(args: &[OsString]) -> ! {
         fail("usage: claude-jail check DEV:INO:PATH... -- COMMAND [ARG...]");
     };
 
-    for (later, (dev, ino, path)) in mounts.iter().enumerate() {
-        // One mount could satisfy both triples and leave another bind unchecked.
-        if let Some((_, _, earlier)) = mounts[..later]
-            .iter()
-            .find(|(other_dev, other_ino, _)| (other_dev, other_ino) == (dev, ino))
-        {
-            fatal(&format!(
-                "the jail's mounts at {earlier:?} and {path:?} show the same file; each must be \
-                 its own mount."
-            ));
-        }
+    let mut seen: Vec<(u64, &Path)> = Vec::new();
 
-        if !is_mounted(*dev, *ino, path) {
+    for (dev, ino, path) in &mounts {
+        let Some(id) = mount_id(*dev, *ino, path) else {
             fatal(&format!(
                 "the jail's mount at {path:?} is not what the launcher checked; the path was \
                  replaced during the launch."
             ));
+        };
+
+        // One mount could satisfy both triples and leave another bind unchecked.
+        if let Some((_, earlier)) = seen.iter().find(|(other, _)| *other == id) {
+            fatal(&format!(
+                "the jail has one mount for {earlier:?} and {path:?}; each must be its own mount."
+            ));
         }
+
+        seen.push((id, path));
     }
 
     if let Err(e) = private_pts() {
@@ -113,10 +113,8 @@ fn parse(arg: &OsStr) -> Option<(u64, u64, PathBuf)> {
 
 // The fd itself must be the mount root: systemd follows a symlink swapped in, after which an
 // enclosing mount can show the original inode, or the path and its parent lie in different mounts.
-fn is_mounted(dev: u64, ino: u64, path: &Path) -> bool {
-    let Some(file) = open_path(path) else {
-        return false;
-    };
+fn mount_id(dev: u64, ino: u64, path: &Path) -> Option<u64> {
+    let file = open_path(path)?;
     // SAFETY: statx is plain data, for which all zeroes is a valid value.
     let mut stx: libc::statx = unsafe { mem::zeroed() };
     // SAFETY: statx writes only into `stx`, which outlives the call, and reads the empty C string.
@@ -125,17 +123,20 @@ fn is_mounted(dev: u64, ino: u64, path: &Path) -> bool {
             file.as_raw_fd(),
             c"".as_ptr(),
             libc::AT_EMPTY_PATH,
-            0,
+            libc::STATX_MNT_ID,
             &mut stx,
         )
     } == 0;
     let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
 
-    stated
+    let is_expected = stated
+        && stx.stx_mask & libc::STATX_MNT_ID != 0
         && stx.stx_attributes_mask & root != 0
         && stx.stx_attributes & root != 0
         && file.metadata().is_ok_and(|meta| {
             // A second link made after the launcher's check would still let the jail write the file.
             meta.dev() == dev && meta.ino() == ino && (meta.is_dir() || meta.nlink() == 1)
-        })
+        });
+
+    is_expected.then_some(stx.stx_mnt_id)
 }

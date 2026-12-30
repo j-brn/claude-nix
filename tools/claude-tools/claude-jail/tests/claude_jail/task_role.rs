@@ -283,11 +283,16 @@ fn a_child_session_signs_without_a_prompt_unless_the_agent_is_off() {
             f.set("CLAUDE_SSH_AGENT", variable);
             f.set("CLAUDE_HOST_EXEC", Some("off"));
             f.set("CLAUDE_TASK_ROLE", Some(role));
-            f.cwd = if role == "meta" {
-                f.task.join("t")
+
+            if role == "meta" {
+                f.cwd = f.task.join("t");
             } else {
-                f.repo.clone()
-            };
+                f.cwd = f.repo.clone();
+            }
+
+            if role == "child" {
+                f.set("CLAUDE_BIND_RO", f.task.join("t").to_str());
+            }
 
             let case = format!("{variable:?}, {configured}, {role:?}");
 
@@ -300,6 +305,11 @@ fn a_child_session_signs_without_a_prompt_unless_the_agent_is_off() {
 
             assert_eq!(started.unwrap_or("off"), mode, "{case}: {helpers}");
             assert_eq!(helpers.is_empty(), mode == "off", "{case}: {helpers}");
+            assert_eq!(
+                property(&f.run_argv(), "CLAUDE_SSH_AGENT_MODE"),
+                mode,
+                "{case}"
+            );
         }
     }
 }

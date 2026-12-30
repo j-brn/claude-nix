@@ -14,6 +14,7 @@ mod mcp_servers;
 mod mounts;
 mod net;
 mod preset;
+mod push_grant;
 mod repository;
 mod root;
 mod session;

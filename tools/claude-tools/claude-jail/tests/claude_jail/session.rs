@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process;
 
-use crate::fixture::{Launch, NOT_A_REPOSITORY, exit, fake, property};
+use crate::fixture::{Launch, exit, fake, property};
 
 // The kernel gives out no pid this high.
 const DEAD: &str = "claude-jail-4194304";
@@ -47,11 +47,13 @@ fn records_the_root_before_the_unit_starts() {
     for role in ["child", "meta"] {
         let mut f = Launch::new();
 
-        f.cwd = if role == "meta" {
-            f.task.join("t")
+        if role == "meta" {
+            f.cwd = f.task.join("t");
         } else {
-            f.repo.clone()
-        };
+            f.cwd = f.repo.clone();
+            f.set("CLAUDE_BIND_RO", f.task.join("t").to_str());
+        }
+
         f.set("CLAUDE_HOST_EXEC", Some("off"));
         f.set("CLAUDE_TASK_ROLE", Some(role));
         assert_recorded(&f, &f.cwd);
@@ -138,24 +140,5 @@ fn refuses_unless_its_unit_is_inactive() {
         );
         assert!(f.run_argv().is_empty());
         assert_eq!(fs::read_dir(records(&f)).unwrap().count(), 0);
-    }
-}
-
-#[test]
-fn refuses_a_root_that_overlaps_the_records() {
-    for below in ["", "claude-session", "claude-session/sub"] {
-        let mut f = Launch::new();
-        let dir = records(&f);
-        let root = f.runtime.join(below);
-
-        fs::create_dir_all(&root).unwrap();
-        f.cwd = fs::canonicalize(root).unwrap();
-        f.set("CLAUDE_SSH_AGENT", Some("off"));
-        f.set("CLAUDE_HOST_EXEC", Some("off"));
-        f.assert_refused(&format!(
-            "{NOT_A_REPOSITORY}Fatal: refusing to launch from {:?}, since it is, contains or lies \
-             below the directory of the session records {dir:?}.\n",
-            f.cwd
-        ));
     }
 }
