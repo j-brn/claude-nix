@@ -4,14 +4,14 @@ The jail narrows what a session can write. It does not control everything a host
 
 ## Network and SSH
 
-- With the read relay on (the default), any process in the jail can read and send out every repository your SSH agent's keys can read on a listed host. There is no prompt and no owner allowlist, only a journal line under `claude-ssh-agent`.
+- With the git relay on (the default), any process in the jail can read and send out every repository your SSH agent's keys can read on a listed host. There is no prompt and no owner allowlist, only a journal line under `claude-ssh-agent`.
 - The relayed ssh runs on the host, so it reaches listed hosts the jail cannot, such as hosts on a VPN or the LAN.
 - Stopping `claude-egress` deletes its nft table, which removes all egress filtering from running jails, including the block on private addresses.
 - In `auto` SSH agent mode, git signatures pass without a prompt. A 30-minute approval in `confirm` mode does the same for that key in that session.
 - An approved login as another user is a full shell. Nothing sees or limits what runs there, and connection sharing lets one approval carry several sessions.
 - The filter refuses every request on a connection that OpenSSH marks as forwarded, and git signatures that `ssh` itself asks for, so agent forwarding from the jail does not work. A socket passed on with `ssh -R` still lists keys and raises login prompts. Another client, or `ssh -A` in a `docker build --ssh` step, is not caught and can still get signatures.
 - The check that a login as another user comes from `ssh` only keeps containers out, because a session can forge the process name.
-- Any jail can trigger `claude.jail.sshAgentUnlock` by listing keys while the agent holds none. The F7 popup and a window of the program name no jail; the unlock screen of `claude.jail.unlockPhraseFile` does. In `auto` mode, unlocking then lets that jail sign without a prompt.
+- Any jail without a push approval can trigger `claude.jail.sshAgentUnlock` by listing keys while the agent holds none. The F7 popup and a window of the program name no jail; the unlock screen of `claude.jail.unlockPhraseFile` does. In `auto` mode, unlocking then lets that jail sign without a prompt.
 - A jail can draw the same screen. Only your phrase tells them apart, and only when you look for it. A Deny on the real one silences that session, but a jail that disconnects early can take its screen away before you can choose Deny, since Enter counts there only after a second without a key. If the Deny cannot be written, as on a full runtime directory, only the SSH agent filter or host command broker that showed the screen knows of it, so the other can ask again.
 - The phrase is spent once a jail has seen it: change it then. An approved `host-run` command can read the file.
 - The launcher checks that a jail cannot read the phrase file only when a session or a job starts. A session that already runs in the directory where you then write the file can read it. The check also misses a second path to the same file, such as the source of a bind mount like `/persist`.
@@ -88,6 +88,8 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - A read-only mount in a running jail is lost when a host program replaces the mounted file, as host `git config`, `git remote add` and `git push -u` do with `.git/config`. That jail can then write the file until it is restarted.
 - `.git/modules`, and worktrees, nested repositories and submodules created during a session, are not guarded.
 - A `core.hooksPath` or `include.path` that points into a jail-writable path is not guarded.
+- When `~/.config/git` is a symlink to a directory a jail can write, such as one in a dotfiles repository you start a session in or in `claude.jail.extraBindPaths`, that session can change the configuration host git uses, although the jail's mount at `~/.config/git` is read-only. A session that can write `~/.config` or that repository can also point `~/.config/git` elsewhere, and the next jail then gets that target read-only. A launch is refused for such a symlink only when `~/.config/git` itself lies in the session root.
+- A session started in `~/.config` can write the other host configuration there, and when `~/.config/git` does not exist it can create it and so choose the configuration that host git uses. No launch check refuses that.
 - Repositories below a launch directory that is not itself a repository are not guarded.
 - A signed local commit is not necessarily reviewed: sessions review a range before a push, an integration or a hand-over, and a run that ends early leaves unreviewed commits on the branch.
 - A `.git` that a child session's output directory holds at launch is guarded, but its content is the child's.
@@ -133,7 +135,22 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - Rows of a `host-run` or `jail-job` prompt that start with `»` are quoted text, such as the command, directory and reason.
 - A terminal prompt that fits starts with Allow selected, so Enter approves it once no key has arrived for a second. In a taller one Allow can be chosen only once the last row is on screen, and is then already selected, so an Enter meant to go on approves after a quiet second. Reaching the last row means the text was sent to the terminal, not that it was shown or read: with fast paging on a slow link, tmux can drop the pages in between. A prompt also takes over the terminal while you type in the F9 shell, so look at the screen before Enter.
 - The session's screen that a prompt can show is the one from when the prompt appeared.
+- A zenity dialog stays on screen after its request was cancelled, until you answer it or it times out. An approval of pushes or host commands answered then approves nothing, but `30 min` on a signature dialog still allows that key.
 - A terminal that attaches to a `claude-meta` session, sends Enter and disconnects within some tens of milliseconds can still answer a prompt open in a child's view (F12).
+
+## Away runs
+
+- The host cannot tell a force push from a fast-forward, so any process in a jail that a push approval covers can rewrite the approved branch. The journal under `claude-ssh-agent` records the old and new commit of each approved push. Protect the branch on the server.
+- A push approval is for the whole task, not for one child session: every child of the task can use it. Only instructions decide which commits go out.
+- A command approved ahead is matched by its exact text and directory, not by what it reads. Scripts, configuration and other files it reads can change after you approve.
+- A switch or deploy approved ahead activates as root what its branch holds when it runs, including what the sessions pushed after you approved, and you have not read it. The switch command that `/away` writes limits how many commits and which files may differ, not what they hold or what a changed `flake.lock` points to, and only instructions make the session use that command.
+- The command prompt adds `Builds and activates as root whatever that branch holds then, …` only when a command contains `nixos-rebuild` or `--sudo`. Quoting inside the command can avoid that, and other deploy tools do not add it, so a missing line proves nothing.
+- `/back` asks for the revoke from inside the jail, so a session can leave it out or delay it. The host enforces only the deadline, after which it approves no further push or command and cuts off a running push. The refusal of other logins, `host-run` commands and jobs lasts past it, until the revoke or a normal end of the session.
+- When the SSH agent filter of the session that asked for a push approval is killed, for example by the OOM killer, the approval stays on the host. Child sessions of the task that still run can push to the listed branches until the deadline, and their other logins stay refused until the next start of the meta session.
+- A revoke cuts off a running push too. Neither a revoke nor the deadline stops a command that has started.
+- An unlock dialog of `claude.jail.sshAgentUnlock` that was already open when you gave the push approval, from a program run without the unlock screen, can stay up until its timeout.
+- A server may still apply a push whose pack was sent in full before the revoke or the deadline.
+- Under an approval, the refusal of everything it does not list starts only once it is stored. A login, `host-run` or `jail-job start` in the instant after your yes can still open an ordinary prompt. Git signatures in `confirm` mode prompt as before.
 
 ## Sessions and the host shell
 
@@ -161,12 +178,12 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - Child sessions of a task make git signatures without a prompt, even when `claude.jail.sshAgentMode` says `confirm`. Only `off` holds for them.
 - A launch records only the path of the brief, so the brief can still change after you approve it.
 - A confirmed member repository gets folder trust, and all later child sessions of the task can read it.
-- The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, and the question about a push shows the remote's name, not its URL.
+- The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, or under a push approval the git relay, which checks a push's host, path, branch and count and refuses other logins. The question about a push shows the remote's name, not its URL.
 - Child sessions of one repository, also of different tasks, can all write the whole repository and its `.git`, so each can change the branches, worktrees and files of the others. Only instructions and one [guard hook](#guard-hooks) keep them apart.
 - A child of one task can plant code in the worktree of another task. The other child may then run it, commit it and sign it, and so expose the repositories that only the other task can read.
 - A jail gets the guards on a worktree's `commondir` and `config.worktree` when it starts. A jail already running when the worktree is made never gets them and can write both files until it ends.
 - The launch prompt names the other tasks that run in the repository when it opens, not one that starts while it is open.
-- Any child of the repository can move a task branch. Only the rules tell the child to push exactly the SHA you said yes to; nothing enforces it.
+- Any child of the repository can move a task branch. Only the rules tell the child to push exactly the SHA that was allowed; nothing enforces it.
 - A rebase before a push rewrites reviewed commits, and only instructions make sure the result is reviewed.
 - The fast-forward after a push changes files in your checkout.
 - Sessions of one repository share Claude Code's per-directory state and memory.
