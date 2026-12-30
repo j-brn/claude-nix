@@ -129,6 +129,7 @@ fn launch_config(base: &Path, home: &Path, tmux: &test_support::Tmux) -> serde_j
         "gatewayPort": 9,
         "gatewayDefault": false,
         "gatewayReport": false,
+        "gh": false,
         "env": { "JAIL_SET": "1" },
         "passEnv": ["JAIL_PASSED"],
         "extraBindPaths": [".local/share/extra"],

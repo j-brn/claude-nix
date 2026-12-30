@@ -523,6 +523,7 @@ mod tests {
             gateway_port: 18317,
             gateway_default: false,
             gateway_report: false,
+            gh: false,
             env: BTreeMap::from([
                 ("A".into(), "1".into()),
                 ("B".into(), "x y".into()),

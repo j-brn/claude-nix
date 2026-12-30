@@ -133,6 +133,34 @@ fn binds_only_the_report_of_the_gateway_state() {
 }
 
 #[test]
+fn binds_the_directory_of_the_gh_proxy_read_only() {
+    let mut f = Launch::new();
+    let dir = f.home.join(".local/state/claude-gh");
+
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+    assert!(!f.run_argv().join("\n").contains("claude-gh"));
+    assert!(!dir.exists());
+
+    f.config["gh"] = true.into();
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+    let argv = f.run_argv();
+
+    assert_eq!(
+        property(&argv, "BindReadOnlyPaths"),
+        format!(
+            "/nix {} {} {} {READ_ONLY_TAIL}",
+            f.read_only_binds(&[&f.repo]),
+            dir.display(),
+            f.paste_dir().display()
+        )
+    );
+    assert!(!property(&argv, "BindPaths").contains("claude-gh"));
+    assert!(checked(&argv).contains(&format!("{}:{}", numbers(&dir), dir.display())));
+    assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+}
+
+#[test]
 fn starts_without_a_report_directory_it_cannot_create() {
     let mut f = Launch::new();
     let state = f.home.join(".local/state");

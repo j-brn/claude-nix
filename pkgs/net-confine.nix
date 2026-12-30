@@ -133,6 +133,7 @@ in {
       home-manager.users.alice = { config, lib, ... }: {
         imports = [
           ../modules/net-options.nix
+          ../modules/home/gh.nix
           ../modules/home/mem-sync.nix
           (import ../modules/home/review.nix { claude-review-relay = null; })
           (import ../modules/home/gateway.nix {

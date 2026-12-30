@@ -106,6 +106,21 @@ let
     '')
   );
 
+  # GH_TOKEN only stops gh from asking for a login; the proxy on the socket replaces it.
+  gh = pkgs.writeShellApplication {
+    name = "gh";
+    runtimeEnv = {
+      GH_CONFIG_DIR = "${pkgs.writeTextDir "config.yml" ''
+        version: "1"
+        http_unix_socket: ${builtins.toJSON "${config.home.homeDirectory}/.local/state/claude-gh/sock"}
+      ''}";
+      GH_TOKEN = "github_pat_added_by_the_proxy_on_the_host";
+    };
+    text = ''
+      exec ${lib.getExe pkgs.gh} "$@"
+    '';
+  };
+
   jailConfig = {
     pasta = "/run/wrappers/bin/claude-pasta";
     socat = "${pkgs.socat}/bin/socat";
@@ -119,7 +134,7 @@ let
     knownHosts = "${jailKnownHosts}";
     claude = "${claudeWithLoop}/bin/claude";
     waitForRoute = "${waitForRoute}";
-    hostRunBin = "${p.host-run}/bin";
+    hostRunBin = "${if cfg.gh.enable then pkgs.symlinkJoin { name = "claude-session-bin"; paths = [ p.host-run gh ]; } else p.host-run}/bin";
     pythonBin = "${pkgs.linkFarm "claude-jail-python" { python3 = "${pkgs.python3}/bin/python3"; }}";
     zenity = "${pkgs.zenity}/bin/zenity";
     tmux = "${p.jail-tmux}/bin/tmux";
@@ -134,6 +149,7 @@ let
     httpsFetch = httpsFetchConfig;
     gatewayDefault = cfg.gateway.default;
     gatewayReport = cfg.gateway.watch.enable || cfg.gateway.stats.enable;
+    gh = cfg.gh.enable;
     inherit (cfg.jail) env passEnv sshAgentMode sshAgentUnlock unlockPhraseFile sshFetchMode hostExecMode promptMode promptTimeout;
     inherit (cfg) projectsDir;
     extraBindPaths = lib.unique cfg.jail.extraBindPaths;
@@ -231,6 +247,7 @@ in {
     ../net-options.nix
     (import ./agent-sweep.nix { inherit (p) agent-sweep; })
     (import ./gateway.nix { inherit (p) claude-gateway claude-gateway-stats claude-prices net-confine; })
+    ./gh.nix
     (import ./gitlab.nix { inherit (p) gitlab-mcp; })
     ./mem-sync.nix
     (import ./review.nix { inherit (p) claude-review-relay; })

@@ -1,0 +1,56 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+	}
+}
+
+# The upstream is written out for each host, so no request can take the token anywhere else.
+(api) {
+	@{args[0]} {
+		# TRACE asks a server to send the request back, token included.
+		method GET HEAD POST PUT PATCH DELETE
+		vars {http.request.hostport} {args[0]}
+		header !Upgrade
+	}
+	handle @{args[0]} {
+		reverse_proxy https://{args[0]} {
+			header_up Host {args[0]}
+			header_up Authorization "Bearer {file.{$CREDENTIALS_DIRECTORY}/token}"
+			transport http {
+				network_proxy none
+				tls_timeout 3s
+			}
+		}
+	}
+}
+
+http:// {
+	bind unix/{$STATE_DIRECTORY}/sock|0600
+
+	import api api.github.com
+	import api uploads.github.com
+
+	# Logs, artifacts and release files. Caddy's host matcher ignores case and the port, so the header is compared as sent.
+	@storage {
+		method GET
+		vars_regexp {http.request.hostport} ^(codeload[.]github[.]com|([a-z0-9-]+[.])+(githubusercontent[.]com|blob[.]core[.]windows[.]net))$
+		header !Upgrade
+	}
+	handle @storage {
+		reverse_proxy {http.request.host}:443 {
+			header_up Host {http.request.host}
+			header_up -Authorization
+			header_up -Cookie
+			transport http {
+				tls
+				tls_server_name {http.request.host}
+				network_proxy none
+				tls_timeout 3s
+			}
+		}
+	}
+	respond 404
+}

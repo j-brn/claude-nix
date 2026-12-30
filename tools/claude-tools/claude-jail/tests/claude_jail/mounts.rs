@@ -123,6 +123,7 @@ fn refuses_an_extra_path_at_a_path_the_jail_binds() {
             ".local/state/claude-gateway-limits",
             ".local/state/claude-gateway-limits",
         ),
+        (".local/state/claude-gh", ".local/state/claude-gh"),
         (".local/state/claude-paste", ".local/state/claude-paste"),
         (
             ".local/state/claude-review-tunnel",
@@ -223,6 +224,7 @@ fn refuses_a_bind_that_holds_the_phrase_file() {
             ".local/state/claude-gateway-report/phrase",
             ".local/state/claude-gateway-report",
         ),
+        (".local/state/claude-gh/phrase", ".local/state/claude-gh"),
         (
             ".local/state/claude-paste/phrase",
             ".local/state/claude-paste",
@@ -244,6 +246,7 @@ fn refuses_a_bind_that_holds_the_phrase_file() {
         fs::create_dir_all(f.home.join(".config/git")).unwrap();
         f.cwd = f.repo.clone();
         f.config["gatewayReport"] = serde_json::json!(true);
+        f.config["gh"] = serde_json::json!(true);
         f.config["unlockPhraseFile"] = serde_json::json!(file);
         f.set("CLAUDE_HOST_EXEC", Some("off"));
         f.set("CLAUDE_TASK_ROLE", Some("child"));

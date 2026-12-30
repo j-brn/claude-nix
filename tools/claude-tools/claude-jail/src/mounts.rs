@@ -64,11 +64,14 @@ impl Mounts {
             held.push((path, file));
         }
 
-        if config.gateway_report
-            && let Some((path, file)) = state_dir(home, "claude-gateway-report", warn)
-        {
-            read_only.push(path.clone());
-            held.push((path, file));
+        for (enabled, name) in [
+            (config.gateway_report, "claude-gateway-report"),
+            (config.gh, "claude-gh"),
+        ] {
+            if enabled && let Some((path, file)) = state_dir(home, name, warn) {
+                read_only.push(path.clone());
+                held.push((path, file));
+            }
         }
 
         if let Some((path, file)) = state_dir(home, "claude-paste", warn) {
@@ -215,9 +218,9 @@ fn home_entries(home: &Path, git_root: &Path) -> Vec<(PathBuf, File)> {
         .collect()
 }
 
-/// A directory where the host leaves files for the jails, such as the reports of the gateway or the
-/// images of `claude-paste-image`. A session starts without it when it cannot be created or is not a
-/// real directory.
+/// A directory where the host leaves something for the jails, such as the reports of the gateway or
+/// the images of `claude-paste-image`. A session starts without it when it cannot be created or is
+/// not a real directory.
 fn state_dir(home: &Path, name: &str, warn: bool) -> Option<(PathBuf, File)> {
     let dir = home.join(".local/state").join(name);
 

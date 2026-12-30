@@ -26,6 +26,7 @@ let
           claude.gateway = let on = hetznerKeyFile != null; in lib.recursiveUpdate { default = on; stats = { enable = on; push = if on then usagePush else null; }; watch.enable = on; } gateway;
           claude.memSync = lib.mkIf (hetznerKeyFile != null) { enable = true; hubUrl = "https://memory.example.com"; tokenFile = "/run/agenix/claude-mem-sync-token"; };
           claude.review = lib.mkIf (hetznerKeyFile != null) { enable = true; url = "https://review.example.com"; frameUrl = "https://review-frame.example.com"; tokenFile = "/run/agenix/claude-review-token"; };
+          claude.gh = lib.mkIf (hetznerKeyFile != null) { enable = true; tokenFile = "/run/agenix/github-token"; };
           claude.hetzner.keyFile = hetznerKeyFile;
           claude.jail = jail;
         };
@@ -143,6 +144,7 @@ let
   reviewUnit = alice.systemd.user.services.claude-review-tunnel.Service;
   memSyncPort = toString alice.claude.net.memSyncPort;
   memSyncUnit = alice.systemd.user.services.claude-mem-sync.Service;
+  ghUnit = alice.systemd.user.services.claude-gh.Service;
   routing = import ./profile/routing.nix;
   hetznerModels = (import ./lib/hetzner.nix).models;
   hetznerRoutes = [ routing.hetzner.main routing.hetzner.subagentDefault ] ++ lib.attrValues routing.hetzner.agents;
@@ -191,6 +193,7 @@ in
     grep -q '540 s, default No' "$orchestrator"
     grep -q 'at least 570 s' "$orchestrator"
     grep -q 'claude-gateway-report' ${claude.context}
+    grep -q 'claude-gh/sock' ${claude.context}
     grep -q 'at least 570 s' ${claude.skills.away}/SKILL.md
     if grep -rniE --include='*.md' '\b(fable|opus|sonnet|haiku)\b|claude-[a-z]+-[0-9]|GLM|Kolibri|Bienenelfe|Qwen' ${./profile}; then
       echo "a prose file under profile/ names a model" >&2
@@ -446,6 +449,17 @@ in
       ${lib.last (lib.splitString " " fixture.systemd.services.claude-egress.serviceConfig.ExecStart)}
     touch -- "$out"
   '';
+  # The namespaces give the test port 443, and an /etc/hosts and a certificate store that lead every host to its stand-in.
+  gh-proxy = pkgs.runCommand "claude-gh-proxy-checked" {
+    nativeBuildInputs = [ pkgs.bubblewrap pkgs.openssl pkgs.python3 ];
+  } ''
+    bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --die-with-parent \
+      --ro-bind /nix/store /nix/store --ro-bind /proc /proc --dev /dev --tmpfs /tmp --tmpfs /etc --tmpfs /home \
+      --setenv HOME /home/alice --setenv TMPDIR /tmp --chdir /tmp \
+      python3 -u ${./tools/gh-proxy.test.py} ${./modules/home/gh.Caddyfile} ${pkgs.writeText "claude-gh.json" (builtins.toJSON ghUnit)} \
+      ${alice.claude.internal.jailConfig.hostRunBin}/gh
+    touch -- "$out"
+  '';
   mem-sync-device-id = pkgs.runCommand "claude-mem-device-id-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
     ${pkgs.bash}/bin/bash ${./tools/claude-mem-device-id.test.sh} ${lib.getExe (pkgs.callPackage ./pkgs/claude-mem-device-id.nix { })}
     touch -- "$out"
@@ -484,19 +498,19 @@ in
         lib.concatMapStringsSep ", " (state: "watch ${lib.boolToString state.watch} stats ${lib.boolToString state.stats}") (lib.filter (state: !followsOptions state) gatewayStates)}";
     assert lib.assertMsg (plainAlice.systemd.user.services.claude-gateway.Service == plainGatewayService)
       "the gateway unit differs from the plain one although everything is off";
-    assert lib.assertMsg (hidesTokens alice [ "/run/agenix/claude-review-token" usagePush.tokenFile ]
+    assert lib.assertMsg (hidesTokens alice [ "/run/agenix/claude-review-token" "/run/agenix/github-token" usagePush.tokenFile ]
       && hidesTokens watchHost.home-manager.users.alice [ usagePush.tokenFile ]
-      && hidesTokens mismatchHost.home-manager.users.alice [ "/run/agenix/claude-review-token" ]
+      && hidesTokens mismatchHost.home-manager.users.alice [ "/run/agenix/claude-review-token" "/run/agenix/github-token" ]
       && lib.all (unit: unit.StateDirectoryMode == "0700" && unit.BindPaths == plainGatewayService.BindPaths)
         (map (name: alice.systemd.user.services.${name}.Service) [ "claude-gateway" "claude-gateway-watch" ])
       && alice.systemd.user.services.claude-gateway.Service.StateDirectory == "claude-gateway-usage"
       && alice.systemd.user.services.claude-gateway-watch.Service.StateDirectory == "claude-gateway-usage claude-gateway-report claude-gateway-limits"
       && statsAlice.systemd.user.services.claude-gateway.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths)
-      "the gateway or the watch unit hides other token files than those of the usage service and the review relay, or sees more or less of the statistics than it writes";
-    assert lib.assertMsg (statsUnit.InaccessiblePaths == plainGatewayService.InaccessiblePaths ++ [ "-/run/agenix/claude-review-token" "-/run/secrets/hetzner/inference-token" ]
+      "the gateway or the watch unit hides other token files than those of the usage service, the review relay and gh, or sees more or less of the statistics than it writes";
+    assert lib.assertMsg (statsUnit.InaccessiblePaths == plainGatewayService.InaccessiblePaths ++ [ "-/run/agenix/claude-review-token" "-/run/agenix/github-token" "-/run/secrets/hetzner/inference-token" ]
       && statsAlice.systemd.user.services.claude-gateway-stats.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths
       && mismatchHost.home-manager.users.alice.systemd.user.services.claude-gateway-stats.Service.InaccessiblePaths
-        == plainGatewayService.InaccessiblePaths ++ [ "-/run/agenix/claude-review-token" "-/run/agenix/hetzner-token" ])
+        == plainGatewayService.InaccessiblePaths ++ [ "-/run/agenix/claude-review-token" "-/run/agenix/github-token" "-/run/agenix/hetzner-token" ])
       "the statistics unit does not hide exactly the gateway's paths, less the push token, plus the Hetzner key file";
     assert lib.assertMsg (statsUnit.ProtectHome == "tmpfs"
       && !(statsUnit ? BindPaths) && statsUnit.TemporaryFileSystem == "/run:ro"
@@ -543,6 +557,27 @@ in
       "claude.net.memSyncPort is not in forwardTcp and userTcp";
     assert lib.assertMsg (alice.claude.internal.packages.claude-mem-marketplace.drvPath != plainAlice.claude.internal.packages.claude-mem-marketplace.drvPath)
       "claude.memSync does not change the claude-mem build";
+    assert lib.assertMsg (let
+        inherit (plainAlice.claude) internal settings;
+        mentionsGh = lib.any (lib.hasInfix "claude-gh");
+      in !(plainAlice.systemd.user.services ? claude-gh) && !internal.jailConfig.gh
+        && internal.jailConfig.hostRunBin == "${internal.packages.host-run}/bin"
+        && !lib.elem "Bash(gh *)" settings.permissions.allow && !lib.any (lib.hasPrefix "Bash(gh ") settings.permissions.deny
+        && !mentionsGh settings.autoMode.environment)
+      "without claude.gh there is a proxy unit, a bind, a wrapper, a permission or a note for the auto mode";
+    assert lib.assertMsg (alice.claude.internal.jailConfig.gh && lib.elem "Bash(gh *)" alice.claude.settings.permissions.allow
+      && lib.all (name: lib.elem "Bash(gh ${name} *)" alice.claude.settings.permissions.deny) [ "extension" "extensions" "ext" "copilot" "skill" "skills" ]
+      && lib.any (lib.hasInfix "claude-gh") alice.claude.settings.autoMode.environment)
+      "claude.gh does not switch on the bind, the permission, the denial of extensions, copilot and skills or the note for the auto mode";
+    assert lib.assertMsg (ghUnit.LoadCredential == "token:/run/agenix/github-token" && !lib.any (lib.hasInfix "github-token") (lib.toList ghUnit.ExecStart ++ ghUnit.Environment)
+      && ghUnit.StateDirectory == "claude-gh" && ghUnit.StateDirectoryMode == "0700" && ghUnit.UMask == "0077")
+      "claude.gh does not give the proxy its token as a credential only, or its directory is open to others";
+    assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " ghUnit.InaccessiblePaths)) (secretMasks ++ [ "-/dev/pts" "-/nix/var/nix/daemon-socket" ])
+      && ghUnit.TemporaryFileSystem == "/run:ro" && ghUnit.BindReadOnlyPaths == "-/run/systemd/resolve" && ghUnit.ProtectHome == "tmpfs"
+      && ghUnit.ProtectControlGroups && ghUnit.MemoryDenyWriteExecute)
+      "the gh proxy unit does not mask every secret directory, the core dumps, the journal, the terminals, the Nix daemon and the sockets below /run, or it can write control groups or executable memory";
+    assert lib.assertMsg (alice.claude.internal.jailConfig.forwardTcp == plainAlice.claude.internal.jailConfig.forwardTcp)
+      "claude.gh forwards another port into the jail";
     assert lib.assertMsg (reviewRelayHost.services.claude-review-relay.package == packages.claude-review-relay)
       "nixosModules.review-relay does not run this flake's claude-review-relay";
     assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-review-tunnel) && !(lib.elem "CLAUDE_REVIEW" plainAlice.claude.jail.passEnv)
@@ -557,7 +592,7 @@ in
     assert lib.assertMsg (reviewUnit.LoadCredential == "token:/run/agenix/claude-review-token" && lib.hasInfix " --token-file %d/token " (toString reviewUnit.ExecStart))
       "claude.review does not give the tunnel unit its token as a credential";
     assert lib.assertMsg (lib.all (name: alice.systemd.user.services.${name}.Service.LimitCORE == 0)
-        [ "claude-gateway" "claude-gateway-watch" "claude-gateway-stats" "claude-mem-sync" "claude-gitlab-mcp" "claude-review-tunnel" ])
+        [ "claude-gateway" "claude-gateway-watch" "claude-gateway-stats" "claude-mem-sync" "claude-gitlab-mcp" "claude-review-tunnel" "claude-gh" ])
       "a unit that holds a token can write a core dump, which holds it";
     assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " reviewUnit.InaccessiblePaths)) secretMasks)
       "the review tunnel unit does not mask every secret directory, the core dumps and the journal";
