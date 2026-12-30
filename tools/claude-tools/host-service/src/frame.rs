@@ -8,5 +8,7 @@ pub const STDOUT: u8 = b'o';
 pub const STDERR: u8 = b'e';
 /// Frame tag for the exit code, a big-endian i32 that ends the reply.
 pub const EXIT: u8 = b'x';
-/// Reply of the git read relay that sends its client to the prompt route instead.
+/// Reply of the git relay that sends its client to the prompt route instead.
 pub const DECLINED: u8 = b'd';
+/// The first argument to the git relay of a request to approve pushes in advance or to revoke that.
+pub const PUSH_GRANT: &str = "--push-grant";

@@ -14,6 +14,7 @@ use host_service::{Server, boottime, gone};
 use sha2::{Digest, Sha256};
 
 use crate::agent::{Kind, announces_forwarding, classify, login_name, sign_request};
+use crate::grant::Grants;
 use crate::peer;
 use crate::unlock::Screen;
 use crate::unlocking::Unlocking;
@@ -24,7 +25,7 @@ pub(crate) const REQUEST_IDENTITIES: u8 = 11;
 const SIGN_REQUEST: u8 = 13;
 const WINDOW_BUTTON: &str = "--extra-button=Allow for 30 min";
 // A row zenity wrapped would read as a row of its own.
-const NO_WRAP: &str = "--no-wrap";
+pub(crate) const NO_WRAP: &str = "--no-wrap";
 // Counted on the boot clock, so a closed lid does not stretch the window.
 const WINDOW_LENGTH: Duration = Duration::from_secs(30 * 60);
 // After a wait for the vault: enough to read a question that shows up to 1.5 s late, and less than
@@ -45,6 +46,8 @@ pub(crate) enum Decision {
     KeySeen,
     NoKeys,
     Deadline,
+    Away,
+    Empty,
 }
 
 impl Decision {
@@ -62,6 +65,8 @@ impl Decision {
             Self::KeySeen => "key-seen",
             Self::NoKeys => "no-keys",
             Self::Deadline => "deadline",
+            Self::Away => "away",
+            Self::Empty => "empty",
         }
     }
 }
@@ -79,6 +84,7 @@ pub(crate) struct Filter {
     pub(crate) unlock_timeout: Duration,
     pub(crate) screen: Option<Screen>,
     pub(crate) unlocking: Mutex<Unlocking>,
+    pub(crate) grants: Option<Grants>,
 }
 
 impl Filter {
@@ -92,6 +98,11 @@ impl Filter {
             self.unit,
             decision.as_str()
         );
+    }
+
+    /// Whether pushes were approved in advance, for a user who is away and answers no prompt.
+    pub(crate) fn is_away(&self) -> bool {
+        self.grants.as_ref().is_some_and(Grants::is_present)
     }
 
     fn refuse(&self, mut conn: &UnixStream, kind: &str, detail: &str) {
@@ -160,6 +171,7 @@ impl Filter {
 
                 self.ask(conn, Some(key), &text, time)
             }
+            (Kind::Login(_), _) if self.is_away() => Decision::Away,
             (Kind::Login(host), user) => match self.login_purpose(conn, user, host) {
                 Some(purpose) => self.ask(conn, None, &format!("{place} {purpose}"), time),
                 None => Decision::Refused,
@@ -400,6 +412,7 @@ mod tests {
             unlock_timeout: Duration::ZERO,
             screen: None,
             unlocking: Mutex::default(),
+            grants: None,
         }
     }
 

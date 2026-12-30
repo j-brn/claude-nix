@@ -90,8 +90,9 @@ impl Prompt {
 
     /// Asks like [`Prompt::ask_until`] a question that has to be readable to its end. A prompt in
     /// tmux scrolls and takes a yes only at the end, but a dialog may be cut off by the screen, so
-    /// for a `text` of more than 35 lines there is none, and the answer is [`Answer::NoTerminal`]
-    /// where only a dialog could ask. The caller keeps the lines short enough for a dialog.
+    /// for a `text` of more than 35 lines there is none. Where only a dialog could ask, the answer
+    /// is [`Answer::NoTerminal`] then, and also without a display. The caller keeps the lines short
+    /// enough for a dialog.
     pub fn ask_whole(
         &self,
         deadline: Instant,
@@ -99,9 +100,9 @@ impl Prompt {
         text: &str,
         alive: &dyn Fn() -> bool,
     ) -> Answer {
-        let fits_dialog = text.lines().count() <= DIALOG_ROWS;
+        let allows_dialog = has_display() && text.lines().count() <= DIALOG_ROWS;
 
-        self.question(deadline, options, text, alive, fits_dialog)
+        self.question(deadline, options, text, alive, allows_dialog)
     }
 
     fn question(
@@ -110,7 +111,7 @@ impl Prompt {
         options: &[&str],
         text: &str,
         alive: &dyn Fn() -> bool,
-        fits_dialog: bool,
+        allows_dialog: bool,
     ) -> Answer {
         // One question per prompt, so a flood of requests cannot stack up in the pane's queue.
         if self.open.swap(true, Ordering::SeqCst) {
@@ -136,7 +137,7 @@ impl Prompt {
                 _ => Answer::Denied,
             },
             Some(Err(answer)) => answer,
-            None if fits_dialog => self.confirm(&options, text, deadline),
+            None if allows_dialog => self.confirm(&options, text, deadline),
             None => Answer::NoTerminal,
         };
 
@@ -386,11 +387,7 @@ impl Prompt {
     }
 
     fn run(&self, mut command: Command, deadline: Instant) -> Option<(ExitStatus, Vec<u8>)> {
-        let display = ["WAYLAND_DISPLAY", "DISPLAY"]
-            .iter()
-            .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()));
-
-        if !display {
+        if !has_display() {
             return None;
         }
 
@@ -400,6 +397,12 @@ impl Prompt {
             OUTPUT_LIMIT,
         )
     }
+}
+
+fn has_display() -> bool {
+    ["WAYLAND_DISPLAY", "DISPLAY"]
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 #[cfg(test)]

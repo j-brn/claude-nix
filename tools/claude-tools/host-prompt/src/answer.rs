@@ -15,9 +15,9 @@ pub enum Answer {
     Refused,
     /// The question ran out of time without a terminal it could be answered on: none was attached
     /// in time, tmux did not tell whether another prompt could cover it there, or the terminal that
-    /// showed it had left. Or the question was too long for the dialog that had to take the place of
-    /// a terminal, see [`Prompt::ask_whole`](crate::Prompt::ask_whole). The user has not decided
-    /// anything.
+    /// showed it had left. Or the question had to be shown whole, and the dialog in place of a
+    /// terminal would cut it off or had no display, see
+    /// [`Prompt::ask_whole`](crate::Prompt::ask_whole). The user has not decided anything.
     NoTerminal,
 }
 

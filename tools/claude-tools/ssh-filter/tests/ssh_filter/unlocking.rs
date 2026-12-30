@@ -11,8 +11,8 @@ use nix::sys::socket::{MsgFlags, recv};
 use test_support::{WAIT, wait_until};
 
 use crate::fixture::{
-    Filter, PHRASE, SIGN_RESPONSE, UNIT, git_signature, in_terminal, listing, read_reply, string,
-    with_phrase,
+    Filter, PHRASE, SIGN_RESPONSE, UNIT, git_login, git_signature, in_terminal, listing,
+    read_reply, sign, string, with_phrase, with_push_grant,
 };
 
 const TRIED: &str = "stdin 0 0";
@@ -92,6 +92,89 @@ fn ask_signature(f: &Filter, conn: &mut UnixStream) -> Vec<String> {
     assert_eq!(read_reply(conn)[0], SIGN_RESPONSE);
 
     question
+}
+
+#[test]
+fn locked_agent_answers_at_once_and_starts_no_unlock_under_a_push_grant() {
+    for screen in [false, true] {
+        let mut file = None;
+        let f = Filter::spawn("confirm", "/repo", Some("45"), |command, tmux, sockets| {
+            if screen {
+                with_phrase(command, tmux, sockets);
+            }
+
+            file = Some(with_push_grant(command, sockets));
+        });
+
+        f.set_keys(&[0]);
+        fs::write(file.unwrap(), "1\n").unwrap();
+
+        let mut conn = f.send_listing();
+
+        assert!(is_answered(&conn, Duration::from_secs(5)));
+        assert_eq!(read_reply(&mut conn), listing(0));
+        conn.write_all(&string(&sign(&git_login(), b""))).unwrap();
+        assert!(is_answered(&conn, Duration::from_secs(5)));
+        assert_eq!(read_reply(&mut conn), [5]);
+        // Long enough for a program or a screen that the listing started to show.
+        thread::sleep(Duration::from_secs(1));
+        assert!(f.launches().is_empty());
+        assert_eq!(f.tmux.showings(), 0);
+        assert!(f.zenity.prompts().is_empty());
+    }
+}
+
+#[test]
+fn push_grant_ends_a_running_wait_before_its_screen_opens() {
+    for screen in [false, true] {
+        let mut file = None;
+        let f = Filter::spawn("confirm", "/repo", Some("45"), |command, tmux, sockets| {
+            if screen {
+                with_phrase(command, tmux, sockets);
+            }
+
+            file = Some(with_push_grant(command, sockets));
+        });
+        let grant = || fs::write(file.as_ref().unwrap(), "1\n").unwrap();
+        let mut conn = if screen {
+            list_during_a_question(&f, grant)
+        } else {
+            f.set_keys(&[0]);
+
+            let conn = f.send_listing();
+
+            assert!(wait_until(|| f.launches() == ["0"], WAIT));
+            grant();
+
+            conn
+        };
+
+        assert!(is_answered(&conn, Duration::from_secs(5)));
+        assert_eq!(read_reply(&mut conn), listing(0));
+        // Long enough for the next try of a screen.
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(f.tmux.showings(), usize::from(screen));
+        assert_eq!(f.launches().len(), 1);
+    }
+}
+
+#[test]
+fn push_grant_takes_down_the_screen_of_a_running_wait() {
+    let mut file = None;
+    let f = Filter::spawn("confirm", "/repo", Some("45"), |command, tmux, sockets| {
+        with_phrase(command, tmux, sockets);
+        file = Some(with_push_grant(command, sockets));
+    });
+
+    f.set_keys(&[0]);
+
+    let mut conn = f.send_listing();
+    let (mut screen, _) = f.tmux.question();
+
+    fs::write(file.unwrap(), "1\n").unwrap();
+    request_ended(&mut screen);
+    assert!(is_answered(&conn, Duration::from_secs(5)));
+    assert_eq!(read_reply(&mut conn), listing(0));
 }
 
 #[test]

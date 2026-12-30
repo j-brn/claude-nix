@@ -18,7 +18,7 @@ pub mod task;
 pub use arguments::absolute;
 pub use ascii::{json_string, printable, wrap_words};
 pub use clock::boottime;
-pub use frame::{DECLINED, EXIT, NOT_RUN, STDERR, STDOUT};
+pub use frame::{DECLINED, EXIT, NOT_RUN, PUSH_GRANT, STDERR, STDOUT};
 pub use held_path::{is_repository, open_held, open_regular};
 pub use process::{LD_COPY_PREFIX, close_inherited, drop_ld, set_aside_ld, wait, without_ld};
 pub use socket::{Server, accept, gone, listen, remove_socket, shutdown_signals, spawn};

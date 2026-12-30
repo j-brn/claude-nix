@@ -1,30 +1,50 @@
 //! `GIT_SSH_COMMAND` in a Claude jail: hands git's ssh arguments, `GIT_PROTOCOL` and its stdin,
-//! stdout and stderr to the read relay at `CLAUDE_SSH_FETCH_SOCK` and exits with the status of
-//! the ssh the relay ran. When the relay declines or cannot be reached it runs `ssh` from `PATH`
-//! with the same arguments.
+//! stdout and stderr to the git relay at `CLAUDE_SSH_FETCH_SOCK` and exits with the status of the
+//! ssh the relay ran. When the relay declines or cannot be reached it runs `ssh` from `PATH` with
+//! the same arguments.
+//!
+//! `claude-git-ssh --push-grant request <minutes> (<host> <path> <branch> <pushes>)...` asks the
+//! user to approve pushes in advance, and `--push-grant revoke` ends that. Exit status: 0 approved
+//! or revoked, 1 denied, 2 malformed or not possible from this session, 3 undecided. 1 also stands
+//! for a grant that exists already, was revoked meanwhile or cannot be written or revoked.
 
 use std::env;
 use std::ffi::OsString;
-use std::io::{IoSlice, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{self, Command};
 
-use host_service::{DECLINED, EXIT};
+use host_service::{DECLINED, EXIT, PUSH_GRANT};
 use nix::sys::socket::{ControlMessage, MsgFlags, sendmsg};
 
 enum Reply {
     Declined,
-    Exit(i32),
+    Exit(i32, String),
+    // A relay that ends without an answer may have run ssh on this stdio already.
+    Lost,
 }
 
 fn main() {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let control = args.first().is_some_and(|arg| arg == PUSH_GRANT);
 
     match relay(&args) {
-        Some(Reply::Exit(code)) => process::exit(code),
+        Some(Reply::Exit(code, said)) => {
+            if !said.is_empty() {
+                // Without a stderr the exit code is all that is left to say.
+                let _ = writeln!(io::stderr(), "{said}");
+            }
+
+            process::exit(code)
+        }
+        _ if control => {
+            eprintln!("claude-git-ssh: the git relay did not answer; no push can be approved here");
+            process::exit(2);
+        }
+        Some(Reply::Lost) => process::exit(255),
         Some(Reply::Declined) | None => {
             let e = Command::new("ssh").args(&args).exec();
 
@@ -58,14 +78,28 @@ fn relay(args: &[OsString]) -> Option<Reply> {
 
     conn.write_all(&message[sent..]).ok()?;
 
-    let mut reply = [0; 5];
+    Some(answer(&mut conn).unwrap_or(Reply::Lost))
+}
 
-    // A relay that ends without an answer may have run ssh on this stdio already.
-    Some(match conn.read_exact(&mut reply[..1]) {
-        Ok(()) if reply[0] == DECLINED => Reply::Declined,
-        Ok(()) if reply[0] == EXIT && conn.read_exact(&mut reply[1..]).is_ok() => Reply::Exit(
-            i32::from_be_bytes(reply[1..].try_into().expect("four bytes")),
-        ),
-        _ => Reply::Exit(255),
-    })
+fn answer(conn: &mut UnixStream) -> io::Result<Reply> {
+    let mut tag = [0];
+    let mut code = [0; 4];
+    let mut said = String::new();
+
+    conn.read_exact(&mut tag)?;
+
+    if tag == [DECLINED] {
+        return Ok(Reply::Declined);
+    }
+
+    conn.read_exact(&mut code)?;
+
+    if tag != [EXIT] {
+        return Ok(Reply::Lost);
+    }
+
+    // The status counts even when the message is cut off.
+    let _ = conn.read_to_string(&mut said);
+
+    Ok(Reply::Exit(i32::from_be_bytes(code), said))
 }

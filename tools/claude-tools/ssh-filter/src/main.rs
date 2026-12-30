@@ -1,12 +1,11 @@
-//! The SSH agent filter between a Claude jail and the host's agent, with the read relay for git
+//! The SSH agent filter between a Claude jail and the host's agent, with the relay for git
 //! over SSH. `ssh-filter prompt <socket>` is the program a tmux prompt session runs.
 
 mod agent;
+mod control;
 mod filter;
-#[cfg_attr(not(test), expect(dead_code, reason = "the relay does not use it yet"))]
 mod grant;
 mod peer;
-#[expect(dead_code, reason = "the relay does not use it yet")]
 mod push;
 mod relay;
 mod unlock;
@@ -20,7 +19,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use std::{env, fs, process};
+use std::{env, fs, mem, process};
 
 use clap::ValueEnum;
 use clap::builder::{PathBufValueParser, TypedValueParser};
@@ -28,6 +27,7 @@ use host_prompt::{Prompt, Silence};
 use host_service::absolute;
 
 use filter::{Filter, known_hosts};
+use grant::Grants;
 use relay::Relay;
 use unlock::Screen;
 
@@ -86,7 +86,7 @@ struct Cli {
     /// shows. Given, it states that the unlock program reads a password from stdin.
     #[arg(long, requires = "unlock", value_parser = PathBufValueParser::new().try_map(absolute))]
     unlock_phrase: Option<PathBuf>,
-    /// The socket of the read relay for git over SSH; without it there is no relay.
+    /// The socket of the git relay; without it there is no relay.
     #[arg(long, requires = "ssh", requires = "ssh_config")]
     relay: Option<PathBuf>,
     /// The ssh binary the relay runs, used as given.
@@ -95,6 +95,13 @@ struct Cli {
     /// The jail's ssh config, which the relay passes to ssh as `-F`.
     #[arg(long, requires = "relay", value_parser = PathBufValueParser::new().try_map(absolute))]
     ssh_config: Option<PathBuf>,
+    /// The file with the pushes approved in advance. While it exists, the relay serves those, and
+    /// every other push and login is refused without a prompt.
+    #[arg(long, value_parser = PathBufValueParser::new().try_map(absolute))]
+    push_grant: Option<PathBuf>,
+    /// The session may ask for that approval and revoke it. The file goes at start and at the end.
+    #[arg(long, requires = "push_grant")]
+    push_grant_owner: bool,
     mode: Mode,
     listen: PathBuf,
     upstream: PathBuf,
@@ -140,6 +147,7 @@ fn main() {
         unlock_timeout: Duration::from_secs(args.prompt_timeout.get().into()),
         screen,
         unlocking: Mutex::default(),
+        grants: args.push_grant.map(Grants::new),
     };
 
     let filter: &'static Filter = Box::leak(Box::new(filter));
@@ -148,12 +156,31 @@ fn main() {
             filter,
             ssh: args.ssh.expect("clap requires it"),
             config: args.ssh_config.expect("clap requires it"),
+            owner: args.push_grant_owner,
+            revokes: Mutex::default(),
         };
 
         (&*Box::leak(Box::new(relay)), path)
     });
 
-    if let Err(e) = serve(filter, &args.listen, relay) {
+    let remove_grant = || match &filter.grants {
+        Some(grants) if args.push_grant_owner => grants
+            .remove()
+            .map_err(|e| io::Error::other(format!("cannot remove the push grant: {e}"))),
+        _ => Ok(()),
+    };
+    let served = remove_grant().and_then(|()| {
+        let served = serve(filter, &args.listen, relay);
+
+        if let Some((relay, _)) = relay {
+            // Held until the process exits, so that a request answered meanwhile leaves no grant.
+            mem::forget(relay.cancel());
+        }
+
+        remove_grant().and(served)
+    });
+
+    if let Err(e) = served {
         eprintln!("ssh-filter: {e}");
         process::exit(1);
     }

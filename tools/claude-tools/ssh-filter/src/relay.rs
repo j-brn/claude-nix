@@ -1,5 +1,7 @@
-//! Git-over-SSH read relay. Request: u32 BE length, NUL-ended `GIT_PROTOCOL` and arguments,
-//! fds 0-2 as `SCM_RIGHTS`. Reply: [`DECLINED`], or [`EXIT`] and the ssh status as i32 BE.
+//! Git-over-SSH relay for reads and for pushes approved in advance. Request: u32 BE length,
+//! NUL-ended `GIT_PROTOCOL` and arguments, fds 0-2 as `SCM_RIGHTS`. Reply: [`DECLINED`], or
+//! [`EXIT`], the exit status as i32 BE and up to the end of the stream a message for stderr.
+//! With [`PUSH_GRANT`] as the first argument the others are a request about those approvals.
 
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -7,10 +9,12 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::str::FromStr;
+use std::sync::Mutex;
 use std::time::Duration;
 use std::{io, mem, str, thread};
 
-use host_service::{DECLINED, EXIT, Server, close_inherited};
+use host_service::{DECLINED, EXIT, PUSH_GRANT, Server, close_inherited};
 use nix::errno::Errno;
 use nix::libc;
 use nix::sys::prctl::set_pdeathsig;
@@ -22,6 +26,7 @@ use crate::filter::{Decision, Filter, REQUEST_IDENTITIES, clean};
 
 const MAX_REQUEST: usize = 16 << 10;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const NOT_APPROVED: &str = "away: not approved; /back ends this";
 const CHILD_POLL: Duration = Duration::from_millis(50);
 const SSH_OPTIONS: [&str; 19] = [
     "-T",
@@ -45,21 +50,41 @@ const SSH_OPTIONS: [&str; 19] = [
     "ServerAliveInterval=30",
 ];
 
-/// A read the relay runs: `git-upload-pack '<path>'` as `git@<host>`.
-struct Fetch<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Service {
+    Read,
+    Push,
+}
+
+/// What the relay runs as `git@<host>`: `git-upload-pack` or `git-receive-pack` on `path`.
+pub(crate) struct Remote<'a> {
+    service: Service,
     host: &'a str,
     port: Option<u16>,
-    path: &'a str,
+    /// The host as the known hosts name it, with a port other than 22.
+    pub(crate) known: String,
+    pub(crate) path: &'a str,
     send_env: bool,
 }
 
-/// The read in git's ssh arguments `args` with `GIT_PROTOCOL` value `protocol`, or `None` when
-/// it is anything but a plain protocol 2 `git-upload-pack` as `git` of a host listed in `hosts`.
+impl Remote<'_> {
+    pub(crate) fn address(&self) -> String {
+        format!(
+            "{}:{}",
+            clean(self.host.as_bytes()),
+            self.port.unwrap_or(22)
+        )
+    }
+}
+
+/// The read or push in git's ssh arguments `args` with `GIT_PROTOCOL` value `protocol`, or `None`
+/// when it is anything but a plain protocol 2 `git-upload-pack` or a `git-receive-pack`, as `git` of
+/// a host listed in `hosts`.
 fn parse<'a>(
     mut args: &[&'a str],
     protocol: &str,
     hosts: &[(Vec<u8>, String)],
-) -> Option<Fetch<'a>> {
+) -> Option<Remote<'a>> {
     let send_env = if let ["-o", "SendEnv=GIT_PROTOCOL", rest @ ..] = args {
         args = rest;
         true
@@ -73,7 +98,7 @@ fn parse<'a>(
 
     let port = if let ["-p", port, rest @ ..] = args {
         args = rest;
-        Some(port_number(port)?)
+        Some(number(port).filter(|&port| port != 0)?)
     } else {
         None
     };
@@ -81,9 +106,12 @@ fn parse<'a>(
         return None;
     };
     let host = destination.strip_prefix("git@")?;
-    let path = command
-        .strip_prefix("git-upload-pack '")?
-        .strip_suffix('\'')?;
+    let (program, path) = command.strip_suffix('\'')?.split_once(" '")?;
+    let service = match program {
+        "git-upload-pack" if protocol == "version=2" => Service::Read,
+        "git-receive-pack" => Service::Push,
+        _ => return None,
+    };
     let known = match port {
         None | Some(22) => host.to_owned(),
         Some(port) => format!("[{host}]:{port}"),
@@ -97,15 +125,13 @@ fn parse<'a>(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
 
-    (protocol == "version=2"
-        && host_ok
-        && is_path(path)
-        && hosts.iter().any(|(_, name)| *name == known))
-    .then_some(Fetch {
+    (host_ok && is_path(path) && hosts.iter().any(|(_, name)| *name == known)).then_some(Remote {
+        service,
         host,
         port,
+        known,
         path,
-        send_env,
+        send_env: send_env && service == Service::Read,
     })
 }
 
@@ -118,12 +144,11 @@ pub(crate) fn is_path(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
 }
 
-fn port_number(port: &str) -> Option<u16> {
-    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-
-    port.parse().ok().filter(|&port| port != 0)
+/// The number `text` holds in ASCII digits, without a sign.
+pub(crate) fn number<N: FromStr>(text: &str) -> Option<N> {
+    text.parse()
+        .ok()
+        .filter(|_| text.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The relay listener of a filter: runs the ssh binary `ssh` with the jail ssh config `config`.
@@ -131,34 +156,42 @@ pub(crate) struct Relay {
     pub(crate) filter: &'static Filter,
     pub(crate) ssh: PathBuf,
     pub(crate) config: PathBuf,
+    /// Whether the session may ask for pushes to be approved.
+    pub(crate) owner: bool,
+    /// How often the session revoked, held locked while a grant is written or removed.
+    pub(crate) revokes: Mutex<u64>,
 }
 
 impl Relay {
-    fn command(&self, fetch: &Fetch, stdio: [OwnedFd; 3]) -> Command {
+    fn command(&self, remote: &Remote, stdio: [Stdio; 3]) -> Command {
         let mut command = Command::new(&self.ssh);
         let [stdin, stdout, stderr] = stdio;
+        let program = match remote.service {
+            Service::Read => "git-upload-pack",
+            Service::Push => "git-receive-pack",
+        };
 
         command.arg("-F").arg(&self.config).args(SSH_OPTIONS);
 
-        if fetch.send_env {
+        if remote.send_env {
             command.args(["-o", "SendEnv=GIT_PROTOCOL"]);
         }
 
-        if let Some(port) = fetch.port {
+        if let Some(port) = remote.port {
             command.arg("-p").arg(port.to_string());
         }
 
         command
             .arg("--")
-            .arg(format!("git@{}", fetch.host))
-            .arg(format!("git-upload-pack '{}'", fetch.path))
+            .arg(format!("git@{}", remote.host))
+            .arg(format!("{program} '{}'", remote.path))
             .env_clear()
             .env("SSH_AUTH_SOCK", &self.filter.upstream)
-            .stdin(Stdio::from(stdin))
-            .stdout(Stdio::from(stdout))
-            .stderr(Stdio::from(stderr));
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr);
 
-        if fetch.send_env {
+        if remote.send_env {
             command.env("GIT_PROTOCOL", "version=2");
         }
 
@@ -184,7 +217,46 @@ impl Relay {
         command
     }
 
-    fn refuse(&self, mut conn: &UnixStream, args: &[&str]) {
+    /// Fails with the status for the client when ssh cannot be started.
+    pub(crate) fn start(&self, remote: &Remote, stdio: [Stdio; 3]) -> Result<Child, i32> {
+        let spawned = self.command(remote, stdio).spawn();
+        let decision = if spawned.is_ok() {
+            Decision::Allowed
+        } else {
+            Decision::SpawnFailed
+        };
+
+        // Which push it is, and whether it is approved, shows only once ssh runs.
+        let kind = match remote.service {
+            Service::Read => "relay",
+            Service::Push => "push-login",
+        };
+
+        self.filter.note(
+            kind,
+            &remote.address(),
+            &clean(remote.path.as_bytes()),
+            decision,
+        );
+
+        spawned.map_err(|_| 255)
+    }
+
+    // `None` once the client has left.
+    fn read(&'static self, conn: &UnixStream, remote: &Remote, stdio: [Stdio; 3]) -> Option<i32> {
+        self.filter.identities(conn, &[REQUEST_IDENTITIES]);
+
+        if left(conn) {
+            return None;
+        }
+
+        match self.start(remote, stdio) {
+            Ok(child) => wait(conn, child, || Ok(())).ok(),
+            Err(status) => Some(status),
+        }
+    }
+
+    fn refuse(&self, conn: &UnixStream, args: &[&str]) {
         let field = |back: usize| {
             args.len()
                 .checked_sub(back)
@@ -195,10 +267,20 @@ impl Relay {
             None => field(2),
         };
 
-        self.filter
-            .note("relay", &destination, &field(1), Decision::Refused);
-        // A client that already left needs no answer.
-        let _ = conn.write_all(&[DECLINED]);
+        self.turn_away(conn, &destination, &field(1));
+    }
+
+    // A declined client runs its own ssh, whose login prompts. While the user is away none does.
+    fn turn_away(&self, mut conn: &UnixStream, detail: &str, command: &str) {
+        if self.filter.is_away() {
+            self.filter.note("relay", detail, command, Decision::Away);
+            answer(conn, 1, NOT_APPROVED);
+        } else {
+            self.filter
+                .note("relay", detail, command, Decision::Refused);
+            // A client that already left needs no answer.
+            let _ = conn.write_all(&[DECLINED]);
+        }
     }
 }
 
@@ -225,57 +307,42 @@ impl Server for Relay {
         let (protocol, args) = fields
             .split_first()
             .expect("split yields one field at least");
-        let (Ok(stdio), Some(fetch)) = (
+
+        if let [PUSH_GRANT, request @ ..] = args {
+            let (status, said) = self.control(&conn, request);
+
+            answer(&conn, status, &said);
+            return;
+        }
+
+        let (Ok(stdio), Some(remote)) = (
             <[OwnedFd; 3]>::try_from(fds),
             parse(args, protocol, &self.filter.hosts),
         ) else {
             self.refuse(&conn, args);
             return;
         };
-
-        self.filter.identities(&conn, &[REQUEST_IDENTITIES]);
-
-        if left(&conn) {
-            return;
-        }
-
-        let mut command = self.command(&fetch, stdio);
-        let spawned = command.spawn();
-        let detail = format!(
-            "{}:{}",
-            clean(fetch.host.as_bytes()),
-            fetch.port.unwrap_or(22)
-        );
-        let path = clean(fetch.path.as_bytes());
-
-        drop(command);
-
-        let code = match spawned {
-            Ok(child) => {
-                self.filter.note("relay", &detail, &path, Decision::Allowed);
-
-                let Some(code) = wait(&conn, child) else {
+        let answered = match remote.service {
+            Service::Read => self
+                .read(&conn, &remote, stdio.map(Stdio::from))
+                .map(|status| (status, "")),
+            Service::Push => {
+                let Some(grants) = self.filter.grants.as_ref().filter(|g| g.is_present()) else {
+                    self.refuse(&conn, args);
                     return;
                 };
 
-                code
-            }
-            Err(_) => {
-                self.filter
-                    .note("relay", &detail, &path, Decision::SpawnFailed);
-                255
+                self.push(&conn, &remote, grants, stdio)
             }
         };
 
-        // A client that already left needs no answer.
-        let _ = (&conn).write_all(&[&[EXIT][..], &code.to_be_bytes()].concat());
+        if let Some((status, said)) = answered {
+            answer(&conn, status, said);
+        }
     }
 
     fn overloaded(&self, conn: UnixStream) {
-        self.filter
-            .note("relay", "connections", "-", Decision::Refused);
-        // A client that already left needs no answer.
-        let _ = (&conn).write_all(&[DECLINED]);
+        self.turn_away(&conn, "connections", "-");
     }
 
     fn spawn_failed(&self, e: &io::Error) {
@@ -283,9 +350,14 @@ impl Server for Relay {
     }
 }
 
-// The client never sends anything after its request, and a peek alone would take unread data
-// for a client still there.
-fn left(conn: &UnixStream) -> bool {
+fn answer(mut conn: &UnixStream, status: i32, said: &str) {
+    // A client that already left needs no answer.
+    let _ = conn.write_all(&[&[EXIT][..], &status.to_be_bytes(), said.as_bytes()].concat());
+}
+
+/// Whether the client of `conn` has left. It never sends anything after its request, and a peek
+/// alone would take unread data for a client still there.
+pub(crate) fn left(conn: &UnixStream) -> bool {
     let peeked = recv(
         conn.as_raw_fd(),
         &mut [0; 1],
@@ -295,26 +367,45 @@ fn left(conn: &UnixStream) -> bool {
     !matches!(peeked, Err(Errno::EAGAIN))
 }
 
-fn wait(conn: &UnixStream, mut child: Child) -> Option<i32> {
+/// The exit status of `child` once it ends.
+///
+/// # Errors
+///
+/// Fails after killing `child`: with [`ConnectionAborted`] because the client of `conn` has left, or
+/// with the error of `check`.
+///
+/// [`ConnectionAborted`]: io::ErrorKind::ConnectionAborted
+pub(crate) fn wait(
+    conn: &UnixStream,
+    mut child: Child,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<i32> {
     loop {
-        match child.try_wait() {
+        let goes_on = match child.try_wait() {
             Ok(Some(status)) => {
-                return Some(
-                    status
-                        .code()
-                        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
-                );
+                return Ok(status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
             }
-            Ok(None) if !left(conn) => thread::sleep(CHILD_POLL),
-            _ => {
-                // A child that exited meanwhile fails the kill, and wait() then only reaps it.
-                let _ = child.kill();
-                let _ = child.wait();
+            Ok(None) if left(conn) => Err(io::ErrorKind::ConnectionAborted.into()),
+            Ok(None) => check(),
+            Err(e) => Err(e),
+        };
 
-                return None;
-            }
+        if let Err(e) = goes_on {
+            end(child);
+            return Err(e);
         }
+
+        thread::sleep(CHILD_POLL);
     }
+}
+
+/// Kills `child` and reaps it.
+pub(crate) fn end(mut child: Child) {
+    // A child that exited meanwhile fails the kill, and wait() then only reaps it.
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn receive(mut conn: &UnixStream) -> Option<(Vec<u8>, Vec<OwnedFd>)> {
@@ -395,7 +486,8 @@ mod tests {
             .collect();
 
         parse(args, protocol, &hosts)
-            .map(|f| format!("{}:{:?}:{}:{}", f.host, f.port, f.path, f.send_env))
+            .filter(|r| r.service == Service::Read)
+            .map(|r| format!("{}:{:?}:{}:{}", r.host, r.port, r.path, r.send_env))
     }
 
     #[test]
@@ -516,6 +608,34 @@ mod tests {
             (&[], V2),
         ] {
             assert_eq!(read(args, protocol), None, "{args:?} {protocol}");
+        }
+    }
+
+    #[test]
+    fn accepts_a_push_with_any_protocol_and_passes_none_on() {
+        let hosts = [(Vec::new(), "[git.example.com]:222".to_owned())];
+        let args = [
+            "-o",
+            "SendEnv=GIT_PROTOCOL",
+            "-p",
+            "222",
+            "git@git.example.com",
+            "git-receive-pack '/r.git'",
+        ];
+
+        for protocol in ["", "version=1", V2] {
+            let remote = parse(&args, protocol, &hosts).unwrap();
+
+            assert_eq!(remote.service, Service::Push);
+            assert_eq!(
+                (&*remote.known, remote.path),
+                ("[git.example.com]:222", "/r.git")
+            );
+            assert!(!remote.send_env);
+        }
+
+        for command in ["git-receive-pack '-r'", "git-receive-pack 'r' 'x'"] {
+            assert!(parse(&["-p", "222", "git@git.example.com", command], "", &hosts).is_none());
         }
     }
 

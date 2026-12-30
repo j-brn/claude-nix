@@ -1,6 +1,10 @@
+use std::fs;
+
+use host_service::boottime;
+
 use crate::fixture::{
     FINGERPRINT, Filter, HOSTBOUND, PUBLICKEY, SIGN_RESPONSE, UNIT, asks, git_login, git_signature,
-    host_key, hostbound_login, key, login, prompt, sign, sshsig, string,
+    host_key, hostbound_login, key, login, prompt, sign, sshsig, string, with_push_grant,
 };
 
 const FAILURE: &[u8] = b"\x00\x00\x00\x01\x05";
@@ -371,4 +375,46 @@ fn malformed_input_refused() {
     f.assert_refused(&[&[13][..], &(1u32 << 20).to_be_bytes()].concat());
     f.assert_refused(&[11, 0]);
     assert!(f.zenity.prompts().is_empty());
+}
+
+#[test]
+fn logins_are_refused_without_a_prompt_while_a_grant_file_exists() {
+    let mut file = None;
+    let f = Filter::spawn("confirm", "/repo", None, |command, _, sockets| {
+        file = Some(with_push_grant(command, sockets));
+    });
+    let file = file.unwrap();
+
+    f.assert_passes(&sign(&git_login(), b""));
+    assert_eq!(f.zenity.prompts().len(), 1);
+
+    let live = format!(
+        "{}\ngit.example.com o/r.git main 1\n",
+        boottime().as_secs() + 600
+    );
+
+    // Expired, empty, malformed and unreadable ones count too.
+    for grant in [Some(&*live), Some("1\n"), Some(""), Some("\u{e9}"), None] {
+        match grant {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => {
+                fs::remove_file(&file).unwrap();
+                fs::create_dir(&file).unwrap();
+            }
+        }
+
+        f.assert_refused(&sign(&git_login(), b""));
+        f.assert_refused(&sign(&login(b"root", HOSTBOUND, b""), b""));
+        assert!(f.log.last_log(&format!(
+            "{UNIT} login root@{HOST_FINGERPRINT} {FINGERPRINT} away"
+        )));
+    }
+
+    assert_eq!(f.zenity.prompts().len(), 1);
+    f.assert_passes(&[11]);
+    f.assert_passes(&git_signature());
+    assert_eq!(f.zenity.prompts().len(), 2);
+
+    fs::remove_dir(&file).unwrap();
+    f.assert_passes(&sign(&git_login(), b""));
 }

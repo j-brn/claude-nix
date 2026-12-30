@@ -1,14 +1,27 @@
-//! What a client of `git-receive-pack` asks the server to change: the commands it sends before
-//! the pack.
+//! A push between the client in the jail and the ssh that the relay runs for it: the commands the
+//! client sends before the pack, and the pipes both go through.
 
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
+use std::process::{ChildStdin, Stdio};
 use std::str;
 
 use host_service::printable;
+use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+use crate::filter::{Decision, clean};
+use crate::grant::Grants;
+use crate::relay::{NOT_APPROVED, Relay, Remote, end, wait};
 
 const FLUSH: &[u8] = b"0000";
 // Git allows 65520; one update with every capability below needs about 300.
 const MAX_LINE: usize = 1024;
+// In milliseconds. A push without traffic outlives its grant by at most this.
+const GRANT_POLL: u16 = 500;
 
 /// The move of `branch` from commit `old` to commit `new`.
 #[derive(Debug, PartialEq, Eq)]
@@ -86,6 +99,215 @@ impl Commands {
             update: Some(update),
             raw,
         })
+    }
+}
+
+/// The client's end and ssh's end of a push. Waiting on either ends with an error once the client
+/// has left, [`ConnectionAborted`], ssh takes no more input, [`BrokenPipe`], or the grant ended.
+///
+/// [`ConnectionAborted`]: io::ErrorKind::ConnectionAborted
+/// [`BrokenPipe`]: io::ErrorKind::BrokenPipe
+pub(crate) struct Pipes<'a> {
+    conn: &'a UnixStream,
+    client: File,
+    ssh: File,
+    granted: &'a dyn Fn() -> io::Result<()>,
+}
+
+impl<'a> Pipes<'a> {
+    /// The pipes of the client of `conn`, whose stdin is `client`, and of the ssh with `ssh`, for
+    /// as long as `granted` succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `ssh` cannot be made nonblocking.
+    pub(crate) fn new(
+        conn: &'a UnixStream,
+        client: File,
+        ssh: ChildStdin,
+        granted: &'a dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let ssh = File::from(OwnedFd::from(ssh));
+
+        fcntl(&ssh, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+
+        Ok(Self {
+            conn,
+            client,
+            ssh,
+            granted,
+        })
+    }
+
+    /// Sends `commands` to ssh and, when they hold an update, all that the client sends after them.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the client leaves, ssh takes no more input, the grant ends or a pipe fails.
+    pub(crate) fn forward(&self, commands: &Commands) -> io::Result<()> {
+        let (mut client, mut ssh) = (self, self);
+
+        ssh.write_all(&commands.raw)?;
+
+        if commands.update.is_some() {
+            io::copy(&mut client, &mut ssh)?;
+        }
+
+        Ok(())
+    }
+
+    fn wait(&self, end: &File, events: PollFlags) -> io::Result<()> {
+        // The client sends nothing on `conn`, and a pipe without a reader is always reported.
+        let mut ends = [
+            PollFd::new(self.conn.as_fd(), PollFlags::POLLIN),
+            PollFd::new(self.ssh.as_fd(), PollFlags::empty()),
+            PollFd::new(end.as_fd(), events),
+        ];
+
+        poll(&mut ends, PollTimeout::from(GRANT_POLL))?;
+
+        if ends[0].any() != Some(false) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+
+        if ends[1].any() != Some(false) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+
+        (self.granted)()
+    }
+}
+
+impl Read for &Pipes<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            self.wait(&self.client, PollFlags::POLLIN)?;
+
+            match (&self.client).read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                read => return read,
+            }
+        }
+    }
+}
+
+impl Write for &Pipes<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            self.wait(&self.ssh, PollFlags::POLLOUT)?;
+
+            match (&self.ssh).write(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                written => return written,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// Opened a second time, so that reading does not block here and still does for the processes in
+// the jail that share `stdin`.
+fn reopened(stdin: OwnedFd) -> io::Result<File> {
+    let stdin = File::from(stdin);
+
+    if !stdin.metadata()?.file_type().is_fifo() {
+        return Err(io::Error::other("stdin is not a pipe"));
+    }
+
+    File::options()
+        .read(true)
+        .custom_flags(OFlag::O_NONBLOCK.bits())
+        .open(format!("/proc/self/fd/{}", stdin.as_raw_fd()))
+}
+
+impl Relay {
+    /// Runs the push to `remote` for the client of `conn` with its stdio when the grant covers it,
+    /// and ends it once the grant is gone or expired, but not when its last push is spent. Returns
+    /// the status and message for the client, or `None` once it has left.
+    pub(crate) fn push(
+        &'static self,
+        conn: &UnixStream,
+        remote: &Remote,
+        grants: &Grants,
+        [stdin, stdout, stderr]: [OwnedFd; 3],
+    ) -> Option<(i32, &'static str)> {
+        // Read from the file each time, since the filter of another session may have revoked.
+        let granted = || grants.covers(&remote.known, remote.path);
+        // No key listing in between: a wait for the vault could outlast the grant.
+        let client = match granted().and_then(|()| reopened(stdin)) {
+            Ok(client) => client,
+            Err(e) => return Some(self.refuse_push(remote, &e)),
+        };
+
+        let mut child = match self.start(remote, [Stdio::piped(), stdout.into(), stderr.into()]) {
+            Ok(child) => child,
+            Err(status) => return Some((status, "")),
+        };
+        let ssh = child.stdin.take().expect("stdin is piped");
+        let approved = Pipes::new(conn, client, ssh, &granted)
+            .and_then(|pipes| Ok((self.approve(remote, grants, &pipes)?, pipes)));
+
+        match approved {
+            Ok((commands, pipes)) => {
+                // It fails when the client, ssh or the grant ends, which wait() sees, or cuts off
+                // the pack.
+                let _ = pipes.forward(&commands);
+            }
+            // Nothing was sent. ssh sees the end of its input, as when git ends after a failed hook.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::UnexpectedEof
+                ) => {}
+            Err(e) => {
+                end(child);
+
+                return Some(self.refuse_push(remote, &e));
+            }
+        }
+
+        match wait(conn, child, granted) {
+            Ok(status) => Some((status, "")),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => None,
+            Err(e) => Some(self.refuse_push(remote, &e)),
+        }
+    }
+
+    // The commands of a push that may go out, already counted.
+    fn approve(&self, remote: &Remote, grants: &Grants, pipes: &Pipes) -> io::Result<Commands> {
+        let commands = Commands::read(pipes)?;
+
+        if let Some(update) = &commands.update {
+            let detail = format!("{} {} {}", update.branch, update.old, update.new);
+
+            grants
+                .use_push(&remote.known, remote.path, &update.branch)
+                .map_err(|e| io::Error::other(format!("{detail}: {e}")))?;
+            self.filter.note(
+                "push",
+                &remote.address(),
+                &format!("{} {detail}", remote.path),
+                Decision::Allowed,
+            );
+        }
+
+        Ok(commands)
+    }
+
+    fn refuse_push(&self, remote: &Remote, reason: &io::Error) -> (i32, &'static str) {
+        self.filter.note(
+            "push",
+            &remote.address(),
+            &format!("{} {reason}", clean(remote.path.as_bytes())),
+            Decision::Away,
+        );
+
+        (1, NOT_APPROVED)
     }
 }
 

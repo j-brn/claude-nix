@@ -17,7 +17,7 @@ use crate::unlock::{WAITS, with_unlock};
 
 const NOT_GRANTED: &str = "host-run: not in the away grant; /back ends it\n";
 const UNSHOWN: &str = "host-run: undecided, no terminal could answer the prompt in time, or none \
-                       could show it and the grant is too long for a dialog\n";
+                       could show it and no dialog could show it whole\n";
 const GRANTED: &str = "granted for 60 minutes\n";
 const BUILDS: &str = "Builds and activates as root whatever that branch holds then, including \
                       commits these sessions push after you approve.";
@@ -671,6 +671,19 @@ fn a_dialog_never_shows_a_grant_that_it_would_cut_off() {
         b.grant(&[entry("true", &b.root(), 1)]);
         assert_eq!(b.zenity.prompts().len(), 1);
     }
+}
+
+#[test]
+fn a_grant_without_a_display_is_undecided() {
+    let b = Broker::spawn(&bash(), |_, command| {
+        command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    });
+
+    assert_eq!(
+        b.exchange(&line(grant(&[entry("true", &b.root(), 1)]))),
+        reply(125, "", UNSHOWN)
+    );
+    assert!(b.zenity.prompts().is_empty());
 }
 
 #[test]

@@ -60,14 +60,14 @@ struct Question {
 
 impl Filter {
     /// The answer to the key listing `body`, and the deadline of its wait when the session's unlock
-    /// screen could show in it.
+    /// screen could show in it. While the user is away it is that of the upstream, without a wait.
     pub(crate) fn identities(
         &'static self,
         conn: &UnixStream,
         body: &[u8],
     ) -> (Vec<u8>, Option<Duration>) {
         let reply = self.list(body);
-        let Some(program) = &self.unlock else {
+        let Some(program) = self.unlock.as_ref().filter(|_| !self.is_away()) else {
             return (reply, None);
         };
 
@@ -282,7 +282,15 @@ impl Filter {
     }
 
     fn goes_on(&self, deadline: Duration) -> bool {
+        self.end_when_away(deadline);
         self.unlocking().goes_on(deadline, boottime())
+    }
+
+    // The user may leave during a wait, and nobody would see its screen then.
+    fn end_when_away(&self, deadline: Duration) {
+        if self.is_away() {
+            self.unlocking().end(deadline);
+        }
     }
 
     fn launch(&self, program: &Path, time: Duration) {
@@ -341,6 +349,7 @@ impl Filter {
             }
 
             thread::sleep(UNLOCK_POLL);
+            self.end_when_away(deadline);
 
             // Both read before the listing, which then shows what the agent holds after them.
             let (over, opened) = {

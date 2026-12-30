@@ -314,9 +314,9 @@ in
       # The relay runs it with an empty environment, so it needs no PATH.
       relayedSsh = pkgs.writeShellScript "relayed-ssh" ''
         printf '%s\n' "$*" >>'@base@/relayed'
-        path=''${!#}
-        path=''${path#"git-upload-pack '"}
-        cd '@base@' && exec ${pkgs.git}/bin/git-upload-pack "''${path%"'"}"
+        command=''${!#}
+        path=''${command#*" '"}
+        cd '@base@' && exec "${pkgs.git}/bin/''${command%%" "*}" "''${path%"'"}"
       '';
       pathSsh = pkgs.writeShellScript "path-ssh" ''
         printf '%s\n' "$*" >>'@base@/prompted'
@@ -370,7 +370,51 @@ in
       [[ $(<prompted) == "git@git.example.com git-receive-pack 'r.git'" ]] \
         || { echo "the push did not take the ssh on PATH alone: $(<prompted)" >&2; exit 1; }
 
-      kill "$filter" "$agent"
+      fail() { echo "$1" >&2; cat granted-log relayed prompted >&2; exit 1; }
+      left() { tail -n 1 "$grant"; }
+      branch=$(git -C src symbolic-ref --short HEAD)
+      grant=$base/grants/task-1230-0547
+      # Its yes comes from a zenity, which needs a display.
+      export DISPLAY=:0
+      ${rust.claude-tools}/bin/ssh-filter --relay "$sockets/granted" --ssh "$base/ssh" --ssh-config "$base/ssh_config" \
+        --zenity ${pkgs.coreutils}/bin/true --prompt-timeout 5 --known-hosts known_hosts --push-grant "$grant" --push-grant-owner \
+        confirm "$sockets/granted-filter" "$sockets/agent" claude-jail-granted /repo >granted-log &
+      granted=$!
+
+      for _ in $(seq 100); do
+        [[ -S $sockets/granted ]] && break
+        sleep 0.1
+      done
+      [[ -S $sockets/granted ]] || fail "the relay with a grant did not start"
+
+      export CLAUDE_SSH_FETCH_SOCK=$sockets/granted
+      : >relayed
+      : >prompted
+      "$GIT_SSH_COMMAND" --push-grant request 10 git.example.com r.git "$branch" 2 || fail "the request was not approved"
+      [[ $(left) == "git.example.com r.git $branch 2" ]] || fail "the grant differs from the request"
+
+      git -C copy -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m two
+      git -C copy push -q --dry-run origin "HEAD:$branch" || fail "the dry run failed"
+      [[ $(left) == *" 2" && $(git -C r.git rev-parse "$branch") == "$head" ]] || fail "the dry run counted or changed the branch"
+
+      git -C copy push -q origin "HEAD:$branch" || fail "the granted push failed"
+      [[ $(git -C r.git rev-parse "$branch") == $(git -C copy rev-parse HEAD) ]] || fail "the granted push did not arrive"
+      [[ $(left) == *" 1" ]] || fail "the granted push was not counted"
+
+      git -C r.git branch other "$head"
+      git -C copy tag v1
+      for ref in HEAD:refs/heads/other v1; do
+        if git -C copy push -q origin "$ref" 2>said; then fail "the push of $ref succeeded"; fi
+        grep -qx "away: not approved; /back ends this" said || fail "the push of $ref says: $(<said)"
+      done
+      [[ $(git -C r.git rev-parse other) == "$head" && -z $(git -C r.git tag) && $(left) == *" 1" ]] || fail "a refused push arrived or counted"
+      [[ ! -s prompted ]] || fail "a push under the grant took the ssh on PATH"
+
+      "$GIT_SSH_COMMAND" --push-grant revoke || fail "the revoke failed"
+      if git -C copy push -q origin HEAD:refs/heads/other; then fail "the push after the revoke succeeded"; fi
+      [[ $(<prompted) == "git@git.example.com git-receive-pack 'r.git'" ]] || fail "the push after the revoke did not take the ssh on PATH"
+
+      kill "$filter" "$granted" "$agent"
       touch -- "$out"
     '';
   jail-unlock =

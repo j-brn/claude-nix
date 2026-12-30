@@ -251,6 +251,14 @@ pub(crate) fn in_terminal(command: &mut Command, tmux: &Tmux, runtime: &Path) {
         .env_remove("CLAUDE_PROMPT_ORIGIN");
 }
 
+// The filter knows a grant file, which is not there yet, at the path this returns.
+pub(crate) fn with_push_grant(command: &mut Command, sockets: &Path) -> PathBuf {
+    let grant = sockets.join("grant");
+
+    command.arg("--push-grant").arg(&grant);
+    grant
+}
+
 pub(crate) fn with_phrase(command: &mut Command, tmux: &Tmux, runtime: &Path) {
     let phrase = runtime.join("phrase");
 

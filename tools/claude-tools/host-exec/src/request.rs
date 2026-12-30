@@ -86,7 +86,7 @@ impl Refusal {
             Self::GrantUnshown => (
                 "no-terminal",
                 "undecided, no terminal could answer the prompt in time, or none could show it and \
-                 the grant is too long for a dialog"
+                 no dialog could show it whole"
                     .into(),
             ),
             Self::GrantExists => (

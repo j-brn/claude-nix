@@ -12,14 +12,12 @@ use nix::fcntl::{Flock, FlockArg};
 
 use crate::peer::ROW;
 use crate::push::is_branch;
-use crate::relay::is_path;
+use crate::relay::{is_path, number};
 
 const MAX_ENTRIES: usize = 8;
 const MAX_PUSHES: u64 = 9;
 const MAX_MINUTES: u64 = 24 * 60;
-// Of the 22 rows inside the border at 80x24, an origin title with a blank, a blank, two choices,
-// the key hint, the countdown and the wait line leave these.
-const PROMPT_ROWS: usize = 14;
+const INDENT: &str = "\n  ";
 
 /// The pushes to one branch of a repository, whose host is named as in the known hosts.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,7 +30,7 @@ struct Entry {
 
 impl Entry {
     fn parse([host, path, branch, pushes]: [&str; 4]) -> Option<Self> {
-        let pushes = pushes.parse().ok().filter(|&n| n <= MAX_PUSHES)?;
+        let pushes = number(pushes).filter(|&n| n <= MAX_PUSHES)?;
 
         (is_path(path) && is_branch(branch)).then(|| Self {
             host: host.into(),
@@ -46,9 +44,8 @@ impl Entry {
         self.host == host && self.path == path && self.branch == branch
     }
 
-    // Broken only at spaces, which no field holds. No path or branch holds a colon, so a row that
-    // goes on cannot pass for the start of another entry.
-    fn rows(&self) -> Option<String> {
+    // Rows that go on are indented, so none passes for the start of another entry.
+    fn rows(&self) -> String {
         let Self {
             host,
             path,
@@ -56,11 +53,22 @@ impl Entry {
             pushes,
         } = self;
         let es = if *pushes == 1 { "" } else { "es" };
+        let entry = format!("{pushes} push{es}: {host} {path} {branch}");
 
-        [host, path, branch]
-            .iter()
-            .all(|field| field.len() <= ROW)
-            .then(|| wrap_words(&format!("{pushes} push{es}: {host} {path} {branch}"), ROW))
+        wrap_words(&entry, ROW + 1 - INDENT.len()).replace('\n', INDENT)
+    }
+}
+
+impl Display for Entry {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let Self {
+            host,
+            path,
+            branch,
+            pushes,
+        } = self;
+
+        write!(f, "{host} {path} {branch} {pushes}")
     }
 }
 
@@ -78,10 +86,7 @@ impl Request {
         let ["request", minutes, fields @ ..] = args else {
             return None;
         };
-        let minutes = minutes
-            .parse()
-            .ok()
-            .filter(|n| (1..=MAX_MINUTES).contains(n))?;
+        let minutes = number(minutes).filter(|n| (1..=MAX_MINUTES).contains(n))?;
         let (fields, []) = fields.as_chunks() else {
             return None;
         };
@@ -111,6 +116,18 @@ impl Request {
     }
 }
 
+impl Display for Request {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{}min", self.minutes)?;
+
+        for entry in &self.entries {
+            write!(f, " {entry}")?;
+        }
+
+        Ok(())
+    }
+}
+
 /// What the file holds: the deadline in seconds since boot, then the entries, one per line.
 struct Grant {
     deadline: u64,
@@ -120,7 +137,7 @@ struct Grant {
 impl Grant {
     fn parse(text: &str) -> Option<Self> {
         let mut lines = text.lines();
-        let deadline = lines.next()?.parse().ok()?;
+        let deadline = number(lines.next()?)?;
         let entries = lines
             .map(|line| {
                 let fields: Vec<&str> = line.split(' ').collect();
@@ -138,11 +155,7 @@ impl Display for Grant {
         writeln!(f, "{}", self.deadline)?;
 
         for entry in &self.entries {
-            writeln!(
-                f,
-                "{} {} {} {}",
-                entry.host, entry.path, entry.branch, entry.pushes
-            )?;
+            writeln!(f, "{entry}")?;
         }
 
         Ok(())
@@ -165,15 +178,19 @@ impl Grants {
         !matches!(fs::symlink_metadata(&self.file), Err(e) if e.kind() == io::ErrorKind::NotFound)
     }
 
-    /// Whether some branch of the repository `path` on `host` has a push left. Only
-    /// [`Grants::use_push`] approves one.
-    pub(crate) fn covers(&self, host: &str, path: &str) -> bool {
-        self.current().is_some_and(|grant| {
-            grant
-                .entries
-                .iter()
-                .any(|entry| entry.host == host && entry.path == path && entry.pushes > 0)
-        })
+    /// Checks that the grant names a branch of the repository `path` on `host`, with or without a
+    /// push left. Only [`Grants::use_push`] approves a push.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when it does not.
+    pub(crate) fn covers(&self, host: &str, path: &str) -> io::Result<()> {
+        self.current()?
+            .entries
+            .iter()
+            .any(|entry| entry.host == host && entry.path == path)
+            .then_some(())
+            .ok_or_else(|| io::Error::other("the grant does not name the repository"))
     }
 
     /// Counts one push to `branch` of the repository `path` on `host`. The push is approved only
@@ -184,9 +201,7 @@ impl Grants {
     /// Fails when the grant has no such push left or the count cannot be written.
     pub(crate) fn use_push(&self, host: &str, path: &str, branch: &str) -> io::Result<()> {
         let _lock = self.lock()?;
-        let mut grant = self
-            .current()
-            .ok_or_else(|| io::Error::other("no valid grant"))?;
+        let mut grant = self.current()?;
         let entry = grant
             .entries
             .iter_mut()
@@ -199,9 +214,9 @@ impl Grants {
     }
 
     /// The question whether to approve `request`, for the scope or, when that is the jail `unit`,
-    /// for the jail in `git_root`. `None` when an 80x24 terminal cannot show it whole.
-    pub(crate) fn question(&self, request: &Request, unit: &str, git_root: &str) -> Option<String> {
-        let scope = self.file.file_name()?.to_str()?;
+    /// for the jail in `git_root`.
+    pub(crate) fn question(&self, request: &Request, unit: &str, git_root: &str) -> String {
+        let scope = self.file.file_name().unwrap_or_default().to_string_lossy();
         let who = if scope == unit {
             format!("Claude jail {unit} in {git_root} asks")
         } else {
@@ -213,15 +228,10 @@ impl Grants {
         );
         let mut rows = vec![wrap_words(&sentence, ROW)];
 
-        for entry in &request.entries {
-            rows.push(entry.rows()?);
-        }
-
+        rows.extend(request.entries.iter().map(Entry::rows));
         rows.push("The host cannot tell a force push from a fast-forward.".into());
 
-        let text = rows.join("\n");
-
-        (text.lines().count() <= PROMPT_ROWS).then_some(text)
+        rows.join("\n")
     }
 
     /// Grants the approved `request`, whose time starts now, in place of any earlier grant.
@@ -252,10 +262,17 @@ impl Grants {
         }
     }
 
-    fn current(&self) -> Option<Grant> {
-        let text = fs::read_to_string(&self.file).ok()?;
+    fn current(&self) -> io::Result<Grant> {
+        let text = fs::read_to_string(&self.file)
+            .map_err(|e| io::Error::other(format!("the grant is unreadable: {e}")))?;
+        let grant =
+            Grant::parse(&text).ok_or_else(|| io::Error::other("the grant is malformed"))?;
 
-        Grant::parse(&text).filter(|grant| boottime().as_secs() < grant.deadline)
+        if boottime().as_secs() >= grant.deadline {
+            return Err(io::Error::other("the grant has expired"));
+        }
+
+        Ok(grant)
     }
 
     // One lock for all scopes. Its file stays, since a waiter could hold the lock of a removed one
@@ -341,13 +358,14 @@ mod tests {
 
         fn approves_nothing(&self) -> bool {
             self.grants.is_present()
-                && !self.grants.covers(HOST, "o/r.git")
+                && self.grants.covers(HOST, "o/r.git").is_err()
                 && self.grants.use_push(HOST, "o/r.git", "main").is_err()
         }
     }
 
     impl Drop for Fixture {
         fn drop(&mut self) {
+            // A directory left behind harms no other test.
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
@@ -374,18 +392,22 @@ mod tests {
         ] {
             assert!(f.grants.use_push(host, path, branch).is_err());
         }
-        assert!(!f.grants.covers("git.example.com", "o/r.git"));
-        assert!(!f.grants.covers(HOST, "/o/r.git"));
+        assert!(f.grants.covers("git.example.com", "o/r.git").is_err());
+        assert!(f.grants.covers(HOST, "/o/r.git").is_err());
 
         for left in [1, 0] {
-            assert!(f.grants.covers(HOST, "o/r.git"));
             f.grants.use_push(HOST, "o/r.git", "main").unwrap();
             assert!(
                 f.text()
                     .ends_with(&format!("\n{HOST} o/r.git main {left}\n"))
             );
         }
-        assert!(f.approves_nothing());
+
+        let e = f.grants.use_push(HOST, "o/r.git", "main").unwrap_err();
+
+        assert_eq!(e.to_string(), "no push left for this branch");
+        // A dry run still passes.
+        assert!(f.grants.covers(HOST, "o/r.git").is_ok());
     }
 
     #[test]
@@ -437,11 +459,24 @@ mod tests {
             format!("{later}\n{entry}\n{HOST} o/r.git next\n"),
             format!("{later}\n{entry} 1\n"),
             format!("{later}\n{entry}0\n"),
+            format!("+{later}\n{entry}\n"),
             format!("{later}\n{entry}\n{HOST} o/r.git a..b 1\n"),
         ] {
             assert!(Fixture::holding(&content).approves_nothing(), "{content}");
         }
         assert!(Fixture::holding(b"\xff").approves_nothing());
+
+        for (content, reason) in [
+            (format!("1\n{entry}\n"), "the grant has expired"),
+            ("x\n".into(), "the grant is malformed"),
+        ] {
+            let e = Fixture::holding(content)
+                .grants
+                .use_push(HOST, "o/r.git", "main")
+                .unwrap_err();
+
+            assert_eq!(e.to_string(), reason);
+        }
 
         let unreadable = Fixture::granted("1");
 
@@ -506,7 +541,7 @@ mod tests {
         assert_eq!(request(&entry[..3]), None);
         assert_eq!(request(&[entry, entry].concat()), None);
 
-        for minutes in ["0", "1441", "-1", "", "x", "1.5"] {
+        for minutes in ["0", "1441", "-1", "+5", "", "x", "1.5"] {
             assert_eq!(parse(&["request", minutes]), None, "{minutes}");
         }
         assert!(parse(&["request", "1"]).is_some());
@@ -531,6 +566,7 @@ mod tests {
             (3, "0"),
             (3, "10"),
             (3, "-1"),
+            (3, "+1"),
             (3, "x"),
         ] {
             let mut entry = entry;
@@ -570,58 +606,44 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                Grants::new(Path::new("/g").join(scope))
-                    .question(&request, UNIT, "/r")
-                    .unwrap(),
+                Grants::new(Path::new("/g").join(scope)).question(&request, UNIT, "/r"),
                 format!("{sentence}\n{rows}")
             );
         }
     }
 
     #[test]
-    fn a_question_is_shown_whole_in_an_80_by_24_prompt_or_not_at_all() {
-        let grants = Grants::new(format!("/g/{UNIT}").into());
-        let root = "/".repeat(ROW);
-        let question = |entries: &[[&str; 4]]| {
-            grants.question(&request(entries.as_flattened()).unwrap(), UNIT, &root)
-        };
-        let host = "h".repeat(ROW);
-        let path = "p".repeat(ROW);
-        // The most entries, of which one takes the two rows that are left.
-        let branches: Vec<String> = (0..8).map(|i| format!("{i}").repeat(39)).collect();
-        let mut entries: Vec<[&str; 4]> = branches
+    fn a_question_shows_every_character_of_an_entry() {
+        let (path, branch) = ("p".repeat(4000), "b".repeat(200));
+        let host = "h".repeat(ROW + 1);
+        let hosts = [(Vec::new(), host.clone())];
+        let branches: Vec<String> = (0..8).map(|i| format!("{branch}{i}")).collect();
+        let fields: Vec<&str> = branches
             .iter()
-            .map(|branch| ["git.example.com", "o/r.git", &**branch, "9"])
+            .flat_map(|branch| [&*host, &*path, &**branch, "9"])
+            .collect();
+        let request = Request::parse(&[&["request", "1440"], &*fields].concat(), &hosts).unwrap();
+        let text = Grants::new("/g/task-1230-0547".into()).question(&request, UNIT, "/r");
+        let entries = text
+            .split_once("prompt:\n")
+            .unwrap()
+            .1
+            .split_once("\nThe host cannot")
+            .unwrap()
+            .0;
+
+        assert!(text.lines().all(|row| row.len() <= ROW), "{text}");
+
+        let shown: Vec<String> = entries
+            .replace("\n  ", "")
+            .lines()
+            .map(|entry| entry.replace(' ', ""))
+            .collect();
+        let expected: Vec<String> = branches
+            .iter()
+            .map(|branch| format!("9pushes:{host}{path}{branch}"))
             .collect();
 
-        entries[0][1] = &path;
-
-        let text = question(&entries).unwrap();
-
-        // An origin title and a blank, the text, a blank, two choices and the key hint, then the
-        // countdown and the wait line, inside the border's 22 rows.
-        assert_eq!(2 + text.lines().count() + 1 + 2 + 1 + 2, 22, "{text}");
-        assert!(text.lines().all(|line| line.len() <= ROW), "{text}");
-
-        for [host, path, branch, pushes] in &entries {
-            let row = format!("{pushes} pushes: {host} {path} {branch}");
-
-            assert!(text.replace('\n', " ").contains(&row), "{text}");
-        }
-
-        entries[1][1] = &path;
-        assert_eq!(question(&entries), None);
-
-        assert!(question(&[[&host, &path, &path, "9"]]).is_some());
-
-        let long = "h".repeat(ROW + 1);
-
-        for entry in [
-            [&*long, "r", "b", "9"],
-            [HOST, &long, "b", "9"],
-            [HOST, "r", &long, "9"],
-        ] {
-            assert_eq!(question(&[entry]), None);
-        }
+        assert_eq!(shown, expected);
     }
 }
