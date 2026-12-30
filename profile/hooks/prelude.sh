@@ -25,6 +25,11 @@ handoff_name() {
   printf '%s--%s.md\n' "$slug" "$2"
 }
 
+# Matches up to the start of a command, so a guard that puts it in front of its pattern lets a mere mention run.
+sq="'"
+# shellcheck disable=SC2034 # pkgs/default.nix prepends this to hooks that do not all read it
+command_start="(^|[;&|({])[[:space:]]*((sudo|doas|env|command|time|if|elif|while|until|then|else|do|!)[[:space:]]+|[A-Za-z_][A-Za-z0-9_]*=(${sq}[^${sq}]*${sq}|\"[^\"]*\"|[^[:space:]])*[[:space:]]+)*"
+
 # Refuses the PreToolUse call for reason $1 and ends the hook. Without jq the reply is exit 2, which blocks too.
 # shellcheck disable=SC2329 # pkgs/default.nix prepends this to hooks that do not all call it
 deny() {

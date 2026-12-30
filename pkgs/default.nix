@@ -242,6 +242,7 @@ in {
     paths = lib.mapAttrsToList (name: { env ? { }, tools ? [ ], source }: scriptWith env tools name source) {
       claude-agents-state.source = ../profile/hooks/agents-state.sh;
       claude-bash-guard.source = ../profile/hooks/bash-guard.sh;
+      claude-child-git-guard.source = ../profile/hooks/child-git-guard.sh;
       claude-coding-standards = {
         env.CLAUDE_CODING_STANDARDS_DIR = "${../profile/skills/coding-standards}";
         source = ../profile/hooks/coding-standards.sh;

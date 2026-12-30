@@ -6,7 +6,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/harness.sh" || exit 1
 bash_guard=$1/claude-bash-guard
 
 for cmd in 'git commit -m x' 'git push' 'sudo nixos-rebuild switch' 'home-manager switch' 'terraform apply' 'deploy' 'ls && git push' \
-  'git -C /x commit -m y' 'git -c a=b commit' 'if true; then git push; fi' 'env FOO=1 git push' $'ls;\tgit push' \
+  'git -C /x commit -m y' 'git -c a=b commit' 'if true; then git push; fi' 'if git push; then :; fi' 'env FOO=1 git push' $'ls;\tgit push' \
   "host-run --reason 'check the host' 'true'" 'cd /x && host-run id' "CLAUDE_SSH_REASON='commit package x' git commit -m x" \
   "CLAUDE_SSH_REASON='commit package x' git push" 'CLAUDE_SSH_REASON="push the fix" git push' \
   "jail-job start --name train --reason 'train the model' 'python train.py'"; do

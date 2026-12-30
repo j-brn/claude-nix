@@ -273,7 +273,7 @@ in {
             PreToolUse = [
               { matcher = "Edit|Write|MultiEdit|NotebookEdit"; hooks = [ (command "claude-delegate-guard") ]; }
               { matcher = "Edit|Write|MultiEdit"; hooks = [ (command "claude-coding-standards") (command "claude-coding-standards structure") ]; }
-              { matcher = "Bash"; hooks = [ (command "claude-ssh-reason-guard") ]; }
+              { matcher = "Bash"; hooks = [ (command "claude-ssh-reason-guard") (command "claude-child-git-guard") ]; }
               { hooks = [ (command "claude-context-guard") ]; }
               { matcher = "Agent"; hooks = [ (command "claude-agents-state") ]; }
             ];

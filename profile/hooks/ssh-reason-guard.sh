@@ -23,7 +23,6 @@ fi
 
 # The Bash guard denies a subagent's commit and push with its own advice.
 [[ -n $agent ]] || verbs+='|commit|push'
-sq="'"
 assign="[A-Za-z_][A-Za-z0-9_]*=(${sq}[^${sq}]*${sq}|\"[^\"]*\"|[^[:space:]${sq}\"])*"
 lead="^[[:space:]]*((sudo|doas|env|command|time|if|elif|while|until|then|else|do|!)[[:space:]]+|${assign}[[:space:]]+)*"
 action="(git([[:space:]]+(-[Cc][[:space:]]+[^[:space:]]+|-[^[:space:]]+))*[[:space:]]+(${verbs})${nix})([[:space:])<>]|\$)"
