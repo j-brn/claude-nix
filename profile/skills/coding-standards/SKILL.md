@@ -23,4 +23,4 @@ The repository's own documented standards and its formatter or linter configurat
 
 Each language file opens with a `## Rules` section, then continues with `## Detail`, `## Review checklist` and `## Sources`. For a specified edit, read from the top of the file to the `## Detail` heading. For a review, read that part and the `## Review checklist`. For a design decision, read the whole file.
 
-The `## Rules` section ends with a Defaults table naming the library or tool to use for common jobs. When the repository already uses something else for that job, keep using it.
+The `## Rules` section ends with a Defaults table naming the library or tool to use for common jobs. When the repository already uses something else for that job, keep using it. For a choice that shapes the design, such as a web framework, a database or the library that reaches it, the default is only what to recommend: the user decides, and their choice wins.

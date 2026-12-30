@@ -7,7 +7,7 @@
 | Text | Where it applies |
 | --- | --- |
 | Global instructions, installed as `~/.claude/CLAUDE.md` | Every session. They cover working rules, commits and what the jail allows. |
-| Orchestration rules | Added to the system prompt of main sessions: what to delegate and to which agent. |
+| Orchestration rules | Added to the system prompt of main sessions: what to delegate and to which agent, and that you decide the tech stack. |
 | Meta orchestrator and child session rules | Added on top for the sessions of a [task](tasks.md). |
 
 ## Agents
