@@ -1,8 +1,9 @@
 //! The launcher's status client inside the meta orchestrator's jail: prints one row
 //! per child session with its tmux session, current package and state, packages done
 //! of the total, seconds since its `status.md` changed, `prompt` while it waits on a host
-//! prompt and `dialog?` when it may sit at a dialog of its own. Exits 0 on a status reply,
-//! 1 on any other reply or an output error, and 125 when no reply came.
+//! prompt, `dialog?` when it may sit at a dialog of its own and `busy <n>m` when its screen
+//! stands still while its running work was last listed n minutes ago. Exits 0 on a status
+//! reply, 1 on any other reply or an output error, and 125 when no reply came.
 //!
 //! With `--title` it is the meta session's `UserPromptSubmit` hook instead: it prints the
 //! hook output that titles the session `<name> (<id>)` once the task has a name, and
@@ -50,6 +51,7 @@ struct Row {
     session: String,
     prompt: bool,
     dialog: bool,
+    busy: Option<u64>,
     package: Option<String>,
     state: Option<String>,
     done: Option<u64>,
@@ -78,13 +80,13 @@ fn table(rows: &[Row]) -> String {
                     .map_or_else(dash, |(done, total)| format!("{done}/{total}")),
                 row.age.map_or_else(dash, |age| format!("{age}s")),
                 if row.prompt {
-                    "prompt"
+                    "prompt".into()
                 } else if row.dialog {
-                    "dialog?"
+                    "dialog?".into()
                 } else {
-                    ""
-                }
-                .to_owned(),
+                    row.busy
+                        .map_or_else(String::new, |age| format!("busy {}m", age / 60))
+                },
             ]
         })
         .collect();

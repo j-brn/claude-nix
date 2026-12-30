@@ -39,6 +39,17 @@ listed() {
   [[ -z "$(ls -A -- "$atask")" ]] || fail "a child session wrote into the task directory"
 }
 state_sum() { cat -- "$aout/agents" "$aout/.agents.state" | cksum; }
+# Runs the event $1 as another session, which must leave the content and the age of both files alone.
+foreign() {
+  local sum changed
+
+  touch -d '2 hours ago' -- "$aout/agents" "$aout/.agents.state"
+  sum=$(state_sum)
+  changed=$(stat -c %Y -- "$aout/agents" "$aout/.agents.state")
+  agents '' "$1 + {session_id: \"other\"}"
+  [[ "$(state_sum)" == "$sum" ]] || fail "another session's event changed the list: $1"
+  [[ "$(stat -c %Y -- "$aout/agents" "$aout/.agents.state")" == "$changed" ]] || fail "another session's event touched the files: $1"
+}
 agents_reset() {
   rm -rf -- "$aout" "$atask"
   mkdir -p -- "$aout" "$atask"
@@ -98,13 +109,32 @@ listed $'plan | four\nscout | eight'
 agents Stop '{background_tasks: [
   {id: "a4", type: "subagent", status: "running", description: "four", agent_type: "plan"},
   {id: "a9", type: "subagent", status: "completed", description: "nine", agent_type: "scout"},
-  {id: "b1", type: "local_bash", status: "running", description: "shell"}]}'
+  {id: "b1", type: "shell", status: "running", description: "nix build", command: "nix build .#x"},
+  {id: "b2", type: "shell", status: "completed", description: "done"},
+  {id: "m1", type: "monitor", status: "running", description: "answer"}]}'
+listed $'plan | four\nshell | nix build'
+agents Stop '{background_tasks: [{id: "m1", type: "monitor", status: "running", description: "answer"}]}'
+listed ''
+agents Stop '{background_tasks: [{id: "a4", type: "subagent", status: "running", description: "four", agent_type: "plan"}]}'
 listed 'plan | four'
 pre t10 scout ten
 agents Stop '{}'
 listed 'plan | four'
 agents Stop '{background_tasks: []}'
 listed ''
+
+for input in \
+  '{hook_event_name: "StopFailure"}' \
+  '{hook_event_name: "StopFailure", agent_id: "a11"}' \
+  '{hook_event_name: "Notification", notification_type: "permission_prompt"}' \
+  '{hook_event_name: "Notification", notification_type: "permission_prompt", agent_id: "a11"}'; do
+  agents Stop '{background_tasks: [{id: "b3", type: "shell", status: "running", description: "build"}]}'
+  pre t11 scout pending
+  foreign "$input"
+  listed $'shell | build\nscout | pending'
+  agents '' "$input"
+  listed ''
+done
 
 launch t11 scout eleven a11
 sum=$(state_sum)
@@ -113,12 +143,20 @@ agents Stop '{agent_id: "a11", background_tasks: []}'
 [[ "$(state_sum)" == "$sum" ]] || fail "an event from inside a subagent changed the list"
 
 pre t12 scout twelve
+for input in \
+  '{hook_event_name: "Stop"}' \
+  '{hook_event_name: "Stop", background_tasks: []}' \
+  '{hook_event_name: "Stop", agent_id: "a11", background_tasks: [{id: "b4", type: "shell", status: "running"}]}' \
+  '{hook_event_name: "UserPromptSubmit"}' \
+  '{hook_event_name: "SessionEnd"}' \
+  '{hook_event_name: "SubagentStop", agent_id: "a11"}' \
+  '{hook_event_name: "PreToolUse", agent_id: "a11", tool_name: "Agent", tool_use_id: "n2"}' \
+  '{hook_event_name: "PostToolUse", tool_name: "Agent", tool_use_id: "t12", tool_response: {status: "async_launched", agentId: "a12"}}' \
+  '{hook_event_name: "PostToolUse", tool_name: "Agent", tool_use_id: "t12", tool_response: {status: "completed"}}' \
+  '{hook_event_name: "PostToolUseFailure", tool_name: "Agent", tool_use_id: "t12"}'; do
+  foreign "$input"
+done
 sum=$(state_sum)
-agents Stop '{session_id: "other"}'
-agents Stop '{session_id: "other", background_tasks: []}'
-agents UserPromptSubmit '{session_id: "other"}'
-agents SessionEnd '{session_id: "other"}'
-[[ "$(state_sum)" == "$sum" ]] || fail "another session's event changed the list"
 agents_raw 'not json'
 [[ "$(state_sum)" == "$sum" ]] || fail "input that is not JSON changed the files"
 listed $'scout | eleven\nscout | twelve'

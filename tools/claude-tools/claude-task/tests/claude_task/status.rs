@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 use std::{fs, thread};
 
 use nix::fcntl::{Flock, FlockArg};
@@ -13,9 +14,10 @@ use serde_json::{Value, json};
 use test_support::{WAIT, wait_until};
 
 use crate::fixture::{
-    Fixture, Launcher, TASK, TASK_LAUNCH, TASK_STATUS, call_log, line, no_status, reply, text,
-    wait_child,
+    Fixture, Launcher, TASK, TASK_LAUNCH, TASK_STATUS, call_log, hold_prompt, line, no_status,
+    reply, text, wait_child,
 };
+use crate::nudge::backdate;
 
 /// A status row whose `status.md` was usable, with its age taken out.
 fn progress(mut row: Value) -> (Value, u64) {
@@ -170,6 +172,95 @@ fn status_lists_running_and_exited_children() {
     );
     assert_eq!(lines[1].split_whitespace().nth(4), Some("1/3"));
     assert_eq!(lines[2], "spare   exited   -      -        -    -");
+}
+
+// The screen clock runs on the launcher's monotonic clock, so this test waits it out once.
+#[test]
+fn a_still_child_is_busy_for_an_hour_after_its_agents_file_listed_running_work() {
+    let l = Launcher::spawn(&["projects/app", "projects/lib.rs", "projects/spare"]);
+    let agents = |session: &str| l.status_file(session).with_file_name("agents");
+    let still = [
+        "app",
+        "app+ahead",
+        "app+empty",
+        "app+link",
+        "app+old",
+        "lib_rs",
+        "spare",
+    ];
+
+    fs::write(
+        l.fx.root.join(format!("{TASK}.state/used")),
+        "app+ahead/brief-1.md\napp+empty/brief-1.md\napp+link/brief-1.md\napp+old/brief-1.md\n",
+    )
+    .unwrap();
+    for session in still {
+        l.write_status(session, b"build | working | -\n");
+        fs::write(agents(session), "shell | nix build\n").unwrap();
+        fs::write(l.file(&format!("live.{session}")), "").unwrap();
+    }
+    fs::remove_file(l.status_file("spare")).unwrap();
+    fs::write(agents("app+empty"), "").unwrap();
+    fs::remove_file(agents("app+link")).unwrap();
+    symlink(agents("app"), agents("app+link")).unwrap();
+    l.write_status("lib_rs", b"build | waiting | -\n");
+
+    // The first look only starts the screen clocks.
+    assert!(
+        l.status()
+            .iter()
+            .all(|row| row["dialog"] == json!(false) && row.get("busy").is_none())
+    );
+    thread::sleep(Duration::from_secs(21));
+
+    backdate(&agents("app"), 3570);
+    backdate(&agents("app+old"), 3600);
+    File::options()
+        .write(true)
+        .open(agents("app+ahead"))
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+
+    let rows = l.status();
+    let row = |session: &str| rows.iter().find(|row| row["slug"] == session).unwrap();
+
+    assert_eq!(rows.len(), still.len());
+    assert_eq!(row("app")["dialog"], json!(false));
+    assert!((3570..3600).contains(&row("app")["busy"].as_u64().unwrap()));
+    assert_eq!(row("app+ahead")["busy"], json!(0));
+    for session in ["app+empty", "app+link", "app+old", "spare"] {
+        assert_eq!(row(session)["dialog"], json!(true), "{session}");
+        assert_eq!(row(session).get("busy"), None, "{session}");
+    }
+    assert_eq!(row("lib_rs")["dialog"], json!(false));
+    assert_eq!(row("lib_rs").get("busy"), None);
+
+    let (code, stdout, _) = l.task_status();
+    let last = |session: &str| {
+        stdout
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(session))
+            .and_then(|line| line.rsplit("  ").next())
+            .unwrap()
+    };
+
+    assert_eq!(code, 0);
+    assert_eq!(last("app"), "busy 59m", "{stdout}");
+    assert_eq!(last("app+ahead"), "busy 0m", "{stdout}");
+    assert_eq!(last("app+old"), "dialog?", "{stdout}");
+
+    // A host prompt and an ended session show as such, whatever the file lists.
+    fs::create_dir_all(l.fx.run.join(TASK)).unwrap();
+    let _held = hold_prompt(&l, "app");
+    fs::remove_file(l.file("live.app+ahead")).unwrap();
+
+    let rows = l.status();
+
+    assert_eq!(rows[0]["prompt"], json!(true));
+    assert!(rows[0].get("busy").is_none());
+    assert_eq!(rows[1]["session"], "exited");
+    assert!(rows[1].get("busy").is_none());
 }
 
 #[test]

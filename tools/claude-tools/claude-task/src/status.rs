@@ -4,16 +4,19 @@ use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::files::held;
 use crate::launcher::Launcher;
+use crate::panel;
 use crate::request::{Row, is_name};
 use crate::screen::{Facts, dialog, screen_seen};
 use crate::tmux::MAX_TMUX_OUTPUT;
 
 const MAX_STATUS: usize = 8192;
 const MAX_STATUS_LINES: usize = 64;
+/// How long after its last change an `agents` file with an entry means that the child is busy.
+pub(crate) const BUSY_FOR: Duration = Duration::from_secs(3600);
 
 impl Launcher {
     /// Per session of the task: whether its tmux session exists, whether it waits on a
@@ -28,29 +31,34 @@ impl Launcher {
                     .then(|| self.capture(&self.claude_pane(&session)?))
                     .flatten();
                 let changed = self.screen_changed(&session, screen.as_deref());
-                let (packages, age) =
-                    progress(Path::new(&format!("{}/status.md", self.out_dir(&session)))).unzip();
+                let out = self.out_dir(&session);
+                let (packages, age) = progress(Path::new(&format!("{out}/status.md"))).unzip();
                 let current = packages.as_ref().and_then(|packages| {
                     packages
                         .iter()
                         .find(|(_, state)| *state == "working")
                         .or_else(|| packages.iter().find(|(_, state)| *state != "done"))
                 });
+                let dialog = dialog(
+                    Facts {
+                        running,
+                        prompt,
+                        listed: packages.is_some(),
+                    },
+                    changed,
+                    Instant::now(),
+                    current.map(|(_, state)| *state),
+                );
+                let busy = (dialog && packages.is_some())
+                    .then(|| busy(Path::new(&format!("{out}/agents"))))
+                    .flatten();
 
                 Row {
                     slug: session,
                     session: if running { "running" } else { "exited" },
                     prompt,
-                    dialog: dialog(
-                        Facts {
-                            running,
-                            prompt,
-                            listed: packages.is_some(),
-                        },
-                        changed,
-                        Instant::now(),
-                        current.map(|(_, state)| *state),
-                    ),
+                    dialog: dialog && busy.is_none(),
+                    busy,
                     package: current.map(|(name, _)| name.clone()),
                     state: current.map(|(_, state)| *state),
                     done: packages
@@ -115,7 +123,7 @@ impl Launcher {
 /// or `None` when it is missing or not a regular file.
 pub(crate) fn progress(path: &Path) -> Option<(Vec<(String, &'static str)>, u64)> {
     let file = host_service::open_regular(path).ok()?;
-    let age = file.metadata().ok()?.modified().ok()?.elapsed();
+    let age = age(&file)?;
     let packages = capped(file)?
         .split(|&b| b == b'\n')
         .take(MAX_STATUS_LINES)
@@ -123,8 +131,29 @@ pub(crate) fn progress(path: &Path) -> Option<(Vec<(String, &'static str)>, u64)
         .map(|(name, state)| (name.to_owned(), state))
         .collect();
 
-    // A modification time in the future reads as just changed.
-    Some((packages, age.unwrap_or_default().as_secs()))
+    Some((packages, age))
+}
+
+/// Whether the `agents` file at `path` has an entry, and the whole seconds since it changed,
+/// or `None` when it is missing or not a regular file.
+pub(crate) fn agents(path: &Path) -> Option<(bool, u64)> {
+    // Read before the age, so a file replaced in between counts as just changed.
+    let listed = !panel::agents(path).is_empty();
+
+    Some((listed, age(&host_service::open_regular(path).ok()?)?))
+}
+
+fn busy(path: &Path) -> Option<u64> {
+    agents(path)
+        .filter(|&(listed, age)| listed && age < BUSY_FOR.as_secs())
+        .map(|(_, age)| age)
+}
+
+// A modification time in the future reads as just changed.
+fn age(file: &File) -> Option<u64> {
+    let changed = file.metadata().ok()?.modified().ok()?;
+
+    Some(changed.elapsed().unwrap_or_default().as_secs())
 }
 
 /// At most `MAX_STATUS` bytes of `file`; a longer file is cut after the last newline in them.

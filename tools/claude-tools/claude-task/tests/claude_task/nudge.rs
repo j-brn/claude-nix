@@ -14,7 +14,7 @@ const IDLE: &str = "Done.\n╭──────────────╮\n│
 
 const PASTED: &str = "Done.\n╭──────────────╮\n│ > continue   │\n╰──────────────╯\n";
 
-fn backdate(path: &Path, seconds: u64) {
+pub(crate) fn backdate(path: &Path, seconds: u64) {
     File::options()
         .write(true)
         .open(path)
@@ -185,8 +185,17 @@ fn a_nudge_needs_a_working_package_old_files_no_open_decision_and_no_stop() {
         .unwrap();
     assert_eq!(l.nudge("app"), nudge_refused("app", "not stalled"));
 
-    backdate(&out.join("agents"), 700);
+    // While the file lists running work its limit is an hour.
+    fs::write(out.join("agents"), "shell | nix build\n").unwrap();
+    backdate(&out.join("agents"), 3570);
+    assert_eq!(l.nudge("app"), nudge_refused("app", "not stalled"));
+
     fs::write(out.join("decision-1.md"), "").unwrap();
+    backdate(&out.join("agents"), 3600);
+    assert_eq!(l.nudge("app"), nudge_refused("app", "has an open decision"));
+
+    fs::write(out.join("agents"), "").unwrap();
+    backdate(&out.join("agents"), 700);
     assert_eq!(l.nudge("app"), nudge_refused("app", "has an open decision"));
 
     fs::write(inbox.join("answer-1.md"), "").unwrap();

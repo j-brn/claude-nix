@@ -119,6 +119,8 @@ pub(crate) fn word(row: &Row) -> &'static str {
         "exited"
     } else if row.dialog {
         "dialog?"
+    } else if row.busy.is_some() {
+        "busy"
     } else {
         row.state.unwrap_or("running")
     }
@@ -163,6 +165,7 @@ mod tests {
             session,
             prompt,
             dialog: false,
+            busy: None,
             package: Some("#(touch x)#[fg=red]#{pane_title}".into()),
             state,
             done: state.map(|_| 2),
@@ -182,13 +185,15 @@ mod tests {
             row("idle", "running", false, None),
             row("gone", "exited", true, None),
             row("x#[fg=red]", "running", false, None),
+            row("builds", "running", false, Some("working")),
         ];
 
         rows[3].dialog = true;
+        rows[7].busy = Some(7);
         assert_eq!(
             strip_line(&Viewed::Meta, &rows, None),
             "> meta | app prompt 2/5 | lib_rs exited 2/5 | a-b_C parked 2/5 | \
-             spare dialog? 2/5 | idle running | gone prompt"
+             spare dialog? 2/5 | idle running | gone prompt | builds busy 2/5"
         );
         assert_eq!(
             strip_line(&Viewed::Session("lib_rs".into()), &rows[..2], None),

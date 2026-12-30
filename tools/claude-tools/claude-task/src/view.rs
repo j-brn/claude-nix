@@ -275,7 +275,7 @@ fn header_row(rest: &str, viewed: bool) -> Option<PanelRow> {
         fields.next()?,
     );
     let (color, glyph) = match word {
-        "working" => (ORANGE, "●"),
+        "working" | "busy" => (ORANGE, "●"),
         "waiting" | "prompt" | "dialog?" => (YELLOW, "●"),
         "done" => (GREEN, "✓"),
         "exited" | "not launched" | "parked" | "planned" => (DIM, "○"),
@@ -533,6 +533,7 @@ mod tests {
             ("waiting", YELLOW, "●"),
             ("prompt", YELLOW, "●"),
             ("dialog?", YELLOW, "●"),
+            ("busy", ORANGE, "●"),
             ("done", GREEN, "✓"),
             ("exited", DIM, "○"),
             ("not launched", DIM, "○"),

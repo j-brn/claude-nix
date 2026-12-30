@@ -157,6 +157,41 @@ fn the_strip_and_the_panel_show_the_name_beside_the_id_once_it_is_registered() {
 }
 
 #[test]
+fn the_strip_and_the_panel_show_a_still_child_with_running_work_as_busy() {
+    let l = Launcher::meta(&["projects/app"]);
+
+    fs::write(
+        l.fx.root.join(format!("{TASK}.state/used")),
+        "app/brief-1.md\n",
+    )
+    .unwrap();
+    l.write_status("app", b"build | working | -\n");
+    fs::write(format!("{}/agents", l.out("app")), "shell | nix build\n").unwrap();
+    fs::write(l.file("live.app"), "").unwrap();
+
+    assert!(
+        l.shows_panel("Hv||||meta\nSc\nH-|busy|0|1|app\nPl|working|build|\nA-|shell|nix build\n"),
+        "{}",
+        l.panel()
+    );
+    assert!(wait_until(
+        || call_log(&l.file("strip-calls")).last()
+            == Some(
+                &[
+                    "set-option",
+                    "-t",
+                    "%7",
+                    "@children",
+                    "> meta | app busy 0/1"
+                ]
+                .map(String::from)
+                .to_vec()
+            ),
+        WAIT
+    ));
+}
+
+#[test]
 fn the_strip_names_the_child_the_view_shows() {
     let fx = Fixture::new();
     let repos = [fx.repo("projects/app"), fx.repo("projects/lib.rs")];

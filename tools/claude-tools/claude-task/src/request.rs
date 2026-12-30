@@ -87,13 +87,16 @@ impl Reply {
 
 /// One child session in a status reply; the package data is `None` when its
 /// `status.md` is missing or unusable, `prompt` says whether it waits on a host prompt and
-/// `dialog` whether it may sit at a dialog of its own, which is a guess.
+/// `dialog` whether it may sit at a dialog of its own, which is a guess. `busy` replaces that
+/// guess while its `agents` file lists running work, with the seconds since the file changed.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Row {
     pub(crate) slug: String,
     pub(crate) session: &'static str,
     pub(crate) prompt: bool,
     pub(crate) dialog: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) busy: Option<u64>,
     pub(crate) package: Option<String>,
     pub(crate) state: Option<&'static str>,
     pub(crate) done: Option<usize>,
@@ -384,6 +387,7 @@ mod tests {
             session: "running",
             prompt: true,
             dialog: false,
+            busy: None,
             package: Some("strip".into()),
             state: Some("working"),
             done: Some(3),
@@ -393,11 +397,18 @@ mod tests {
         };
 
         assert_eq!(
-            status_line(vec![row], None),
+            status_line(vec![row.clone()], None),
             "{\"status\":[{\"slug\":\"a\",\"session\":\"running\",\"prompt\":true,\
              \"dialog\":false,\"package\":\"strip\",\"state\":\"working\",\"done\":3,\"total\":11,\"age\":12}],\
              \"name\":null}\n"
         );
+
+        let busy = Row {
+            busy: Some(120),
+            ..row
+        };
+
+        assert!(status_line(vec![busy], None).contains("\"dialog\":false,\"busy\":120,"));
         assert_eq!(
             status_line(Vec::new(), Some("alpha".into())),
             "{\"status\":[],\"name\":\"alpha\"}\n"

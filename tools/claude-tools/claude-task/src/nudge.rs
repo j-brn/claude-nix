@@ -10,7 +10,7 @@ use crate::launcher::Launcher;
 use crate::panel;
 use crate::request::Reply;
 use crate::screen::{DIALOG_AFTER, NUDGE, nudge_landed};
-use crate::status::progress;
+use crate::status::{BUSY_FOR, agents, progress};
 
 const NUDGE_BUFFER: &str = "claude-nudge";
 const STALLED_AFTER: Duration = Duration::from_secs(600);
@@ -67,14 +67,15 @@ impl Launcher {
         let Some((packages, age)) = progress(Path::new(&format!("{out}/status.md"))) else {
             return Err("no status.md");
         };
-        let agents_age = fs::symlink_metadata(format!("{out}/agents"))
-            .and_then(|meta| meta.modified())
-            .ok()
-            .map(|time| time.elapsed().unwrap_or_default());
+        let quiet = agents(Path::new(&format!("{out}/agents"))).is_some_and(|(listed, age)| {
+            let limit = if listed { BUSY_FOR } else { STALLED_AFTER };
+
+            age >= limit.as_secs()
+        });
 
         if !packages.iter().any(|(_, state)| *state == "working")
             || age < STALLED_AFTER.as_secs()
-            || agents_age.is_none_or(|age| age < STALLED_AFTER)
+            || !quiet
         {
             return Err("not stalled");
         }
