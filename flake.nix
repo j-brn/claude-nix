@@ -88,6 +88,8 @@
             inherit inputs pkgs;
             inherit (rust) claude-tools;
             net = import ./lib/net.nix { };
+          } // {
+            docs = import ./pkgs/docs.nix { inherit inputs pkgs system; };
           };
         in {
           _module.args = { inherit rust; };

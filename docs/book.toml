@@ -1,0 +1,13 @@
+[book]
+title = "claude-nix"
+
+[build]
+create-missing = false
+
+[output.html]
+site-url = "/claude-nix/"
+git-repository-url = "https://github.com/j-brn/claude-nix"
+smart-punctuation = false
+
+[output.html.fold]
+enable = true
