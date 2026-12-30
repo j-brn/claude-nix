@@ -4,6 +4,9 @@ use std::time::Instant;
 
 pub(crate) const OUTPUT_LIMIT: usize = 4096;
 
+// A zenity dialog does not scroll, and one with this many rows is about 790 pixels high.
+pub(crate) const DIALOG_ROWS: usize = 35;
+
 pub(crate) fn seconds_left(deadline: Instant) -> u32 {
     let left = deadline
         .saturating_duration_since(Instant::now())

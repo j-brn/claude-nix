@@ -737,6 +737,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_whole_question_that_tmux_fails_to_show_gets_no_dialog_that_cuts_it_off() {
+        let (prompt, tmux, z, _) = setup("whole-failed", 5);
+        let ask = |rows| {
+            let text = vec!["row"; rows].join("\n");
+
+            prompt.ask_whole(Instant::now() + Duration::from_secs(5), &[], &text, &|| {
+                true
+            })
+        };
+
+        tmux.set("new-session", "", 1);
+        assert_eq!(ask(36), Answer::NoTerminal);
+        assert!(z.args().is_empty());
+        assert!(!prompt.is_open());
+        assert_eq!(ask(35), Answer::Allowed);
+        assert_eq!(z.prompts().len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_shows_a_whole_question_of_any_length() {
+        let (prompt, tmux, z, _) = setup("whole", 5);
+        let text = vec!["row"; 100].join("\n");
+        let (answer, question) = thread::scope(|s| {
+            let program = s.spawn(|| tmux.answer("allow"));
+            let deadline = Instant::now() + Duration::from_secs(5);
+
+            (
+                prompt.ask_whole(deadline, &[], &text, &|| true),
+                program.join().unwrap(),
+            )
+        });
+
+        assert_eq!(answer, Answer::Allowed);
+        assert_eq!(question[4], text);
+        assert!(z.args().is_empty());
+    }
+
     fn captured(name: &str, output: &str, status: i32) -> String {
         let (prompt, tmux, z, _) = setup(name, 5);
 

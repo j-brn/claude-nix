@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use host_service::{wait, without_ld};
 
 use crate::answer::{Answer, Unlocking};
-use crate::limits::{OUTPUT_LIMIT, seconds_left};
+use crate::limits::{DIALOG_ROWS, OUTPUT_LIMIT, seconds_left};
 use crate::terminal::{Asked, DENY, STARTED, Terminal, UNLOCK, UNLOCKED, option};
 
 /// The option that titles the screen of [`Prompt::unlock`].
@@ -85,6 +85,33 @@ impl Prompt {
         text: &str,
         alive: &dyn Fn() -> bool,
     ) -> Answer {
+        self.question(deadline, options, text, alive, true)
+    }
+
+    /// Asks like [`Prompt::ask_until`] a question that has to be readable to its end. A prompt in
+    /// tmux scrolls and takes a yes only at the end, but a dialog may be cut off by the screen, so
+    /// for a `text` of more than 35 lines there is none, and the answer is [`Answer::NoTerminal`]
+    /// where only a dialog could ask. The caller keeps the lines short enough for a dialog.
+    pub fn ask_whole(
+        &self,
+        deadline: Instant,
+        options: &[&str],
+        text: &str,
+        alive: &dyn Fn() -> bool,
+    ) -> Answer {
+        let fits_dialog = text.lines().count() <= DIALOG_ROWS;
+
+        self.question(deadline, options, text, alive, fits_dialog)
+    }
+
+    fn question(
+        &self,
+        deadline: Instant,
+        options: &[&str],
+        text: &str,
+        alive: &dyn Fn() -> bool,
+        fits_dialog: bool,
+    ) -> Answer {
         // One question per prompt, so a flood of requests cannot stack up in the pane's queue.
         if self.open.swap(true, Ordering::SeqCst) {
             return Answer::Refused;
@@ -109,7 +136,8 @@ impl Prompt {
                 _ => Answer::Denied,
             },
             Some(Err(answer)) => answer,
-            None => self.confirm(&options, text, deadline),
+            None if fits_dialog => self.confirm(&options, text, deadline),
+            None => Answer::NoTerminal,
         };
 
         self.open.store(false, Ordering::SeqCst);
@@ -437,6 +465,31 @@ pub(crate) mod tests {
         assert_eq!(prompt.ask(&[], "run?", &|| true), Answer::Allowed);
         assert!(prompt.pick(&[], "start?", &ROWS, &|| true).is_ok());
         assert_eq!(fs::read_to_string(shown).unwrap(), "/ unset\n/ unset\n");
+    }
+
+    #[test]
+    fn a_dialog_shows_a_whole_question_of_at_most_35_lines() {
+        let z = zenity("whole");
+        let prompt = Prompt::new(z.path(), 5);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (fits, tall) = (vec!["row"; 35].join("\n"), vec!["row"; 36].join("\n"));
+
+        assert_eq!(
+            prompt.ask_whole(deadline, &["--title=T"], &tall, &|| true),
+            Answer::NoTerminal
+        );
+        assert!(z.args().is_empty());
+        assert!(!prompt.is_open());
+
+        assert_eq!(
+            prompt.ask_whole(deadline, &["--title=T"], &fits, &|| true),
+            Answer::Allowed
+        );
+        assert_eq!(
+            prompt.ask_until(deadline, &["--title=T"], &tall, &|| true),
+            Answer::Allowed
+        );
+        assert_eq!(z.prompts(), [fits, tall]);
     }
 
     #[test]
