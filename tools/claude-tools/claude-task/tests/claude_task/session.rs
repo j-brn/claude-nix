@@ -1,8 +1,15 @@
 //! Which running jail units count as a session and block its launch.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 
-use crate::fixture::{Launcher, block, launch, launch_lines, line, reply, session_unit, unit};
+use crate::fixture::{
+    GENERATED, Launcher, block, launch, launch_lines, line, reply, session_unit, unit,
+};
+
+fn other_out(l: &Launcher, task: &str, session: &str) -> String {
+    format!("{}/{task}.out/{session}", l.fx.root.display())
+}
 
 #[test]
 fn a_second_launch_of_a_running_session_is_refused() {
@@ -62,15 +69,13 @@ fn a_sibling_session_does_not_block_a_launch_but_any_other_jail_does() {
     fs::write(l.file("units"), &sibling).unwrap();
     assert_eq!(l.exchange(&request), reply(&[], &[(&app, "denied")]));
 
-    let other_task = format!("{}/other.out/app", l.fx.root.display());
-
     for stranger in [
         unit(&app),
         session_unit(&app, &l.out("lib_rs")),
         session_unit(&app, &l.out("app+API")),
         session_unit(&app, &l.out("app+")),
         session_unit(&app, &l.out("app_x")),
-        session_unit(&app, &other_task),
+        session_unit(&app, &other_out(&l, "other", "lib_rs")),
         session_unit(&app, &format!("{}/sub", l.out("app+api"))),
     ] {
         fs::write(l.file("units"), format!("{sibling}\n{stranger}")).unwrap();
@@ -81,6 +86,122 @@ fn a_sibling_session_does_not_block_a_launch_but_any_other_jail_does() {
         );
     }
     assert_eq!(l.fx.zenity.prompts().len(), 1);
+}
+
+#[test]
+fn sessions_of_other_tasks_in_the_repository_are_named_and_block_no_launch() {
+    let l = Launcher::start();
+    let (app, lib) = (l.repo("app"), l.repo("lib.rs"));
+    let beta = other_out(&l, "beta", "app");
+    // A child's jail also binds git directories inside its repository.
+    let git = format!("{app}/.git:{app}/.git:rbind {app}/.git/worktrees:{app}/.git/worktrees");
+    let units = [
+        block(&format!("-{app}:{app}:rbind {git} {beta}:{beta}:rbind")),
+        session_unit(&app, &other_out(&l, "alpha-2", "app+api")),
+        session_unit(&app, &other_out(&l, "alpha-2", "app+web")),
+        session_unit(&app, &other_out(&l, GENERATED, "app")),
+        session_unit(&app, &l.out("app+api")),
+        session_unit(&l.repo("spare"), &other_out(&l, "gamma", "spare")),
+    ];
+
+    symlink(GENERATED, l.fx.root.join("webshop")).unwrap();
+    fs::write(l.file("units"), units.join("\n")).unwrap();
+    l.jail_appears(&app, "app");
+    l.jail_appears(&lib, "lib_rs");
+
+    assert_eq!(
+        l.task_launch(&launch(&[(&app, "brief-1.md"), (&lib, "brief-1.md")])),
+        (0, reply(&[&app, &lib], &[]), String::new())
+    );
+
+    let prompt = &l.fx.zenity.prompts()[0];
+
+    assert!(
+        prompt.contains(&format!(
+            "\n\nSessions of one repository share its checkout and git data, so each\n\
+             can change the work of the others.\n  \
+             {app}: sessions of other tasks: \"alpha-2\", \"beta\", \
+             \"webshop\" ({GENERATED})\n\nEach child can"
+        )),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn only_a_whole_session_of_the_exact_repository_is_shared_across_tasks() {
+    let l = Launcher::start();
+    let app = l.repo("app");
+    let projects = l.fx.repo("projects");
+    let request = line(&[(&app, "brief-1.md")]);
+    let out = other_out(&l, "other", "app");
+    let whole = format!("{app}:{app}:rbind {out}:{out}:rbind");
+    let elsewhere = format!("{}/other.out/app", l.fx.base.display());
+    let mut refused = vec![
+        unit(&app),
+        // The same slug, inside the repository and above it.
+        session_unit(&format!("{app}/vendor/app"), &out),
+        session_unit(&format!("{app}/vendor/app"), &l.out("app+api")),
+        session_unit(&projects, &out),
+        session_unit(&format!("{app}/"), &out),
+        session_unit(&format!("{app}/."), &out),
+        session_unit(&format!("{app}/../app"), &out),
+        session_unit(&app, &elsewhere),
+        block(&format!("{app}:/work:rbind {out}:{out}:rbind")),
+        block(&format!("{projects}:{app}:rbind {out}:{out}:rbind")),
+        block(&format!("{app}:{app}:rbind {out}:/elsewhere:rbind")),
+        block(&format!("{app}:{app}:rbind /elsewhere:{out}:rbind")),
+        block(&format!("{whole} /h/a:/h/b:/h/c")),
+        block(&format!("{whole} /h/a")),
+        block(&format!("h/a:/h/a {whole}")),
+    ];
+
+    for task in ["", "Other", "x.out/other", "../other"] {
+        refused.push(session_unit(&app, &other_out(&l, task, "app")));
+    }
+
+    for session in ["app/sub", "lib_rs"] {
+        refused.push(session_unit(&app, &other_out(&l, "other", session)));
+    }
+
+    for jail in refused {
+        fs::write(l.file("units"), &jail).unwrap();
+        assert_eq!(
+            l.exchange(&request),
+            reply(&[], &[(&app, "a jail runs in the repository")]),
+            "{jail}"
+        );
+    }
+    assert!(l.fx.zenity.prompts().is_empty());
+
+    l.fx.zenity.set("answer", "1");
+    fs::write(l.file("units"), block(&whole)).unwrap();
+    assert_eq!(l.exchange(&request), reply(&[], &[(&app, "denied")]));
+}
+
+#[test]
+fn a_session_of_another_task_that_starts_during_the_prompt_refuses_nothing() {
+    let l = Launcher::start();
+    let app = l.repo("app");
+
+    l.fx.zenity.set(
+        "hook",
+        &format!(
+            "printf '%s' '{}' > '{}'\n",
+            session_unit(&app, &other_out(&l, "other", "app")),
+            l.file("units").display()
+        ),
+    );
+    l.jail_appears(&app, "app");
+
+    assert_eq!(
+        l.task_launch(&launch(&[(&app, "brief-1.md")])),
+        (0, reply(&[&app], &[]), String::new())
+    );
+
+    let prompts = l.fx.zenity.prompts();
+
+    assert_eq!(prompts.len(), 2);
+    assert!(!prompts[0].contains("share its checkout"), "{}", prompts[0]);
 }
 
 #[test]

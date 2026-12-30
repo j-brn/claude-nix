@@ -45,16 +45,18 @@ impl Launcher {
         let names = || names.iter().map(String::as_str);
 
         // A jail or job may have started in a repository while the prompt was open.
-        let jobs = match self.check_jails(launches) {
-            Ok(jobs) => jobs,
+        let running = match self.check_jails(launches) {
+            Ok(running) => running,
             Err(reply) => return reply,
         };
         let unnamed: Vec<Option<&'static str>> = launches
             .iter()
-            .zip(&jobs)
-            .map(|(launch, jobs)| {
-                jobs.iter()
-                    .any(|job| !launch.jobs.contains(job))
+            .zip(&running)
+            .map(|(launch, running)| {
+                running
+                    .jobs
+                    .iter()
+                    .any(|job| !launch.running.jobs.contains(job))
                     .then_some("a job started in the repository during the prompt")
             })
             .collect();

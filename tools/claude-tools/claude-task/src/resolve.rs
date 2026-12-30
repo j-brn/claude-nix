@@ -106,6 +106,11 @@ pub(crate) fn check_repo(projects: &Path, repo: &Repo) -> Result<(), &'static st
         return Err("outside the projects directory");
     }
 
+    // A jail binds directories inside `.git` onto themselves and can make them look like a repository.
+    if path.iter().any(|part| part == ".git") {
+        return Err("not a git repository");
+    }
+
     if !fs::canonicalize(path).is_ok_and(|real| real.as_os_str() == path.as_os_str()) {
         return Err("not canonical");
     }

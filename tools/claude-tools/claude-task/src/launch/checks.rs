@@ -1,12 +1,13 @@
 //! The checks a launch request passes before any prompt.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, io};
 
 use host_service::{job, task};
 
-use super::bind_entries::{Units, bind_entries, bind_source, binds, binds_a_session};
+use super::bind_entries::{Units, bind_entries, bind_source, binds, self_binds};
 use crate::launcher::Launcher;
 use crate::request::{Entry, Reply, brief_name, is_name, with_line};
 use crate::resolve::{Clash, Repo, candidate, check_repo};
@@ -19,8 +20,15 @@ pub(super) struct Launch<'a> {
     pub(super) new: bool,
     pub(super) brief_name: &'a str,
     pub(super) brief_path: String,
-    /// The jobs that run in the repository, as the prompt names them.
+    pub(super) running: Running,
+}
+
+/// What runs in the repository of a launch, as the prompt names it.
+#[derive(Default)]
+pub(super) struct Running {
     pub(super) jobs: Vec<Job>,
+    /// The other tasks with a session in the repository.
+    pub(super) tasks: BTreeSet<String>,
 }
 
 /// A running job.
@@ -98,10 +106,10 @@ impl Launcher {
         }
 
         let mut launches: Vec<Launch> = checked.into_iter().flatten().collect();
-        let jobs = self.check_jails(&launches)?;
+        let running = self.check_jails(&launches)?;
 
-        for (launch, jobs) in launches.iter_mut().zip(jobs) {
-            launch.jobs = jobs;
+        for (launch, running) in launches.iter_mut().zip(running) {
+            launch.running = running;
         }
 
         Ok(launches)
@@ -144,7 +152,7 @@ impl Launcher {
             new,
             brief_name: &entry.brief,
             brief_path: String::new(),
-            jobs: Vec::new(),
+            running: Running::default(),
         };
         let session = launch.session();
 
@@ -189,9 +197,9 @@ impl Launcher {
         }
     }
 
-    /// Refuses `launches` when a jail runs in one of their repositories, and returns the jobs that
-    /// run in each.
-    pub(super) fn check_jails(&self, launches: &[Launch]) -> Result<Vec<Vec<Job>>, Reply> {
+    /// Refuses `launches` when a jail other than a session of a task runs in one of their
+    /// repositories, and returns what runs in each.
+    pub(super) fn check_jails(&self, launches: &[Launch]) -> Result<Vec<Running>, Reply> {
         let names: Vec<String> = launches.iter().map(Launch::name).collect();
         let names = names.iter().map(String::as_str);
         let Some(units) = self.units() else {
@@ -207,14 +215,14 @@ impl Launcher {
                 }
 
                 // A jail bound above the repository or inside it can write the child's work
-                // tree; only another session of the repository in this task may run there.
+                // tree; only sessions of the repository, of this or another task, may run there.
                 units
                     .jails
                     .iter()
-                    .filter(|unit| {
-                        !binds_a_session(unit, |dir| self.session_out(dir, &launch.repo.slug))
+                    .any(|unit| {
+                        overlaps(unit, &launch.repo)
+                            && self.session_tasks(unit, &launch.repo).is_empty()
                     })
-                    .any(|unit| overlaps(unit, &launch.repo))
                     .then_some("a jail runs in the repository")
             })
             .collect();
@@ -225,9 +233,34 @@ impl Launcher {
 
         launches
             .iter()
-            .map(|launch| self.running_jobs(&units, &launch.repo))
+            .map(|launch| {
+                Ok(Running {
+                    jobs: self.running_jobs(&units, &launch.repo)?,
+                    tasks: units
+                        .jails
+                        .iter()
+                        .flat_map(|unit| self.session_tasks(unit, &launch.repo))
+                        .filter(|task| *task != self.task)
+                        .map(String::from)
+                        .collect(),
+                })
+            })
             .collect::<io::Result<_>>()
             .map_err(|_| Reply::refusing(names, "systemctl failed"))
+    }
+
+    /// The tasks whose session in `repo` the jail `unit` is, none when it is no such session.
+    fn session_tasks<'a>(&self, unit: &'a [String], repo: &Repo) -> Vec<&'a str> {
+        let dirs = self_binds(unit);
+
+        // The slug is only the last name of the path, so another repository can have it too.
+        if !dirs.contains(&repo.path.as_str()) {
+            return Vec::new();
+        }
+
+        dirs.into_iter()
+            .filter_map(|dir| self.session_task(dir, &repo.slug))
+            .collect()
     }
 
     /// The jobs in `repo` whose command has not ended.

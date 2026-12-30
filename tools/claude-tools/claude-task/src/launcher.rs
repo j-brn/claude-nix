@@ -94,12 +94,18 @@ impl Launcher {
             .collect()
     }
 
-    /// Whether `dir` is the out directory of a session of the repository with `slug`.
-    pub(crate) fn session_out(&self, dir: &str, slug: &str) -> bool {
-        dir.strip_prefix(&self.task_path(".out/"))
-            .is_some_and(|session| {
-                repo_slug(session) == slug && task::is_session(session.as_bytes())
-            })
+    /// The task, this or another, in which `dir` is the out directory of a session of a
+    /// repository with `slug`.
+    pub(crate) fn session_task<'a>(&self, dir: &'a str, slug: &str) -> Option<&'a str> {
+        let (name, session) = dir
+            .strip_prefix(&self.root)?
+            .strip_prefix('/')?
+            .split_once(".out/")?;
+
+        (task::is_name(name.as_bytes())
+            && task::is_session(session.as_bytes())
+            && repo_slug(session) == slug)
+            .then_some(name)
     }
 
     pub(crate) fn members(&self) -> MutexGuard<'_, Vec<Repo>> {

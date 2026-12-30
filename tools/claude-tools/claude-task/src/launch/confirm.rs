@@ -10,6 +10,7 @@ use host_service::{gone, json_string};
 use super::checks::Launch;
 use crate::files::{append, user_dir};
 use crate::launcher::{Launcher, repo_slug};
+use crate::list::task_name;
 use crate::picker::printable;
 use crate::record::Inherited;
 use crate::resolve::Repo;
@@ -60,6 +61,7 @@ impl Launcher {
             launches,
             &members,
             &sessions,
+            Path::new(&self.root),
             &self.task,
             name.as_deref(),
             self.inherited.has_gpu(),
@@ -219,6 +221,7 @@ fn launch_text(
     launches: &[Launch],
     members: &[Repo],
     sessions: &[String],
+    root: &Path,
     task: &str,
     name: Option<&str>,
     gpu: bool,
@@ -254,19 +257,7 @@ fn launch_text(
             m = repos.len(),
         ),
     };
-    let shared = if launches.iter().any(|launch| {
-        launch.line.is_some()
-            || sessions.iter().any(|session| {
-                *session != launch.repo.slug && repo_slug(session) == launch.repo.slug
-            })
-    }) {
-        "Sessions of one repository share its checkout and git data, so each\n\
-         can change the work of the others.\n\
-         \n"
-    } else {
-        ""
-    };
-
+    let shared = shared_text(launches, &repos, sessions, root);
     let jobs = jobs_text(&repos);
 
     format!(
@@ -288,11 +279,56 @@ fn launch_text(
     )
 }
 
+/// The note on shared git data, with the other tasks that have a session in each of `repos`.
+fn shared_text(launches: &[Launch], repos: &[&Launch], sessions: &[String], root: &Path) -> String {
+    let others: String = repos
+        .iter()
+        .filter(|launch| !launch.running.tasks.is_empty())
+        .map(|launch| {
+            let tasks: Vec<String> = launch
+                .running
+                .tasks
+                .iter()
+                .map(|id| {
+                    let name = task_name(root, id);
+
+                    label(id, name.as_deref())
+                })
+                .collect();
+
+            format!(
+                "  {}: sessions of other tasks: {}\n",
+                launch.repo.path,
+                tasks.join(", ")
+            )
+        })
+        .collect();
+    let shared = !others.is_empty()
+        || launches.iter().any(|launch| {
+            launch.line.is_some()
+                || sessions.iter().any(|session| {
+                    *session != launch.repo.slug && repo_slug(session) == launch.repo.slug
+                })
+        });
+
+    if !shared {
+        return String::new();
+    }
+
+    format!(
+        "Sessions of one repository share its checkout and git data, so each\n\
+         can change the work of the others.\n\
+         {others}\
+         \n"
+    )
+}
+
 fn jobs_text(repos: &[&Launch]) -> String {
     let jobs: String = repos
         .iter()
         .flat_map(|launch| {
             launch
+                .running
                 .jobs
                 .iter()
                 .map(|job| format!("  {}: {}\n", launch.repo.path, printable(&job.name)))

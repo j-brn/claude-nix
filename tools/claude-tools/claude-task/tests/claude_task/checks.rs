@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use crate::fixture::{Launcher, TASK, launch, line, mode, reply, unit};
+use crate::fixture::{Fixture, Launcher, TASK, block, launch, line, mode, reply, unit};
 
 #[test]
 fn a_brief_that_reads_as_an_option_is_denied_without_a_prompt() {
@@ -180,4 +180,41 @@ fn an_unusable_task_repository_refuses_the_request() {
     fs::write(&git, "gitdir: /elsewhere\n").unwrap();
     l.fx.zenity.set("answer", "1");
     assert_eq!(l.exchange(&request), reply(&[], &[(&app, "denied")]));
+}
+
+#[test]
+fn a_repository_inside_a_git_directory_is_refused() {
+    let l = Launcher::serve(Fixture::new(), &[]);
+    let app = l.repo("app");
+    let worktree = format!("{app}/.git/worktrees/app");
+    let bare = l.repo("app.git");
+    let out = format!("{}/other.out/app", l.fx.root.display());
+
+    for repo in [&worktree, &bare] {
+        fs::create_dir_all(repo).unwrap();
+        fs::write(format!("{repo}/.git"), "gitdir: /elsewhere\n").unwrap();
+    }
+    // A child's jail binds each git directory of a worktree onto itself.
+    fs::write(
+        l.file("units"),
+        block(&format!(
+            "{app}:{app}:rbind {worktree}:{worktree}:rbind {out}:{out}:rbind"
+        )),
+    )
+    .unwrap();
+    l.add_brief("app_git", "brief-1.md");
+    l.fx.zenity.set("answer", "1");
+
+    for repo in [&worktree, &format!("{app}/.git/missing/app")] {
+        assert_eq!(
+            l.exchange(&line(&[(repo, "brief-1.md")])),
+            reply(&[], &[(repo, "not a git repository")])
+        );
+    }
+    assert!(l.fx.zenity.prompts().is_empty());
+
+    assert_eq!(
+        l.exchange(&line(&[(&bare, "brief-1.md")])),
+        reply(&[], &[(&bare, "denied")])
+    );
 }

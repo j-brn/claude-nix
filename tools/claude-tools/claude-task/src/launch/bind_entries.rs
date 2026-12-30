@@ -60,17 +60,16 @@ fn is_jail(unit: &str) -> bool {
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Whether a unit counts as a session: every entry is whole and one binds a directory for which
-/// `is_session_out` holds onto itself.
-pub(super) fn binds_a_session(
-    unit: &[impl AsRef<str>],
-    is_session_out: impl Fn(&str) -> bool,
-) -> bool {
-    unit.iter().all(|entry| whole(entry.as_ref()).is_some())
-        && unit.iter().any(|entry| {
-            whole(entry.as_ref())
-                .is_some_and(|(source, target)| source == target && is_session_out(source))
-        })
+/// The directories a unit binds onto themselves; none unless every entry is whole.
+pub(super) fn self_binds(unit: &[impl AsRef<str>]) -> Vec<&str> {
+    let paths: Option<Vec<_>> = unit.iter().map(|entry| whole(entry.as_ref())).collect();
+
+    paths
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(source, target)| source == target)
+        .map(|(source, _)| source)
+        .collect()
 }
 
 /// Whether any entry of a unit has `dir` as its source, whole or not.
@@ -213,7 +212,6 @@ mod tests {
     #[test]
     fn a_unit_binds_a_directory_that_any_entry_has_as_its_source() {
         let out = "/t.out/app";
-        let session_out = |dir: &str| dir.starts_with("/t.out/");
 
         for binds_paths in [
             format!("/c/x {out}:{out}"),
@@ -225,7 +223,7 @@ mod tests {
 
             assert!(binds(&jails[0], out), "{binds_paths}");
             assert_eq!(
-                binds_a_session(&jails[0], session_out),
+                self_binds(&jails[0]).contains(&out),
                 binds_paths.starts_with('-'),
                 "{binds_paths}"
             );
@@ -302,8 +300,9 @@ mod tests {
                         parsed.insert(path.as_str());
                         assert!(
                             units.jails.iter().any(|unit| {
-                                let exempt =
-                                    binds_a_session(unit, |dir| dir.starts_with("/c/demo.out/"));
+                                let exempt = self_binds(unit)
+                                    .iter()
+                                    .any(|dir| dir.starts_with("/c/demo.out/"));
 
                                 !exempt
                                     && unit.iter().any(|entry| {
