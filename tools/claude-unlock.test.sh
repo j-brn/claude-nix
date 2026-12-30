@@ -95,6 +95,7 @@ wait_for shows 'The vault is still locked. Esc closes.' || fail "Ctrl-C in the p
 gone "$program" || fail "Ctrl-C did not end the program"
 closes
 
+: >"$ROOT/log"
 script -qfec "exec env -i --default-signal $UNLOCK $ROOT/missing" /dev/null <"$ROOT/in" >"$ROOT/log" 2>&1 &
 launched=$!
 wait_for shows 'The vault is still locked. Esc closes.' || fail "a program that cannot start shows no result"
