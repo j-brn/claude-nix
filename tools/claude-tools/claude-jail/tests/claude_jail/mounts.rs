@@ -451,7 +451,7 @@ fn launches_from_the_git_configuration() {
 }
 
 #[test]
-fn launches_from_the_configuration_directory_with_a_symlink_to_the_git_configuration() {
+fn refuses_the_configuration_directory_with_a_symlink_to_the_git_configuration() {
     let mut f = Launch::new();
     let config = f.home.join(".config");
     let git = f.home.join("dotfiles/git");
@@ -460,18 +460,31 @@ fn launches_from_the_configuration_directory_with_a_symlink_to_the_git_configura
     fs::create_dir_all(&git).unwrap();
     symlink(&git, config.join("git")).unwrap();
     f.cwd.clone_from(&config);
+    f.assert_refused(&format!(
+        "{NOT_A_REPOSITORY}Fatal: {:?} is or passes through a symlink inside the session root, \
+         which the jail could replace; launch from another directory.\n",
+        config.join("git")
+    ));
+}
+
+#[test]
+fn launches_from_the_configuration_directory_with_the_git_configuration() {
+    let mut f = Launch::new();
+    let config = f.home.join(".config");
+    let git = config.join("git");
+
+    fs::create_dir_all(&git).unwrap();
+    f.cwd.clone_from(&config);
     f.assert_root(&config, NOT_A_REPOSITORY);
 
     let argv = f.run_argv();
     let held = checked(&argv);
 
-    // The jail sees the symlink, so its target is mounted and checked where that leads.
     assert!(property(&argv, "BindReadOnlyPaths").contains(&format!(" {} ", git.display())));
     assert!(
         held.contains(&format!("{}:{}", numbers(&git), git.display())),
         "{held:?}"
     );
-    assert!(!argv.join("\n").contains(".config/git"), "{argv:?}");
 }
 
 #[test]

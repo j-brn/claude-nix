@@ -193,12 +193,15 @@ fn home_entries(home: &Path, git_root: &Path) -> Vec<(PathBuf, File)> {
                 ));
             };
 
-            // The root shows a symlink in it to the jail, which then needs what that leads to.
-            if path.starts_with(git_root) {
-                (real, file)
-            } else {
-                (path, file)
+            // The jail can write the root, so it could replace a symlink in it on the way.
+            if path.starts_with(git_root) && real != path {
+                fatal(&format!(
+                    "{path:?} is or passes through a symlink inside the session root, which the \
+                     jail could replace; launch from another directory."
+                ));
             }
+
+            (path, file)
         })
         .collect()
 }

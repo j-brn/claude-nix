@@ -259,32 +259,6 @@ fn check_tells_two_mounts_of_a_directory_from_one_reached_twice() {
 }
 
 #[test]
-fn check_accepts_the_target_of_a_symlink_in_a_mount_but_not_the_symlink() {
-    if no_userns_mounts() {
-        return;
-    }
-
-    let base = scratch();
-    let [config, git] = ["config", "git"].map(|name| base.join(name));
-    let link = config.join("git");
-
-    fs::create_dir(&config).unwrap();
-    fs::create_dir(&git).unwrap();
-    symlink(&git, &link).unwrap();
-
-    let binds = [(&*config, &*config), (&*git, &*git)];
-
-    assert_eq!(
-        check_mounts(&binds, &[(&config, &config), (&git, &git)]),
-        Some(0)
-    );
-    assert_eq!(
-        check_mounts(&binds, &[(&config, &config), (&git, &link)]),
-        Some(2)
-    );
-}
-
-#[test]
 fn check_refuses_a_bound_file_with_a_second_link() {
     if no_userns_mounts() {
         return;
