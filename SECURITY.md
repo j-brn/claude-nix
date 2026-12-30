@@ -118,6 +118,7 @@ With `claude.review.enable`, review pages are published through the relay. The s
 ## Guard hooks
 
 - The SSH reason and subagent Bash guards are guardrails only. Scripts, `bash -c`, aliases, full paths, most wrappers, a heredoc fed to `bash`, `"$(ssh …)"` and unusual quoting get past them.
+- The guard that denies `git stash`, `git gc`, `git prune` and `git worktree prune` in child sessions catches common forms only. Git can still start its own automatic gc.
 - The guards match only listed commands, so `git rebase`, `git cherry-pick`, `git revert`, `git tag -s` and `nix copy --to ssh://` pass. Guards on edits do not see writes made through Bash.
 - Read-only agents such as `scout` have `Bash`. The Bash guard stops common commits, pushes and deploys, but only their instructions keep them from writing files.
 
@@ -161,7 +162,13 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - A launch records only the path of the brief, so the brief can still change after you approve it.
 - A confirmed member repository gets folder trust, and all later child sessions of the task can read it.
 - The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, and the question about a push shows the remote's name, not its URL.
-- A repository's main and line sessions can all write the whole repository. Only instructions keep a line session in its own worktree.
+- Child sessions of one repository, also of different tasks, can all write the whole repository and its `.git`, so each can change the branches, worktrees and files of the others. Only instructions and one [guard hook](#guard-hooks) keep them apart.
+- A child of one task can plant code in the worktree of another task. The other child may then run it, commit it and sign it, and so expose the repositories that only the other task can read.
+- A jail gets the guards on a worktree's `commondir` and `config.worktree` when it starts. A jail already running when the worktree is made never gets them and can write both files until it ends.
+- The launch prompt names the other tasks that run in the repository when it opens, not one that starts while it is open.
+- Any child of the repository can move a task branch. Only the rules tell the child to push exactly the SHA you said yes to; nothing enforces it.
+- A rebase before a push rewrites reviewed commits, and only instructions make sure the result is reviewed.
+- The fast-forward after a push changes files in your checkout.
 - Sessions of one repository share Claude Code's per-directory state and memory.
 - A `.git` or bare repository the meta orchestrator creates in the task directory can run code in an approved host command there.
 - Task status, the panel, `--list` and `claude-attach` show what jails wrote, so they can be wrong. `--clear` trusts it to decide which tasks are finished.

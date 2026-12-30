@@ -6,7 +6,7 @@ The jail is configured through `claude.*` options. [SECURITY.md](SECURITY.md) li
 ## Flake outputs
 
 - `homeModules.default`: the jailed `claude` and its host services.
-- `homeModules.profile`: the same, plus instructions, agents, skills, hooks and settings. Among the agents, `illustrator` draws logos, icons and illustrations as SVG files and `illustration-reviewer` judges them from renders.
+- `homeModules.profile`: the same, plus instructions, agents, skills, hooks and settings. A hook puts the time in front of each answer on the screen; transcripts, `claude -p` output and your own messages get none. Among the agents, `illustrator` draws logos, icons and illustrations as SVG files and `illustration-reviewer` judges them from renders.
 - `nixosModules.default`: the egress filter and the rootless docker daemon.
 - `nixosModules.usage-hub`: the [usage service](#usage-service), `services.claude-usage-hub`. It does not need `claude.enable`, and it sets `package` to this flake's `claude-usage-hub`.
 - `nixosModules.review-relay`: the [review relay](#review-relay), `services.claude-review-relay`. It does not need `claude.enable`, and it sets `package` to this flake's `claude-review-relay`.
@@ -55,6 +55,8 @@ A `claude` or `claude-meta` started in a terminal runs in a private tmux.
 - A host prompt shows in an attached terminal and moves to the one that attached last. With none attached it waits, within `claude.jail.promptTimeout`. A prompt taller than the terminal scrolls with the arrow and page keys, and can be approved only once its last row is on screen.
 
 With `CLAUDE_PROMPT=dialog` or `claude.jail.promptMode = "dialog"`, or when stdin, stdout or stderr is not a terminal, a `claude` or `claude-meta` gets no tmux of its own: it ends with its terminal, is not listed, has no F6, F7, F8 or F9 and does not show the notice of the reset offer. Child sessions always run in the task's tmux.
+
+Child sessions of several tasks can work in one repository at once, each in a git worktree of its task, `.claude/worktrees/<task>`. The launch prompt names the other tasks that run there. Uncommitted changes in the main checkout do not stop them, but a normal session open in the repository still refuses a child launch. After a push, the child fast-forwards the main checkout when it can. The task's report lists the worktrees and branches named after the task that stay behind. `agent-sweep` removes clean and merged worktrees, but no branches.
 
 ## Jobs
 
