@@ -50,22 +50,13 @@ A session can keep `agent-sweep` from working, for example with a git filter tha
 
 ### Repositories of running jobs and sessions
 
-`agent-sweep` removes no build output and no worktree in the repository of a `jail-job` or a session that was running when the sweep began, including worktrees nested in it. A session that stays open in a main checkout therefore keeps the worktrees nested in it from being swept. A linked worktree outside the repository's directory is swept as usual, and so are repositories that a session can only read. If you rename the repository's directory while the job or session runs, `agent-sweep` no longer recognises it.
+[Agent sweep](../agent-sweep.md#running-jobs-and-open-sessions) says what `agent-sweep` leaves alone in the repository of a running job or session, and [when it sweeps nothing at all](../agent-sweep.md#when-it-sweeps-nothing), such as when it cannot read a record.
 
-It reads from the cgroup of the job's or session's unit whether it runs. This covers every process of the job or session, because its command is process 1 of its PID namespace, so none of its other processes outlives it. The repository comes from the record the host wrote. For a session, the launcher writes that record to `$XDG_RUNTIME_DIR/claude-session`, which no jail can reach, and does not start the session without it.
-
-`agent-sweep` sweeps nothing at all, and says so, in these cases:
-
-- it cannot read the record of a running job or session
-- a unit that is neither a job nor a session runs in `claude.slice`
-- `XDG_RUNTIME_DIR` is not set
-- the user manager's cgroup is missing
-
-For the timer, that message is in the journal. A session started by a version without session records has none, so it stops every sweep until it ends.
+`agent-sweep` reads from the cgroup of the job's or session's unit whether it runs. This covers every process of the job or session, because its command is process 1 of its PID namespace, so none of its other processes outlives it. The repository comes from the record the host wrote. For a session, the launcher writes that record to `$XDG_RUNTIME_DIR/claude-session`, which no jail can reach, and does not start the session without it.
 
 ### Limits of the busy check
 
-For a job or session that starts during a sweep, and for a repository that a session can only read, only the idle rule and cargo's locks protect build output. The same holds in the hourly run of the timer's service for processes outside jobs and sessions, such as an editor or a shell in a worktree. A manual run sees those.
+For a job or session that starts during a sweep, and for a repository that a session can only read, only the idle rule and cargo's locks protect build output. The hourly run also [misses processes outside jobs and sessions](../agent-sweep.md#processes-outside-jobs-and-sessions).
 
 A hostile jail can start a process in the cgroup of a job or session whose unit is still loaded, so that its repository still counts as busy after it has ended. That costs disk space, not data.
 

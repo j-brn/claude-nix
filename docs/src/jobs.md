@@ -8,6 +8,10 @@ See [the security limits of jobs](security/jobs.md).
 
 ## Start
 
+```sh
+jail-job start --name <name> --reason '<what it does and what for>' '<command>'
+```
+
 A job starts in the current directory, after a host prompt, and `start` returns once it runs with its network.
 
 A name is 1 to 32 of `a-z`, `0-9` and `-`, not starting with `-`. The command is one line of up to 1000 printable ASCII characters.
@@ -38,7 +42,7 @@ A stopped job normally shows `exited 143`. A program started with `exec`, or a c
 
 `list`, `logs` and `stop` cover the jobs of this repository, meaning of the directory the session's jail is rooted in, so a worktree counts separately. `stop` needs no prompt.
 
-`logs` prints the last 40 lines, at most 200 and 16 KiB. A name is free again once its job has ended, and then means the newest job of that name.
+`logs <name>` prints the last 40 lines, or with `-n N` the last `N`, at most 200 and 16 KiB. A name is free again once its job has ended, and then means the newest job of that name.
 
 ## Sessions and jobs
 

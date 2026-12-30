@@ -64,10 +64,10 @@ The limits of this confinement:
 
 Below `/run`, the gateway and the watch unit see only `/run/systemd/resolve`, the gateway also its Hetzner key file and the watch unit also the tmux socket directories.
 
-The push token and the review relay's token (`claude.review.tokenFile`) are also masked by path. A token file outside `/run` that is created or replaced while the gateway runs may become readable to it.
+The push token, the review relay's token (`claude.review.tokenFile`) and the GitHub token (`claude.gh.tokenFile`) are also masked by path. A token file outside `/run` that is created or replaced while the gateway runs may become readable to it.
 
 If `/etc/resolv.conf` links to another directory below `/run`, such as `/run/NetworkManager`, the gateway and the watch unit cannot resolve names. The statistics unit has the same limit; without name resolution it cannot push.
 
-The watch unit connects to the tmux sockets in `$XDG_RUNTIME_DIR/claude-tmux` and `claude-task/*` to show the notice. Whoever controls that unit can run commands with your rights through them, and so still get both tokens; the port limits are no boundary for this unit.
+The watch unit connects to the tmux sockets in `$XDG_RUNTIME_DIR/claude-tmux` and `claude-task/*` to show the notice. Whoever controls that unit can run commands with your rights through them, and so still get all of the tokens above; the port limits are no boundary for this unit.
 
 A process that can create a socket in those directories gets the watch unit's connection. A jail cannot reach them.

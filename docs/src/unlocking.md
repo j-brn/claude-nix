@@ -8,7 +8,7 @@ A program that waits for the unlock can show `Keys locked: press F7, then type i
 
 ## Typing the password on the approval screen
 
-With [`claude.jail.unlockPhraseFile`](reference/home-manager.md#claudejailunlockphrasefile) set too, you can also type the vault's password on the approval screen of a session. The program of `sshAgentUnlock` must then read it from stdin, as that option's description says.
+With [`claude.jail.unlockPhraseFile`](reference/home-manager.md#claudejailunlockphrasefile) set too, you can also type the password of the vault on the approval screen of a session. The vault is the store that holds your SSH keys, such as a password manager's database. The program of `sshAgentUnlock` must then read the password from stdin, as that option's description says.
 
 To set it up:
 
@@ -16,7 +16,7 @@ To set it up:
 2. Write a phrase of your own into the file, one line of 1 to 200 printable ASCII characters, and give it mode `0600`.
 3. Set the option to the file's path, below your home directory or `/run/`.
 
-Read [the limits of unlocking](security/unlocking.md) before you use it.
+Read [the limits of unlocking](security/unlocking.md#what-to-do) before you use it.
 
 ## The approval screen
 
@@ -38,7 +38,7 @@ Under a push approval of [`/away`](away.md), asking for keys raises no screen, a
 
 ## Deny
 
-Deny, or Esc at the choice or in the password field, silences the whole session, so that its logins, signatures and `host-run` commands that need the vault fail until an unlock is seen, and for 8 hours at most. See [the limits of unlocking](security/unlocking.md).
+Deny, or Esc at the choice or in the password field, silences the whole session, so that its logins, signatures and `host-run` commands that need the vault fail until an unlock is seen, and for 8 hours at most. See [the limits of unlocking](security/unlocking.md#deny-and-silence).
 
 ## When no screen appears
 

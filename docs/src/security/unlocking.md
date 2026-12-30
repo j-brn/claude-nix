@@ -7,7 +7,6 @@ These limits concern unlocking the SSH agent's keys: the F7 popup, the unlock sc
 - Type the password only on an unlock screen that shows your phrase, or in a popup you opened with F7, and only once it is visible. Press F7 again for every new try.
 - Close the popup with Esc, and read what is below it before the next key.
 - Change the phrase once a jail has seen it.
-- Before you write the phrase file, end every session and job whose jail could read it, such as one started in the directory that will hold it.
 
 ## The phrase
 
@@ -26,8 +25,6 @@ A jail that disconnects early can take its screen away before you can choose Den
 ## Who can raise the screen or the notice
 
 Any jail without a push approval can trigger [`claude.jail.sshAgentUnlock`](../reference/home-manager.md#claudejailsshagentunlock) by listing keys while the agent holds none. The F7 popup and a window of the program name no jail. The unlock screen of `claude.jail.unlockPhraseFile` does name it. In `auto` mode, unlocking then lets that jail sign without a prompt.
-
-Under a push approval, asking for keys raises no unlock screen, and neither does a command approved ahead.
 
 The notice `Keys locked: press F7, then type in the popup` can be forged. Any jail can raise it on all sessions, and it names none. It can stay for the whole `claude.jail.promptTimeout` although the command that caused it is gone.
 

@@ -1,16 +1,24 @@
 # Network and SSH
 
-## Git relay and egress filter
+## What a session can do with your SSH keys without asking
 
-With the git relay on (the default), any process in the jail can read and send out every repository your SSH agent's keys can read on a listed host. There is no prompt and no owner allowlist, only a journal line under `claude-ssh-agent`.
+- Read, and send out, every repository your SSH agent's keys can read on a listed host. Any process in the jail can, through the git relay, which is on by default ([`claude.jail.sshFetchMode`](../reference/home-manager.md#claudejailsshfetchmode)). There is no prompt and no owner allowlist, only a journal line under `claude-ssh-agent`.
+- List the agent's keys. With [`claude.jail.sshAgentUnlock`](../reference/home-manager.md#claudejailsshagentunlock) set, listing them while the agent holds none [can start that program](unlocking.md#who-can-raise-the-screen-or-the-notice).
+- Get git signatures:
+  - in `auto` SSH agent mode
+  - in a child session, where `confirm` counts as `auto`
+  - for 30 minutes with one key in one session, after you allowed that at a prompt
+- Push, under a [push approval](away.md#push-approvals) you gave ahead.
+
+Every other login that the SSH agent filter accepts asks you, and fails at once under a push approval.
+
+## Git relay and egress filter
 
 The relayed ssh runs on the host, so it reaches listed hosts the jail cannot, such as hosts on a VPN or the LAN.
 
 Stopping `claude-egress` deletes its nft table, which removes all egress filtering from running jails, including the block on private addresses.
 
 ## SSH agent
-
-In `auto` SSH agent mode, git signatures pass without a prompt. A 30-minute approval in `confirm` mode does the same for that key in that session.
 
 An approved login as another user is a full shell. Nothing sees or limits what runs there, and connection sharing lets one approval carry several sessions.
 

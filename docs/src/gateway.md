@@ -26,9 +26,9 @@ A login writes the account file anew. Keys you set there by hand, such as `disab
 
 | Command | What it does |
 | --- | --- |
-| `claude-gateway login [claude\|codex\|antigravity\|kimi\|kimi-ai\|xai]` | Signs the gateway in to a provider. |
+| `claude-gateway login` | Signs the gateway in to a provider. Takes `claude` (the default), `codex`, `antigravity`, `kimi`, `kimi-ai` or `xai`. |
 | `claude-gateway usage` | Prints account limits and the usage resets of Claude accounts. |
-| `claude-gateway reset <account> [<grant>]` | Uses up one usage reset for good, after you confirm it in a terminal. |
+| `claude-gateway reset` | Takes `<account> [<grant>]`. Uses up one usage reset for good, after you confirm it in a terminal. |
 | `claude-gateway key` | Creates the gateway's client key without a login. |
 
 `<account>` is the account name that `usage` shows, or an email that only one account has.

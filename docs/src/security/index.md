@@ -7,11 +7,12 @@ The pages of this chapter list, area by area, what the jail and the services aro
 ## The limits that matter most
 
 - Host tools run content that the jail wrote [with your rights](host-tools.md#host-tools-run-what-the-jail-wrote), and host `git status`, `diff` or `commit` in a repository the jail wrote to [can run jail code](git.md).
-- With the git relay on, which is the default, any process in the jail can [read and send out every repository](network-ssh.md#git-relay-and-egress-filter) that your SSH agent's keys can read on a listed host, without a prompt.
+- With the git relay on, which is the default, any process in the jail can [read and send out every repository](network-ssh.md#what-a-session-can-do-with-your-ssh-keys-without-asking) that your SSH agent's keys can read on a listed host, without a prompt.
 - An [approved `host-run` command](host-prompts.md) runs with your full rights, and an [approved login](network-ssh.md#ssh-agent) as another user is a full shell.
 - When `nix.settings.trusted-users` names your user or one of its groups, for example `@wheel`, a session can make the Nix daemon [run a script as root outside the jail](host-tools.md#nix-daemon-gpu-and-graphify).
 - Stopping `claude-egress` [removes all egress filtering](network-ssh.md#git-relay-and-egress-filter) from running jails, including the block on private addresses.
 - With the GitLab MCP server, every jail can [read everything its token can read](gitlab.md), without a prompt.
+- With [`gh` in sessions](github.md), every session can [read and write everything its token covers](github.md#what-stays-possible), without a prompt.
 - With memory sync, every session can read all synced memories, and a running one can [plant memories, and overwrite or delete the synced copies, for all machines](memory-sync.md).
 - A [switch or deploy approved ahead](away.md) for an away run activates as root what its branch holds when it runs, including commits you have not read, and a push approval lets any jail it covers rewrite the approved branch.
 - Every jail can [read the org login's token](gateway.md#accounts-and-model-routing) in `~/.claude/.credentials.json`.

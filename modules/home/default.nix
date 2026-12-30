@@ -297,7 +297,15 @@ in {
       sshAgentMode = mkOption {
         type = types.enum [ "confirm" "auto" "off" ];
         default = "confirm";
-        description = "How the jail's SSH agent filter treats git signatures, the only thing this mode covers, since every login asks; `CLAUDE_SSH_AGENT` overrides it for one launch. `confirm` prompts for each signature unless you allow 30 minutes of them and counts as `auto` in a child session, `auto` signs them without a prompt, and `off` gives the jail no SSH agent.";
+        description = ''
+          `sshAgentMode` sets how the jail's SSH agent filter treats git signatures. `CLAUDE_SSH_AGENT` overrides it for one launch.
+
+          - `confirm` asks before each git signature. You can instead allow 30 minutes of signatures for that key. In a child session of a cross-repository task (`claude-meta`) it counts as `auto`.
+          - `auto` signs without asking.
+          - `off` gives the jail no SSH agent, and also no git relay.
+
+          This option does not govern logins. Every login asks, except under a push approval given ahead (`/away`), which lets the approved pushes through and refuses every other login. Reads through the git relay do not ask, see `claude.jail.sshFetchMode`.
+        '';
       };
       sshFetchMode = mkOption {
         type = types.enum [ "prompt" "relay" ];
@@ -325,7 +333,15 @@ in {
         type = types.nullOr types.str;
         default = null;
         example = "/home/alice/.config/claude-unlock-phrase";
-        description = "File with a personal phrase, or null. With a file, you type the vault's password on the approval screen of a session, and the program of claude.jail.sshAgentUnlock must read it from stdin. A jail can draw the same screen but does not know the phrase, so type the password only when the screen shows it. Without a regular file of yours that is no symlink and that group and others cannot access, there is no such screen. It is a string, since a path literal would copy the file to the store, which jails can read. The path must be below the home directory or `/run/`, and the launcher refuses to start a session whose jail could read the file, such as one in its directory. End every session whose directory holds the file before you write it, since the launcher checks only when a session or a job starts. The check does not see a second path to the same file, such as the source of a bind mount like `/persist`. With null, claude.jail.sshAgentUnlock never gets a password on stdin.";
+        description = ''
+          File with a personal phrase, or null. With a file, you type the vault's password on the approval screen of a session, and the program of claude.jail.sshAgentUnlock must read it from stdin. A jail can draw the same screen but does not know the phrase, so type the password only when the screen shows it.
+
+          Without a regular file of yours that is no symlink and that group and others cannot access, there is no such screen.
+
+          It is a string, since a path literal would copy the file to the store, which jails can read. The path must be below the home directory or `/run/`, and the launcher refuses to start a session or a job whose jail could read the file, such as one in its directory. End every session and job whose jail could read the file before you write it, since the launcher checks only when a session or a job starts. The check does not see a second path to the same file, such as the source of a bind mount like `/persist`.
+
+          With null, claude.jail.sshAgentUnlock never gets a password on stdin.
+        '';
       };
       hostExecMode = mkOption {
         type = types.enum [ "on" "off" ];
@@ -350,12 +366,12 @@ in {
       presets.anthropic.env = mkOption {
         type = types.attrsOf quotable;
         default = { };
-        description = "Environment variables set in a jailed session launched with the anthropic preset, which an unset or empty CLAUDE_PRESET selects. They override claude.jail.env and claude.jail.passEnv.";
+        description = "Environment variables set in a jailed session launched with the anthropic preset, which an unset or empty `CLAUDE_PRESET` selects. They override `claude.jail.env` and `claude.jail.passEnv`.";
       };
       presets.hetzner.env = mkOption {
         type = types.attrsOf quotable;
         default = { };
-        description = "Environment variables set in a jailed session launched with CLAUDE_PRESET=hetzner, which routes through the gateway and exists only when claude.hetzner.keyFile is set. They override claude.jail.env and claude.jail.passEnv.";
+        description = "Environment variables set in a jailed session launched with `CLAUDE_PRESET=hetzner`, which routes through the gateway and exists only when `claude.hetzner.keyFile` is set. They override `claude.jail.env` and `claude.jail.passEnv`.";
       };
       passEnv = mkOption {
         type = types.listOf (types.strMatching identifier);

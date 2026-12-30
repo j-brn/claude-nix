@@ -13,11 +13,11 @@ This page covers [`gh` in sessions](../github.md), which is off unless you set `
 
 The jail never holds the token. The user service `claude-gh` on the host adds it to requests that arrive on a socket. Sessions see the directory of the socket read-only, and only your user can open it. Web pages in a jailed browser cannot reach a socket.
 
-| Host of the request | Methods | Token |
-| --- | --- | --- |
-| `api.github.com`, `uploads.github.com` | GET, HEAD, POST, PUT, PATCH, DELETE | added, in place of whatever the session sent |
-| `codeload.github.com`, `*.githubusercontent.com`, `*.blob.core.windows.net` | GET | none, and `Authorization` and `Cookie` are removed |
-| every other host | none, the answer is 404 | none |
+What it does with a request depends on the host the request names:
+
+- `api.github.com` and `uploads.github.com`: it passes on GET, HEAD, POST, PUT, PATCH and DELETE, and puts the token in place of whatever the session sent.
+- `codeload.github.com`, `*.githubusercontent.com` and `*.blob.core.windows.net`: it passes on GET only, without the token, and removes `Authorization` and `Cookie`.
+- Every other host: it passes nothing on and answers 404.
 
 The proxy answers 404 to every other method, since a method such as TRACE asks a server to send the request back, token included.
 
@@ -50,6 +50,8 @@ A token with write access to Contents would go much further. A session could the
 Write access to Actions lets a session start existing workflows, approve the workflow runs of forks, and delete runs with their logs. New issues, comments and pull requests can start workflows too.
 
 A workflow runs with a token of its own, not with yours. When that token has `contents: write`, a session can move a branch through the workflow without the push prompt. So leave repositories with such workflows out of the token.
+
+The `permissions:` block of a workflow file, or of a job in it, says what that token may do. A workflow without such a block gets the default of the repository, which GitHub shows under Settings, Actions, General, Workflow permissions.
 
 ### Other processes on the host
 

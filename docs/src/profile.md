@@ -62,7 +62,7 @@ Each preset picks a model and effort per agent from [`profile/routing.nix`](http
 | `impeccable` | Designs, critiques and polishes frontends. |
 | `implement` | Implements a spec or a set of tickets. (you only) |
 | `improve-codebase-architecture` | Reports places to deepen modules, then works through one with you. (you only) |
-| `limits` | Shows the limits of the gateway accounts after a host prompt. With `claude.gateway.watch.enable` or `claude.gateway.stats.enable` it shows the report without one. (you only) |
+| `limits` | Shows the limits of the gateway accounts, after a host prompt unless the usage report or statistics are on. (you only) |
 | `meta` | Hands the work to a meta orchestrator and prints the `claude-meta` command. (you only) |
 | `ponytail` | Keeps a change as small as solves the task. |
 | `ponytail-review` | Reviews the quality of a change. |
@@ -84,7 +84,7 @@ The sources of the third-party skills are pinned in the flake; [`profile/skills.
 | Delegate guard | The main session delegates changes to code, configuration and tests instead of editing them. |
 | Coding standards | Gives a subagent the rules of a language on its first edit. |
 | SSH reason guard | Denies a command that may prompt for SSH without `CLAUDE_SSH_REASON`. |
-| Bash guard, on agents | Keeps delegated agents from committing, pushing, switching a system, deploying, running host commands and starting jobs. |
+| Bash guard, on agents | Keeps delegated agents from committing, pushing, switching a system, deploying, writing to GitHub through `gh`, running host commands and starting jobs. |
 | Scratch guard, on `designer` and `ux-reviewer` | Limits the files they write to scratch directories. |
 | Child git guard | Keeps a child session from stashing and from cleaning git data that worktrees share. |
 | Context guard | Advises a handoff once the conversation passes 300000 tokens. |
@@ -106,6 +106,7 @@ The profile sets, among others:
 - no Claude attribution in commits and pull requests
 - its own status lines, the dark theme, the `Concise` output style and a 24-hour clock
 - no plugin auto-updates, claude.ai MCP connectors, artifacts or workflows
+- with [`claude.gh.enable`](github.md), permission rules that allow `gh` without a prompt and deny `gh extension`, `gh copilot` and `gh skill`, and instructions on how to use it
 
 ## Plugins, mods and tools
 

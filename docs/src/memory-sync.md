@@ -70,7 +70,8 @@ The state is that of this session's worker.
 | Field | Meaning |
 | --- | --- |
 | `{"configured":false}` | Built without sync, or no device id. |
-| `pending.observations`, `pending.summaries` | Waiting for upload. They include entries of excluded projects, which stay there. |
+| `pending.observations` | Observations waiting for upload. They include those of excluded projects, which stay there. |
+| `pending.summaries` | Summaries waiting for upload. They include those of excluded projects, which stay there. |
 | `pending.prompts` | Never reaches zero, ignore it. |
 | `quarantine` | Entries taken out of the queue, with the latest reason. |
 | `health.state` | `ok`, `failing` or `auth_paused`, with the cause in `health.message`. |
