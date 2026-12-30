@@ -14,12 +14,16 @@ use axum::response::{Html, IntoResponse, Response};
 
 const PUBLIC_HOST: &str = "REVIEW_PUBLIC_HOST";
 const PUBLIC_FRAME_HOST: &str = "REVIEW_PUBLIC_FRAME_HOST";
+// 16 random bytes in base64url without padding.
+const TOKEN_LEN: usize = 22;
 
 /// A setting that does not have the value it must have.
 #[derive(Debug, thiserror::Error)]
 pub enum BadSetting {
     #[error("{name} must be {len} lowercase hex characters")]
     NotHex { name: String, len: usize },
+    #[error("{name} must be {TOKEN_LEN} base64url characters")]
+    NotToken { name: String },
     #[error("{name} must be a host name of lowercase letters, digits, '.' and '-', without a port")]
     NotHost { name: &'static str },
     #[error("{PUBLIC_FRAME_HOST} and {PUBLIC_HOST} must be set together")]
@@ -36,6 +40,18 @@ fn hex_setting(name: &str, len: usize) -> Result<String, BadSetting> {
     valid.then_some(value).ok_or_else(|| BadSetting::NotHex {
         name: name.to_owned(),
         len,
+    })
+}
+
+fn token_setting(name: &str) -> Result<String, BadSetting> {
+    let value = env::var(name).unwrap_or_default();
+    let valid = value.len() == TOKEN_LEN
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+
+    valid.then_some(value).ok_or_else(|| BadSetting::NotToken {
+        name: name.to_owned(),
     })
 }
 
@@ -183,15 +199,15 @@ impl Review {
     ///
     /// # Errors
     ///
-    /// Fails unless the token is 32 and the id 16 lowercase hex characters, and when the public
-    /// host is set to anything but a host name.
+    /// Fails unless the token is 22 base64url characters and the id 16 lowercase hex characters,
+    /// and when the public host is set to anything but a host name.
     pub fn from_env(
         token_name: &str,
         id_name: &str,
         cookie: &'static str,
     ) -> Result<Self, BadSetting> {
-        // `check` compares both without decoding, which only holds for plain hex.
-        let token = hex_setting(token_name, 32)?;
+        // `check` compares without decoding, which only holds for characters that a URL keeps.
+        let token = token_setting(token_name)?;
         let site = Site {
             label: hex_setting(id_name, 16)?,
             public_host: host_setting(PUBLIC_HOST)?,
@@ -307,7 +323,8 @@ impl Review {
             self.cookie, self.token
         );
 
-        HeaderValue::try_from(cookie).expect("the cookie's name and a hex token are plain ASCII")
+        HeaderValue::try_from(cookie)
+            .expect("the cookie's name and a base64url token are plain ASCII")
     }
 
     fn has_cookie(&self, headers: &HeaderMap) -> bool {

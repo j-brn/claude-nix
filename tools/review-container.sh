@@ -32,6 +32,11 @@ hex() {
   od -An -vtx1 -N"$1" /dev/urandom | tr -d ' \n'
 }
 
+# 16 random bytes as 22 base64url characters, which may start with '-'.
+new_token() {
+  head -c 16 /dev/urandom | basenc --base64url | tr -d '='
+}
+
 load_image() {
   local image=$1 stream=$2
 

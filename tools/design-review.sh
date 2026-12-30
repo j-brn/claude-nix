@@ -71,7 +71,7 @@ publish() {
         export REVIEW_PUBLIC_HOST=$REVIEW_HOST REVIEW_PUBLIC_FRAME_HOST=$REVIEW_FRAME_HOST
         public=(-e REVIEW_PUBLIC_HOST -e REVIEW_PUBLIC_FRAME_HOST)
       fi
-      token=$(hex 16)
+      token=$(new_token)
       id=$(hex 8)
       frame=$(hex 16)
       DR_TOKEN=$token DR_ID=$id DR_FRAME=$frame DR_TASK=${dir##*/} docker create --name "$name" --label design-review \

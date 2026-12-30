@@ -3,8 +3,9 @@ use crate::fixture::{FRAME, Server, TOKEN};
 #[test]
 fn malformed_settings_exit_non_zero() {
     let cases = [
-        ("DR_TOKEN", TOKEN.to_uppercase()),
         ("DR_TOKEN", TOKEN[1..].to_string()),
+        ("DR_TOKEN", format!("{TOKEN}a")),
+        ("DR_TOKEN", format!("+{}", &TOKEN[1..])),
         ("DR_TOKEN", String::new()),
         ("DR_ID", "0123456789abcdeg".to_string()),
         ("DR_ID", String::new()),

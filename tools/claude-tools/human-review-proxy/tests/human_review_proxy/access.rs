@@ -1,6 +1,6 @@
 use crate::fixture::{DIFFIT, ID, Review, TOKEN};
 
-const OTHER_TOKEN: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+const OTHER_TOKEN: &str = "cdcdCDcdcdCDcdcdCDcdcd";
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 #[test]
@@ -57,7 +57,7 @@ fn wrong_token_is_forbidden() {
 
     assert_eq!(
         review
-            .get(&format!("/?t=%61{}", &TOKEN[1..]), &[("Cookie", "")])
+            .get(&format!("/?t=%2D{}", &TOKEN[1..]), &[("Cookie", "")])
             .status,
         403
     );

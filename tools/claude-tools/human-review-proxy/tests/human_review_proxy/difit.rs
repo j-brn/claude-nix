@@ -59,8 +59,9 @@ fn difit_does_not_get_the_token() {
 #[test]
 fn malformed_settings_exit_non_zero() {
     let cases = [
-        ("HR_TOKEN", TOKEN.to_uppercase()),
         ("HR_TOKEN", TOKEN[1..].to_string()),
+        ("HR_TOKEN", format!("{TOKEN}a")),
+        ("HR_TOKEN", format!("+{}", &TOKEN[1..])),
         ("HR_TOKEN", String::new()),
         ("HR_ID", "0123456789abcdeg".to_string()),
         ("HR_ID", String::new()),

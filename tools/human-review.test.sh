@@ -134,7 +134,7 @@ grep -qx -- '-gone' "$FAKE/review.diff" || fail "deleted file missing"
 ! grep -q -- ignored "$FAKE/review.diff" || fail "ignored file in diff"
 
 token=$(<"$FAKE/token") id=$(<"$FAKE/id")
-[[ $token =~ ^[0-9a-f]{32}$ ]] || fail "token format: $token"
+[[ $token =~ ^[A-Za-z0-9_-]{22}$ ]] || fail "token format: $token"
 [[ $id =~ ^[0-9a-f]{16}$ ]] || fail "id format: $id"
 [[ $url == "http://$id.localhost:29123/?t=$token" ]] || fail "url: $url"
 # Fits an 80-column window with the indent Claude gives its output.
@@ -339,6 +339,7 @@ expect_local() {
 }
 expect_public() {
   [[ $url == "https://review.example.com/$(<"$FAKE/id")/?t=$(<"$FAKE/token")" ]] || fail "$1: url: $url"
+  ((${#url} == 51 + ${#REVIEW_HOST})) || fail "$1: url length: ${#url}"
   ! grep -q -- 'ssh' "$ROOT/err" || fail "$1: tunnel command printed"
 }
 # expect_unregistered <what>: no public host in the container and no request.

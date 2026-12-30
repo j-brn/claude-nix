@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::fixture::{FRAME, ID, Server, TOKEN, shell_csp};
 
-const OTHER_TOKEN: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+const OTHER_TOKEN: &str = "cdcdCDcdcdCDcdcdCDcdcd";
 const FORBIDDEN: &str = "Forbidden. Open the URL the session printed.";
 
 #[test]
@@ -41,7 +41,7 @@ fn wrong_token_is_forbidden() {
     for query in [
         format!("/?t={TOKEN}0"),
         format!("/?t={TOKEN}&t={TOKEN}"),
-        format!("/?t=%61{}", &TOKEN[1..]),
+        format!("/?t=%2D{}", &TOKEN[1..]),
     ] {
         assert_eq!(server.get(&query, &[("Cookie", "")]).status, 403, "{query}");
     }

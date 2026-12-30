@@ -63,7 +63,7 @@ start_review() {
     export REVIEW_PUBLIC_HOST=$REVIEW_HOST
     public=(-e REVIEW_PUBLIC_HOST)
   fi
-  token=$(hex 16)
+  token=$(new_token)
   id=$(hex 8)
   HR_TOKEN=$token HR_ID=$id docker create --name "$name" -p "$PORT" -e HR_TOKEN -e HR_ID "${public[@]}" "$HUMAN_REVIEW_IMAGE" >/dev/null
   docker cp "$tmp/review.diff" "$name:/review.diff" >&2

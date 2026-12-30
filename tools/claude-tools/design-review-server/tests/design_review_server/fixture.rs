@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use test_support::{Client, Reply, Stderr, short_socket_dir, start_listening, unique, wait_until};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_design-review-server");
-pub(crate) const TOKEN: &str = "abababababababababababababababab";
+pub(crate) const TOKEN: &str = "-_abABab09-_abABab09-_";
 pub(crate) const ID: &str = "0123456789abcdef";
 pub(crate) const FRAME: &str = "fedcba9876543210fedcba9876543210";
 pub(crate) const TASK: &str = "demo-task_1.0";
