@@ -28,6 +28,10 @@ printf '%s\n' "$out" | jq -e '.hookSpecificOutput.additionalContext | test("star
 out=$(printf '{"session_id":"new","cwd":"%s","hook_event_name":"SessionStart","source":"clear"}' "$cwd" | CLAUDE_HANDOFF_LOOP_PID=1 "$resume")
 printf '%s\n' "$out" | jq -e '.hookSpecificOutput.additionalContext | test("restarts automatically")' >/dev/null || fail "automatic restart wording missing in note: $out"
 
+[[ "$(<"$handoffs/state/session-1")" == new ]] || fail "session of the loop not recorded"
+printf '{"session_id":"new","cwd":"%s","hook_event_name":"UserPromptSubmit","agent_id":"agent-1"}' "$cwd" | CLAUDE_HANDOFF_LOOP_PID=2 "$resume"
+[[ ! -e $handoffs/state/session-2 ]] || fail "subagent recorded as the session of the loop"
+
 out=$(printf '{"cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$cwd" | "$resume")
 [[ -z "$out" ]] || fail "note emitted without a session id: $out"
 

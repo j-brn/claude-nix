@@ -33,21 +33,34 @@ for dir in "${dirs[@]}"; do
 done
 [[ -z ${CLAUDE_TASK_PROJECTS:-} ]] || task_args+=("--allowedTools=Read(/$CLAUDE_TASK_PROJECTS/**)")
 
+# Nobody may be there to answer a permission dialog of a child or an away session, so it is refused instead.
+set_args() {
+  args=(--append-system-prompt-file "$prompt" "${task_args[@]}")
+
+  if [[ ${CLAUDE_TASK_ROLE:-} == child || -n ${CLAUDE_AWAY:-} ]]; then
+    args+=(--settings '{"permissions":{"denyInsteadOfPrompting":true}}')
+  fi
+}
+
+# Only a handoff turns the away state on, and the retry hook of a nested run must not signal the outer loop.
+unset CLAUDE_AWAY CLAUDE_HANDOFF_LOOP_PID
+set_args
+
 # Non-interactive runs (IDE, SDK, pipes, -p) must not be restarted.
 if [[ ! -t 0 || ! -t 1 ]]; then
-  exec "$real" --append-system-prompt-file "$prompt" "${task_args[@]}" "$@"
+  exec "$real" "${args[@]}" "$@"
 fi
 
 for arg in "$@"; do
   case $arg in
-    -p | --print) exec "$real" --append-system-prompt-file "$prompt" "${task_args[@]}" "$@" ;;
+    -p | --print) exec "$real" "${args[@]}" "$@" ;;
   esac
 done
 
 handoffs=$(handoffs_dir)
-# INVOCATION_ID is per jail unit; $$ repeats across PID namespaces.
-marker=$handoffs/state/restart-${INVOCATION_ID:-$$}
 export CLAUDE_HANDOFF_LOOP_PID=$$
+marker=$(loop_file restart)
+current=$(loop_file session)
 
 child=
 hup=
@@ -57,11 +70,11 @@ trap '[[ -n $child ]] && kill -TERM "$child" 2>/dev/null || true' TERM
 trap 'hup=1; [[ -n $child ]] && kill -HUP "$child" 2>/dev/null || true' HUP
 
 while :; do
-  rm -f -- "$marker"
+  rm -f -- "$marker" "$current"
   [[ -z $hup ]] || exit 129
   # Backgrounded so the TERM trap can run while claude is alive; <&0 keeps the
   # terminal as stdin, which & would otherwise replace.
-  "$real" --append-system-prompt-file "$prompt" "${task_args[@]}" "$@" <&0 &
+  "$real" "${args[@]}" "$@" <&0 &
   child=$!
   [[ -z $hup ]] || kill -HUP "$child" 2>/dev/null || true
   status=0
@@ -73,17 +86,32 @@ while :; do
   child=
 
   if [[ -n $hup || ! -r $marker ]]; then
-    rm -f -- "$marker"
+    rm -f -- "$marker" "$current"
     exit "$status"
   fi
+  stty sane 2>/dev/null || true
   file=$(sed -n 1p -- "$marker")
+
+  if [[ $file == retry ]]; then
+    printf 'API error before the heartbeat, restarting claude in %s\n' "$PWD"
+    # The failed session marked the handoff as announced.
+    rm -f -- "$handoffs/state/resumed-$(basename -- "${CLAUDE_HANDOFF_FILE:-}")"
+    continue
+  fi
   [[ $file == "$handoffs/consumed/"* && ${file#"$handoffs/consumed/"} != */* ]] || file=
   mode=$(sed -n 2p -- "$marker")
   model=$(sed -n 3p -- "$marker")
   rm -f -- "$marker"
-  stty sane 2>/dev/null || true
-  printf 'handoff written, restarting claude in %s\n' "$PWD"
   export CLAUDE_HANDOFF_FILE=$file
+  away=$(grep -i -m 1 -E '^Away:[[:space:]]*(until[[:space:]]+[0-9]{4}-[0-9]{2}-[0-9]{2}|off\.?[[:space:]]*$)' -- "$file" 2>/dev/null || true)
+
+  case ${away,,} in
+    '') ;;
+    *until*) export CLAUDE_AWAY=1 ;;
+    *) unset CLAUDE_AWAY ;;
+  esac
+  printf 'handoff written, restarting claude in %s%s\n' "$PWD" "${CLAUDE_AWAY:+, away}"
+  set_args
   goal=$(grep -m 1 '^Goal: ' -- "$file" 2>/dev/null | cut -c 7- || true)
   name=$(sed -n '/^Session name: /{s///;p;q;}' -- "$file" 2>/dev/null || true)
   [[ -n $name ]] || name=$goal

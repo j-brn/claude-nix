@@ -123,15 +123,16 @@ child_prompt=$(sed -n "s/^CLAUDE_CHILD_PROMPT=//p" "$loop")
 for file in "$meta_prompt" "$child_prompt"; do
   [[ -r $file && $(<"$file") == "$(<"$prompt")"?* ]] || fail "role prompt does not extend the orchestrator prompt: $file"
 done
+deny_args='<--settings><{"permissions":{"denyInsteadOfPrompting":true}}>'
 add_dirs="<--add-dir=$home/task><--add-dir=$home/task out>"
 projects_arg="<--allowedTools=Read(/$home/Code/**)>"
 status=0
 CLAUDE_HANDOFF_CLAUDE=$fake5 CLAUDE_TASK_ROLE=child CLAUDE_HANDOFF_DIR=$task_handoffs CLAUDE_TASK_ADD_DIRS="$home/task::$home/task out" CLAUDE_TASK_PROJECTS=$home/Code \
   script -qec "$loop foo" /dev/null >/dev/null || status=$?
 ((status == 0)) || fail "child loop exited $status"
-[[ "$(sed -n 1p "$home/fake5.log")" = "<none><--append-system-prompt-file><$child_prompt>$add_dirs$projects_arg<foo>" ]] ||
+[[ "$(sed -n 1p "$home/fake5.log")" = "<none><--append-system-prompt-file><$child_prompt>$add_dirs$projects_arg$deny_args<foo>" ]] ||
   fail "child first start got wrong arguments: $(cat "$home/fake5.log")"
-[[ "$(sed -n 2p "$home/fake5.log")" = "<$task_handoffs/consumed/claimed.md><--append-system-prompt-file><$child_prompt>$add_dirs$projects_arg<--permission-mode><auto><--name><task><Read the handoff at $task_handoffs/consumed/claimed.md and continue the work it describes.>" ]] ||
+[[ "$(sed -n 2p "$home/fake5.log")" = "<$task_handoffs/consumed/claimed.md><--append-system-prompt-file><$child_prompt>$add_dirs$projects_arg$deny_args<--permission-mode><auto><--name><task><Read the handoff at $task_handoffs/consumed/claimed.md and continue the work it describes.>" ]] ||
   fail "child restart got wrong arguments: $(cat "$home/fake5.log")"
 ! compgen -G "$task_handoffs/state/restart-*" >/dev/null || fail "restart marker left behind under CLAUDE_HANDOFF_DIR"
 status=0
@@ -175,3 +176,132 @@ out=$(CLAUDE_HANDOFF_CLAUDE=$fake5 CLAUDE_TASK_ROLE=bogus "$loop" piped </dev/nu
 ((status != 0)) || fail "loop accepted an unknown role"
 [[ $out == *"unknown CLAUDE_TASK_ROLE bogus"* ]] || fail "unknown role not reported: $out"
 (($(wc -l <"$home/fake5.log") == 4)) || fail "loop ran claude $(wc -l <"$home/fake5.log") times in the role checks"
+
+status=0
+CLAUDE_HANDOFF_CLAUDE=$fake5 CLAUDE_TASK_ROLE=child "$loop" piped </dev/null >/dev/null || status=$?
+((status == 0)) || fail "piped child loop exited $status"
+CLAUDE_HANDOFF_CLAUDE=$fake5 CLAUDE_TASK_ROLE=child script -qec "$loop -p hello" /dev/null >/dev/null || status=$?
+((status == 0)) || fail "child print-mode loop exited $status"
+[[ "$(tail -n 2 "$home/fake5.log")" = "<none><--append-system-prompt-file><$child_prompt>$deny_args<piped>
+<none><--append-system-prompt-file><$child_prompt>$deny_args<-p><hello>" ]] ||
+  fail "non-interactive child runs got wrong arguments: $(cat "$home/fake5.log")"
+
+fake_env=$home/fake-claude-env
+printf '#!%s\n' "$BASH" >"$fake_env"
+cat >>"$fake_env" <<'EOF'
+printf '%s' "${CLAUDE_AWAY:-}${CLAUDE_HANDOFF_LOOP_PID:-}"
+EOF
+chmod +x "$fake_env"
+out=$(CLAUDE_HANDOFF_CLAUDE=$fake_env CLAUDE_AWAY=1 CLAUDE_HANDOFF_LOOP_PID=1 "$loop" piped </dev/null)
+[[ -z $out ]] || fail "nested run kept the outer session's loop or away state: $out"
+
+# Run n ends as line n of the steps says: `retry`, or a handoff with that text. A run without a line exits.
+fake7=$home/fake-claude-away
+printf '#!%s\n' "$BASH" >"$fake7"
+cat >>"$fake7" <<'EOF'
+handoffs=${CLAUDE_HANDOFF_DIR:-$HOME/.claude/handoffs}
+marker=$handoffs/state/restart-$CLAUDE_HANDOFF_LOOP_PID
+current=$handoffs/state/session-$CLAUDE_HANDOFF_LOOP_PID
+resumed=$handoffs/state/resumed-$(basename -- "${CLAUDE_HANDOFF_FILE:-none}")
+printf '<%s>' "${CLAUDE_AWAY:-attended}" "${CLAUDE_HANDOFF_FILE:-none}" "$@" >> "$HOME/fake7.log"
+[[ ! -e $resumed ]] || printf 'handoff already announced' >> "$HOME/fake7.log"
+[[ ! -e $current ]] || printf 'earlier session still recorded' >> "$HOME/fake7.log"
+echo >> "$HOME/fake7.log"
+mkdir -p "$handoffs/state" "$handoffs/consumed"
+echo id > "$current"
+run=$(wc -l < "$HOME/fake7.log")
+step=$(sed -n "${run}p" "$HOME/steps")
+[[ -n $step ]] || exit 0
+: > "$resumed"
+
+if [[ $step == retry ]]; then
+  echo retry > "$marker"
+else
+  printf '%b\n' "$step" > "$handoffs/consumed/$run.md"
+  printf '%s\nauto\n' "$handoffs/consumed/$run.md" > "$marker"
+fi
+kill -TERM "$CLAUDE_HANDOFF_LOOP_PID"
+exec sleep 5
+EOF
+chmod +x "$fake7"
+
+# The log line of a restart: away state $1, handoff $2, prompt file $3, settings arguments $4.
+restarted_line() {
+  printf '<%s><%s><--append-system-prompt-file><%s>%s<--permission-mode><auto><--name><Work in %s><Read the handoff at %s and continue the work it describes.>\n' \
+    "$1" "$2" "$3" "$4" "$(basename -- "$PWD")" "$2"
+}
+
+# Runs the loop over the steps on stdin and compares its starts with $1.
+expect_starts() {
+  local status=0
+
+  cat >"$home/steps"
+  rm -f -- "$home/fake7.log" "$handoffs/state/resumed-"*
+  CLAUDE_HANDOFF_CLAUDE=$fake7 script -qec "$loop foo" /dev/null </dev/null >"$home/out" || status=$?
+  ((status == 0)) || fail "loop over $(tr '\n' '|' <"$home/steps") exited $status"
+  [[ "$(cat "$home/fake7.log")" == "$1" ]] ||
+    fail "wrong starts, expected:"$'\n'"$1"$'\n'"got:"$'\n'"$(cat "$home/fake7.log")"
+}
+
+for role in '' meta; do
+  role_prompt=$prompt
+  [[ -z $role ]] || role_prompt=$meta_prompt
+  CLAUDE_AWAY=1 CLAUDE_TASK_ROLE=$role expect_starts "<attended><none><--append-system-prompt-file><$role_prompt><foo>
+$(restarted_line attended "$handoffs/consumed/1.md" "$role_prompt" '')
+$(restarted_line 1 "$handoffs/consumed/2.md" "$role_prompt" "$deny_args")
+$(restarted_line 1 "$handoffs/consumed/2.md" "$role_prompt" "$deny_args")
+$(restarted_line 1 "$handoffs/consumed/4.md" "$role_prompt" "$deny_args")
+$(restarted_line attended "$handoffs/consumed/5.md" "$role_prompt" '')" <<'EOF'
+notes
+Away: until 2026-12-31T08:00:00+01:00
+retry
+notes
+Away: off
+EOF
+done
+
+# The settings arguments of a start with away state $1.
+settings_for() {
+  [[ $1 == attended ]] || printf '%s' "$deny_args"
+}
+
+# Expects a session with away state $1 to have state $2 after a handoff with the text $3.
+expect_away() {
+  local start=notes suffix= line
+
+  [[ $1 == attended ]] || start='Away: until 2026-12-31'
+  [[ $2 == attended ]] || suffix=', away'
+  expect_starts "<attended><none><--append-system-prompt-file><$prompt><foo>
+$(restarted_line "$1" "$handoffs/consumed/1.md" "$prompt" "$(settings_for "$1")")
+$(restarted_line "$2" "$handoffs/consumed/2.md" "$prompt" "$(settings_for "$2")")" <<<"$start"$'\n'"${3//$'\n'/\\n}"
+  line=$(grep 'handoff written' "$home/out" | tail -n 1 | tr -d '\r')
+  [[ $line == "handoff written, restarting claude in $PWD$suffix" ]] || fail "wrong restart message after '$3': $line"
+}
+
+for line in 'Away: until 2026-12-31' 'away:UNTIL 2026-12-31T08:00' 'AWAY:   Until   2026-12-31T08:00:00+01:00'; do
+  expect_away attended 1 "$line"
+done
+
+for line in 'Away: off' 'Away:off' 'away:    OFF.  '; do
+  expect_away 1 attended "$line"
+done
+
+for line in 'Away: maybe' 'Away: until <ISO time>' 'Away: until the user is back' 'Away: off is written by /back' 'Away: off-site'; do
+  expect_away attended attended "$line"
+  expect_away 1 1 "$line"
+done
+
+expect_away 1 attended $'Away: maybe\nAway: off'
+expect_away attended 1 $'Away: until 2026-12-31\nAway: off'
+! compgen -G "$handoffs/state/session-*" >/dev/null || fail "session record left behind"
+
+brief=$home/brief-1.md
+echo 'Goal: the brief' >"$brief"
+first="<attended><$brief><--append-system-prompt-file><$child_prompt>$deny_args<foo>"
+CLAUDE_TASK_ROLE=child CLAUDE_HANDOFF_DIR=$task_handoffs CLAUDE_HANDOFF_FILE=$brief expect_starts "$first
+$first
+$(restarted_line attended "$task_handoffs/consumed/2.md" "$child_prompt" "$deny_args")" <<'EOF'
+retry
+Away: off
+EOF
+! compgen -G "$task_handoffs/state/restart-*" >/dev/null || fail "restart marker left behind after a retry"

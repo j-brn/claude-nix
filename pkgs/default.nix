@@ -241,6 +241,7 @@ in {
     allowSubstitutes = true;
     paths = lib.mapAttrsToList (name: { env ? { }, tools ? [ ], source }: scriptWith env tools name source) {
       claude-agents-state.source = ../profile/hooks/agents-state.sh;
+      claude-away-retry.source = ../profile/hooks/away-retry.sh;
       claude-bash-guard.source = ../profile/hooks/bash-guard.sh;
       claude-child-git-guard.source = ../profile/hooks/child-git-guard.sh;
       claude-coding-standards = {

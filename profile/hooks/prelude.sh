@@ -25,6 +25,20 @@ handoff_name() {
   printf '%s--%s.md\n' "$slug" "$2"
 }
 
+# The state file $1 of the launcher loop: `restart` asks it for another start, `session` holds the id of the session it runs.
+# INVOCATION_ID is per jail unit; the loop's PID repeats across PID namespaces.
+# shellcheck disable=SC2329 # pkgs/default.nix prepends this to hooks that do not all call it
+loop_file() {
+  printf '%s\n' "$(handoffs_dir)/state/$1-${INVOCATION_ID:-$CLAUDE_HANDOFF_LOOP_PID}"
+}
+
+# Has the launcher loop end claude and start it again as the lines $@ say.
+# shellcheck disable=SC2329 # pkgs/default.nix prepends this to hooks that do not all call it
+request_restart() {
+  printf '%s\n' "$@" >"$(loop_file restart)" || return
+  kill -TERM "$CLAUDE_HANDOFF_LOOP_PID"
+}
+
 # Matches up to the start of a command, so a guard that puts it in front of its pattern lets a mere mention run.
 sq="'"
 # shellcheck disable=SC2034 # pkgs/default.nix prepends this to hooks that do not all read it

@@ -283,7 +283,8 @@ in {
             ];
             PostToolUseFailure = [ { matcher = "Agent"; hooks = [ (command "claude-agents-state") ]; } ];
             SubagentStop = [ { hooks = [ (command "claude-agents-state") ]; } ];
-            StopFailure = [ { hooks = [ (command "claude-agents-state") ]; } ];
+            # The retry hook waits 15 minutes before it acts.
+            StopFailure = [ { hooks = [ (command "claude-agents-state") (command "claude-away-retry" // { timeout = 1200; }) ]; } ];
             Notification = [ { matcher = "permission_prompt"; hooks = [ (command "claude-agents-state") ]; } ];
             MessageDisplay = [ { hooks = [ (command "claude-message-time") ]; } ];
             SessionEnd = [ { hooks = [ (command "claude-agents-state") ]; } ];

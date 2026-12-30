@@ -21,6 +21,11 @@ event=$(jq -r '.hook_event_name // "SessionStart"' <<<"$input")
 handoffs=$(handoffs_dir)
 context=
 
+if [[ -n ${CLAUDE_HANDOFF_LOOP_PID:-} ]]; then
+  mkdir -p -- "$handoffs/state"
+  printf '%s\n' "$session" >"$(loop_file session)"
+fi
+
 claimed=${CLAUDE_HANDOFF_FILE:-}
 
 if [[ -n $claimed && -r $claimed ]]; then

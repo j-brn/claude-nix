@@ -2,9 +2,7 @@
 
 input=$(cat)
 
-loop=${CLAUDE_HANDOFF_LOOP_PID:-}
-
-if [[ -z $loop || -n "$(jq -r '.agent_id // empty' <<<"$input")" ]]; then
+if [[ -z ${CLAUDE_HANDOFF_LOOP_PID:-} || -n "$(jq -r '.agent_id // empty' <<<"$input")" ]]; then
   exit 0
 fi
 
@@ -44,5 +42,4 @@ elif [[ -n $model && $default == *'[1m]' && $model != *haiku* ]]; then
 fi
 # The marker carries the permission mode, so the restart does not wait for a plan approval in the
 # plan-mode default, and the model unless it is the default.
-printf '%s\n%s\n%s\n' "$consumed" "$mode" "$model" >"$handoffs/state/restart-${INVOCATION_ID:-$loop}"
-kill -TERM "$loop"
+request_restart "$consumed" "$mode" "$model"
