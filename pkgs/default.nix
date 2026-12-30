@@ -263,6 +263,7 @@ in {
       };
       claude-handoff-restart.source = ../profile/hooks/handoff-restart.sh;
       claude-handoff-resume.source = ../profile/hooks/handoff-resume.sh;
+      claude-message-time.source = ../profile/hooks/message-time.sh;
       claude-ssh-reason-guard.source = ../profile/hooks/ssh-reason-guard.sh;
       claude-statusline.source = ../profile/hooks/statusline.sh;
       claude-subagent-statusline.source = ../profile/hooks/subagent-statusline.sh;

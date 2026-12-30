@@ -285,6 +285,7 @@ in {
             SubagentStop = [ { hooks = [ (command "claude-agents-state") ]; } ];
             StopFailure = [ { hooks = [ (command "claude-agents-state") ]; } ];
             Notification = [ { matcher = "permission_prompt"; hooks = [ (command "claude-agents-state") ]; } ];
+            MessageDisplay = [ { hooks = [ (command "claude-message-time") ]; } ];
             SessionEnd = [ { hooks = [ (command "claude-agents-state") ]; } ];
             UserPromptSubmit = [ { hooks = [ (command "claude-handoff-resume") (command "claude-context-guard") (command "claude-agents-state") ]; } ];
             SessionStart = [
