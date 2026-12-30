@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use review_access::Review;
 use tokio::net::TcpListener;
 
+mod area;
 mod ctl;
 mod files;
 mod page;
