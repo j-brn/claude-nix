@@ -24,6 +24,8 @@ pub(crate) enum Op {
     /// Waits for a verdict on the current revision and prints the result line. The newest
     /// wait wins: starting one answers every older wait with verdict `none`.
     Wait,
+    /// Prints the state of the current revision, with its verdict whether or not a wait took it.
+    Status,
     /// Gives every pending wait the verdict `none` and ends the server.
     Finish,
 }
@@ -33,6 +35,7 @@ impl Op {
         match self {
             Op::Publish => "publish",
             Op::Wait => "wait",
+            Op::Status => "status",
             Op::Finish => "finish",
         }
     }
@@ -155,6 +158,7 @@ impl Server for Page {
         let reply = match command.trim_end() {
             "publish" => self.publish(),
             "wait" => return self.wait(&conn),
+            "status" => format!("ok {}", self.lock().status(&self.task)),
             "finish" => {
                 self.close();
                 // The process ends next either way; a client that is gone needs no reply.

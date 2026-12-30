@@ -110,6 +110,64 @@ fn only_the_newest_wait_gets_the_verdict() {
 }
 
 #[test]
+fn status_reports_a_verdict_whether_or_not_a_wait_took_it() {
+    let server = Server::start();
+    let status = || result_line(server.spawn_ctl("status"));
+
+    assert_eq!(status(), json!({"state": "gone"}));
+
+    server.stage_variants();
+    server.publish();
+
+    for _ in 0..2 {
+        assert_eq!(status(), json!({"state": "open", "revision": 1}));
+    }
+
+    assert_eq!(
+        server
+            .verdict(&json!({"revision": 1, "verdict": "approve", "variant": "B"}))
+            .status,
+        200
+    );
+
+    let before = [status(), status()];
+    let result = result_line(server.spawn_ctl("wait"));
+    let decided = json!({"state": "approve", "revision": 1, "result": result});
+
+    assert_eq!(result["verdict"], "approve");
+    assert_eq!(before, [decided.clone(), decided.clone()]);
+    assert_eq!(status(), decided);
+
+    server.stage_single();
+    server.publish();
+    assert_eq!(status(), json!({"state": "open", "revision": 2}));
+}
+
+#[test]
+fn status_leaves_a_pending_wait_alone() {
+    let server = Server::start();
+
+    server.stage_variants();
+    server.publish();
+
+    let mut wait = server.spawn_ctl("wait");
+
+    server.await_waits(1);
+    assert_eq!(
+        result_line(server.spawn_ctl("status")),
+        json!({"state": "open", "revision": 1})
+    );
+    assert!(still_waiting(&mut wait));
+    assert_eq!(
+        server
+            .verdict(&json!({"revision": 1, "verdict": "feedback"}))
+            .status,
+        200
+    );
+    assert_eq!(result_line(wait)["verdict"], "feedback");
+}
+
+#[test]
 fn a_wait_across_a_publish_returns_the_newer_revision() {
     let server = Server::start();
 
@@ -278,7 +336,7 @@ fn the_tcp_listener_has_no_control_routes() {
 fn ctl_without_a_server_exits_one() {
     let dir = short_socket_dir(Path::new(&unique("drs")));
 
-    for op in ["publish", "wait", "finish"] {
+    for op in ["publish", "wait", "status", "finish"] {
         let start = Instant::now();
         let out = ctl_in(&dir, op)
             .env("DR_CTL_WAIT_MS", "300")

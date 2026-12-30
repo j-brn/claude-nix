@@ -129,6 +129,25 @@ struct Line<'a> {
     verdict: &'a Verdict,
 }
 
+impl<'a> Line<'a> {
+    /// Without a `revision`, the line has number 0 and an empty stage.
+    fn new(task: &'a str, revision: Option<&'a Revision>, verdict: &'a Verdict) -> Self {
+        Self {
+            task,
+            revision: revision.map_or(0, |r| r.number),
+            stage: revision.map_or("", |r| &r.stage),
+            verdict,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Decided<'a> {
+    state: Kind,
+    revision: u64,
+    result: Line<'a>,
+}
+
 /// The body of `POST /__dr/verdict`.
 #[derive(Deserialize)]
 pub(crate) struct Form {
@@ -454,14 +473,8 @@ impl State {
     /// The newest wait wins: only it gets the current revision's undelivered verdict, and an
     /// older wait gets verdict `none` at once, as every wait does once the server ends.
     pub(crate) fn take(&mut self, task: &str, wait: u64) -> Option<(String, Option<u64>)> {
-        let line = |revision: u64, stage: &str, verdict: &Verdict| {
-            serde_json::to_string(&Line {
-                task,
-                revision,
-                stage,
-                verdict,
-            })
-            .expect("a line serialises")
+        let line = |revision: Option<&Revision>, verdict: &Verdict| {
+            serde_json::to_string(&Line::new(task, revision, verdict)).expect("a line serialises")
         };
 
         if wait == self.newest
@@ -470,7 +483,7 @@ impl State {
         {
             r.delivered = true;
 
-            return Some((line(r.number, &r.stage, verdict), Some(r.number)));
+            return Some((line(Some(r), verdict), Some(r.number)));
         }
 
         let none = Verdict {
@@ -479,9 +492,25 @@ impl State {
             comment: String::new(),
             comments: Vec::new(),
         };
-        let stage = self.revisions.back().map_or("", |r| r.stage.as_str());
 
-        (self.ending || wait != self.newest).then(|| (line(self.current(), stage, &none), None))
+        (self.ending || wait != self.newest).then(|| (line(self.revisions.back(), &none), None))
+    }
+
+    /// The JSON line of `ctl status`: the current revision's verdict, delivered or not, or `open`.
+    /// It is `gone` when no verdict can come: nothing is published, or the server is ending.
+    pub(crate) fn status(&self, task: &str) -> String {
+        match self.revisions.back().map(|r| (r, r.verdict.as_ref())) {
+            Some((r, Some(verdict))) => serde_json::to_string(&Decided {
+                state: verdict.verdict,
+                revision: r.number,
+                result: Line::new(task, Some(r), verdict),
+            })
+            .expect("a status serialises"),
+            Some((r, None)) if !self.ending => {
+                format!(r#"{{"state":"open","revision":{}}}"#, r.number)
+            }
+            _ => r#"{"state":"gone"}"#.into(),
+        }
     }
 
     /// Marks the verdict on revision `number` undelivered again.
@@ -513,6 +542,7 @@ mod tests {
         });
 
         assert_eq!(state.view("", "").get("ending"), None);
+        assert_eq!(state.status("t"), r#"{"state":"open","revision":1}"#);
 
         state.ending = true;
 
@@ -522,5 +552,15 @@ mod tests {
             Err(Refused::Conflict(_))
         ));
         assert!(state.revisions[0].verdict.is_none());
+        assert_eq!(state.status("t"), r#"{"state":"gone"}"#);
+
+        state.ending = false;
+        assert!(state.decide(form("feedback").unwrap()).is_ok());
+        state.ending = true;
+
+        assert_eq!(
+            state.status("t"),
+            r#"{"state":"feedback","revision":1,"result":{"task":"t","revision":1,"stage":"layout","verdict":"feedback","variant":null,"comment":"","comments":[]}}"#
+        );
     }
 }

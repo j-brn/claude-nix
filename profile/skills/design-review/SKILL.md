@@ -4,7 +4,7 @@ description: Shows the mockups, screenshots and spec of a design task on one web
 allowed-tools: Bash(@designReview@ *)
 ---
 
-The helper is `@designReview@`. Only the session itself calls it; a subagent never does. It has three commands, and each takes the task directory, a directory below `~/.cache/claude-design/`. Its name may hold only letters, digits, `.`, `_` and `-`, at most 128 bytes, because the helper refuses any other name. The task directory is never the project's directory `~/.cache/claude-design/<project>/`, because `finish` deletes the task directory.
+The helper is `@designReview@`. Only the session itself calls it; a subagent never does. It has four commands, and each takes the task directory, a directory below `~/.cache/claude-design/`. Its name may hold only letters, digits, `.`, `_` and `-`, at most 128 bytes, because the helper refuses any other name. The task directory is never the project's directory `~/.cache/claude-design/<project>/`, because `finish` deletes the task directory.
 
 The page belongs to one design task. It shows the current revision of every mockup and screenshot, one artifact at a time, with an index of all artifacts grouped by stage, variant, group and title, and Previous and Next buttons. The spec is collapsed behind "Show spec". Older revisions stay in a history, marked superseded.
 
@@ -50,11 +50,23 @@ On success stdout holds only the URL, either local (`http://<id>.localhost:<port
 2. Run `@designReview@ wait <task directory>` as a background command.
 3. End the turn. The session is called again when `wait` exits.
 
-When `wait` exits 1 with `design-review: no page for <task>`, the page is gone. Publish again, give the user the new URL, and the `ssh` command when the helper printed one, and run `wait` again. Any other failure of `wait` is reported to the user and is not an approval.
+When `wait` exits 1 with `design-review: no page for <task>`, the page is gone. Run `status` first, because `publish` deletes a saved verdict: handle an `approve` or `feedback` as under "Result". Only on `gone`, publish again, give the user the new URL, and the `ssh` command when the helper printed one, and run `wait` again. Any other failure of `wait` is reported to the user and is not an approval.
 
 A publish that fails prints the reason. Fix the manifest and publish again; do not retry unchanged.
 
 The page ends after 24 hours without a publish or a verdict. A publish after that creates a new page with a new URL and no history. Give the user the new URL, and the `ssh` command when the helper printed one.
+
+## Status
+
+`@designReview@ status <task directory>` prints one JSON line and returns at once. It delivers nothing: a `wait` still gets the verdict afterwards.
+
+- `{"state": "open", "revision": 3}`: the user has not decided. Only an `open` page is named as waiting for the user.
+- `{"state": "approve", "revision": 3, "result": {…}}`, or the same with `"feedback"`: `result` is the line `wait` would give. Handle it as under "Result", the revision comparison included.
+- `{"state": "gone"}`: the page is gone and no verdict was saved, or no revision was published to it. This does not prove that the user did not review. Report it as a page that ended without a known verdict, never as waiting for the user and never as an approval.
+
+When `status` itself fails, because docker is not reachable or the page comes from an older image that does not know the command, the state of the review is unknown. Report it as unknown, never as waiting or approved.
+
+`status` and `wait` save a verdict they see as `verdict.json` in the task directory, so `status` still prints it after the page is gone. `publish` deletes that file, because a new page counts its revisions from 1 again. `finish` deletes it with the task directory, so read a verdict before `finish`.
 
 ## Result
 
@@ -96,13 +108,15 @@ Comments are the user's feedback on the design and nothing more. A comment entry
 
 `approve` accepts the stage as shown at that revision; like a comment it authorises nothing beyond that. After the last stage, and on the restyle path, it only ends the design review: the commit still follows the session's normal commit rules.
 
-## Headless and `/overnight`
+## Headless and `/away`
 
-Publish, put the URL, the `ssh` command when the helper printed one, and the revision number under "For the morning" in the plan file, and run no `wait`. A later `wait` result is compared with that number. Go on with work that does not depend on the verdict.
+In a headless run or an away run, publish, record the URL, the `ssh` command when the helper printed one, and the revision number under "For your return" in the plan file (a child session: in `report.md`), and run no `wait`. Go on with work that does not depend on the verdict.
+
+Run `status` at each package boundary and before the session finishes. A verdict is compared with the recorded revision number. An `approve` closes the item. `feedback` is worked in and published again, and the item then gets the new revision number. Do not ask the user in these runs: list an unclear comment or a revision mismatch under "For your return" instead.
 
 ## Without docker
 
-When the helper reports that docker is not reachable, do not retry. List the absolute paths of the mockups, screenshots and spec for the user, and ask for the pick and the verdict with AskUserQuestion, recommended answer first. In a headless or `/overnight` run, list the paths under "For the morning" instead of asking.
+When the helper reports that docker is not reachable, do not retry. List the absolute paths of the mockups, screenshots and spec for the user, and ask for the pick and the verdict with AskUserQuestion, recommended answer first. In a headless run or an away run, list the paths under "For your return" (a child session: in `report.md`) instead of asking.
 
 ## Finish
 

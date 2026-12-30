@@ -60,6 +60,7 @@ case $cmd in
           echo 'artifact layout/a.html is missing' >&2
           exit 1
         }
+        [[ ! -e $FAKE/late ]] || cp -- "$FAKE/result" "$(<"$FAKE/late")"
         revision=$(($(cat -- "$FAKE/revision" 2>/dev/null || echo 0) + 1))
         echo "$revision" | tee -- "$FAKE/revision"
         ;;
@@ -77,6 +78,17 @@ case $cmd in
           exit 1
         }
         cat -- "$FAKE/result"
+        ;;
+      status)
+        [[ ! -e $FAKE/status_stops ]] || {
+          rm -f -- "$FAKE/state"
+          exit 137
+        }
+        [[ ! -e $FAKE/status_fails ]] || {
+          echo 'design-review-server: server not reachable' >&2
+          exit 1
+        }
+        cat -- "$FAKE/status"
         ;;
       finish)
         echo finished
@@ -136,7 +148,7 @@ expect() {
 reset() {
   rm -rf -- "$FAKE/argv" "$FAKE/state" "$FAKE/incoming" "$FAKE/revision" "$FAKE/exited" "$FAKE/publish_fails" \
     "$FAKE/noport" "$FAKE/wait_stops" "$FAKE/wait_fails" "$FAKE/finish_fails" "$FAKE/rm_fails" \
-    "$FAKE/wait_exits" "$FAKE/public" "$FAKE/body"
+    "$FAKE/wait_exits" "$FAKE/status_stops" "$FAKE/status_fails" "$FAKE/late" "$FAKE/public" "$FAKE/body"
 }
 
 # A noexec TMPDIR would hand every call to the real docker further down PATH.
@@ -239,7 +251,7 @@ done
 long=$(printf 'a._-%.0s' {1..32})
 for bad in "$base/has space" "$base/${long}x"; do
   mkdir -p -- "$bad"
-  for cmd in publish wait finish; do
+  for cmd in publish wait status finish; do
     reset
     expect 2 dr "$cmd" "$bad" <<<"$manifest" 2>"$ROOT/err" >/dev/null
     [[ ! -e $FAKE/argv ]] || fail "$cmd with a refused task dir name reached docker: $bad"
@@ -268,6 +280,7 @@ echo '{}' >"$task/review.json"
 expect 1 dr publish "$task" <<<"$manifest" 2>"$ROOT/err" >/dev/null
 grep -q -- 'docker daemon is not reachable' "$ROOT/err" || fail "unreachable docker message: $(<"$ROOT/err")"
 expect 1 dr wait "$task" 2>/dev/null
+expect 1 dr status "$task" 2>/dev/null
 expect 1 dr finish "$task" 2>/dev/null
 [[ -f $task/review.json ]] || fail "finish without docker deleted the task dir"
 rm -- "$FAKE/down"
@@ -304,6 +317,83 @@ echo running >"$FAKE/state"
 touch -- "$FAKE/wait_fails"
 expect 1 dr wait "$task" 2>"$ROOT/err" >/dev/null
 [[ $(<"$ROOT/err") == 'design-review-server: server not reachable' ]] || fail "failed ctl wait: $(<"$ROOT/err")"
+
+# expect_status <what> <line>: `status` prints <line> and exits 0.
+expect_status() {
+  out=$(dr status "$task" 2>"$ROOT/err") || fail "$1: status exit status: $(<"$ROOT/err")"
+  [[ $out == "$2" ]] || fail "$1: status: $out"
+}
+approved='{"task":"t1","revision":1,"stage":"layout","verdict":"approve","variant":null,"comment":"a \"b\" \\ ü","comments":[]}'
+approved_status="{\"state\":\"approve\",\"revision\":1,\"result\":$approved}"
+gone='{"state":"gone"}'
+
+reset
+rm -f -- "$task/verdict.json"
+expect_status "no page and no verdict" "$gone"
+out=$(dr status "$base/missing") || fail "status of a missing task dir"
+[[ $out == "$gone" && ! -e $base/missing ]] || fail "status of a missing task dir: $out"
+
+echo running >"$FAKE/state"
+echo '{"state":"open","revision":1}' >"$FAKE/status"
+expect_status "open page" '{"state":"open","revision":1}'
+[[ ! -e $task/verdict.json ]] || fail "status saved an open page"
+echo "$approved_status" >"$FAKE/status"
+for _ in 1 2; do
+  expect_status "approved page" "$approved_status"
+  [[ $(<"$task/verdict.json") == "$approved" ]] || fail "status saved: $(<"$task/verdict.json")"
+done
+touch -- "$FAKE/status_stops"
+expect_status "page that ends before the exec" "$approved_status"
+expect_status "page gone after a status" "$approved_status"
+
+reset
+echo running >"$FAKE/state"
+echo "$gone" >"$FAKE/status"
+expect_status "running page without a revision" "$gone"
+
+reset
+echo running >"$FAKE/state"
+touch -- "$FAKE/status_fails"
+expect 1 dr status "$task" >"$ROOT/out" 2>"$ROOT/err"
+[[ ! -s $ROOT/out && $(<"$ROOT/err") == 'design-review-server: server not reachable' ]] || fail "failed ctl status: $(<"$ROOT/out") $(<"$ROOT/err")"
+
+reset
+rm -- "$task/verdict.json"
+echo running >"$FAKE/state"
+echo '{"task":"t1","revision":1,"verdict":"none"}' >"$FAKE/result"
+dr wait "$task" >/dev/null || fail "wait without a verdict"
+[[ ! -e $task/verdict.json ]] || fail "wait saved verdict none"
+echo "$approved" >"$FAKE/result"
+[[ $(dr wait "$task") == "$approved" ]] || fail "wait changed the verdict"
+rm -- "$FAKE/state"
+expect_status "page gone after a wait" "$approved_status"
+
+reset
+dr publish "$task" <<<"$manifest" >/dev/null 2>&1 || fail "publish after a verdict"
+[[ ! -e $task/verdict.json && ! -e $FAKE/incoming/verdict.json ]] || fail "publish kept the verdict of an earlier page"
+echo "$task/verdict.json" >"$FAKE/late"
+dr publish "$task" <<<"$manifest" >/dev/null 2>&1 || fail "publish during a verdict"
+rm -- "$FAKE/state"
+expect_status "page gone after a new publish" "$gone"
+
+echo "$approved" >"$ROOT/victim"
+ln -s -- "$ROOT/victim" "$task/verdict.json"
+expect_status "symlinked verdict" "$gone"
+rm -- "$task/verdict.json"
+for bad in '' 'not json' '[1]' '{"verdict":"none","revision":1}' '{"verdict":"approve"}' "$approved$approved"; do
+  printf '%s\n' "$bad" >"$task/verdict.json"
+  expect_status "saved verdict $bad" "$gone"
+done
+
+rm -- "$task/verdict.json"
+mkdir -- "$task/verdict.json"
+echo running >"$FAKE/state"
+echo "$approved_status" >"$FAKE/status"
+[[ $(dr wait "$task" 2>"$ROOT/err") == "$approved" ]] || fail "wait swallowed a verdict it could not save"
+grep -q -- 'could not be saved' "$ROOT/err" || fail "unsaved verdict message: $(<"$ROOT/err")"
+expect_status "verdict that cannot be saved" "$approved_status"
+[[ -z $(find "$task" -name ".verdict.json.*") ]] || fail "failed save left a temp file"
+rmdir -- "$task/verdict.json"
 
 reset
 echo running >"$FAKE/state"
