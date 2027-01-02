@@ -9,9 +9,11 @@ let
     hash = "sha256-YDairlA3SVNGJoDO36QUoXK3RI4ikjAXyt7B7mK3JMM=";
   };
 
+  hetznerModels = (import ../lib/hetzner.nix).models;
+
   # In pico-dollars per token: {<model>: {rates: {in, out, cr, cw}, tier: {above: <tokens>, rates} or null}}.
   claudePrices = pkgs.runCommand "claude-prices.json" { nativeBuildInputs = [ pkgs.jq ]; } ''
-    jq --sort-keys '
+    jq --sort-keys --argjson hetzner ${pkgs.lib.escapeShellArg (builtins.toJSON hetznerModels)} '
       def pico: . * 1e12 | round;
       def rates($above):
         .["input_cost_per_token" + $above] as $in
@@ -32,6 +34,11 @@ let
                 tier: (if $tiers == [] then null else {above: ($tiers[0] | tonumber * 1000), rates: rates("_above_\($tiers[0])k_tokens")} end)
               }))
       | if has("claude-opus-5-6") then . else error("no price of claude-opus-5-6") end
+      # Hetzner lists EUR per million tokens; the number counts as USD, unconverted.
+      | . + ($hetzner | map_values({
+          rates: ({in: .input, out: .output, cr: .cachedInput, cw: .input} | map_values(. * 1e6 | round)),
+          tier: null
+        }))
     ' ${litellmPrices} > "$out"
   '';
 
@@ -40,8 +47,13 @@ let
     mkdir -p usage/raw projects
     echo '{"auth":"a.json","model":"claude-opus-5-6","sid":"","in":1000,"out":1000,"cr":1000,"cw":1000,"un":0}' \
       > usage/raw/2026-12-28.jsonl
+    echo '{"auth":"a.json","model":"zai-org/GLM-5.3","sid":"","in":1000,"out":1000,"cr":1000,"cw":1000,"un":0}' \
+      >> usage/raw/2026-12-28.jsonl
     claude-gateway-stats tick --usage usage --state state --projects projects --prices ${claudePrices} --report report
     jq -e '.rows[0].usd_micro == 32200' state/rollup/local/2026-12-28.json
+    jq -e '.rows[] | select(.model == "zai-org/GLM-5.3") | .usd_micro == 3938' state/rollup/local/2026-12-28.json
+    jq -e --argjson models ${pkgs.lib.escapeShellArg (builtins.toJSON (builtins.attrNames hetznerModels))} \
+      '$models - keys == []' ${claudePrices}
     touch "$out"
   '';
 
