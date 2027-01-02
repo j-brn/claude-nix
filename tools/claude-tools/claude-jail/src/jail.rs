@@ -15,6 +15,7 @@ use nix::unistd::Pid;
 use crate::config::Config;
 use crate::job::{Job, SHELL};
 use crate::net::parse_pid;
+use crate::task_binds::task_env;
 
 pub(crate) const TICK: Duration = Duration::from_millis(200);
 const WATCH_TRIES: u32 = 50;
@@ -54,7 +55,7 @@ const JOB: [&str; 4] = [
 ];
 // A job outlives its session, so it gets nothing that belongs to one; the user manager's own
 // environment may hold some of these too.
-const SESSION_ENV: [&str; 16] = [
+const SESSION_ENV: [&str; 18] = [
     "SSH_AUTH_SOCK",
     "CLAUDE_SSH_AGENT_MODE",
     "GIT_SSH_COMMAND",
@@ -62,6 +63,8 @@ const SESSION_ENV: [&str; 16] = [
     "CLAUDE_SSH_FETCH_SOCK",
     "CLAUDE_SSH_KNOWN_HOSTS",
     "CLAUDE_HOST_EXEC_SOCK",
+    "CLAUDE_GITHUB_MCP_SOCK",
+    "CLAUDE_JAIL_UNIT",
     "ANTHROPIC_BASE_URL",
     "CLAUDE_GATEWAY_KEY_FILE",
     task::ENV_SSH_AGENT,
@@ -96,7 +99,8 @@ pub(crate) struct Jail<'a> {
     pub(crate) agent_sock: PathBuf,
     pub(crate) fetch_sock: Option<PathBuf>,
     pub(crate) host_sock: PathBuf,
-    pub(crate) task_env: Vec<(&'static str, OsString)>,
+    pub(crate) github_sock: PathBuf,
+    pub(crate) role: String,
     pub(crate) held: Vec<(PathBuf, u64, u64, File)>,
 }
 
@@ -280,7 +284,7 @@ impl Jail<'_> {
             }
         }
 
-        for (name, value) in &self.task_env {
+        for (name, value) in task_env(&self.role) {
             run.arg("-E").arg(pair(name, value));
         }
 
@@ -318,7 +322,11 @@ impl Jail<'_> {
         run.arg("-E")
             .arg(pair("CLAUDE_SSH_KNOWN_HOSTS", &config.known_hosts))
             .arg("-E")
-            .arg(pair("CLAUDE_HOST_EXEC_SOCK", &self.host_sock));
+            .arg(pair("CLAUDE_HOST_EXEC_SOCK", &self.host_sock))
+            .arg("-E")
+            .arg(pair("CLAUDE_GITHUB_MCP_SOCK", &self.github_sock))
+            .arg("-E")
+            .arg(pair("CLAUDE_JAIL_UNIT", &self.unit));
     }
 
     fn add_git_config(&self, run: &mut Command) {
@@ -506,6 +514,7 @@ mod tests {
             vim: "/store/vim".into(),
             ssh_filter: "/store/ssh-filter".into(),
             host_exec: "/store/host-exec".into(),
+            github_mcp: None,
             ssh_agent_mode: "confirm".into(),
             ssh_agent_unlock: None,
             unlock_phrase_file: None,
@@ -576,7 +585,8 @@ mod tests {
             agent_sock: "/run/user/1000/claude-ssh/claude-jail-7.sock".into(),
             fetch_sock: None,
             host_sock: PathBuf::new(),
-            task_env: vec![],
+            github_sock: PathBuf::new(),
+            role: String::new(),
             held: vec![
                 ("/home/u/repo".into(), 1, 2, File::open("/").unwrap()),
                 ("/home/u/.claude/ide".into(), 3, 4, File::open("/").unwrap()),
@@ -592,7 +602,7 @@ mod tests {
             .collect()
     }
 
-    const JAIL_UNIT_ARGV: [&str; 82] = [
+    const JAIL_UNIT_ARGV: [&str; 86] = [
         "/store/systemd-run",
         "--user",
         "-t",
@@ -664,6 +674,10 @@ mod tests {
         "CLAUDE_SSH_KNOWN_HOSTS=/store/known_hosts",
         "-E",
         "CLAUDE_HOST_EXEC_SOCK=",
+        "-E",
+        "CLAUDE_GITHUB_MCP_SOCK=",
+        "-E",
+        "CLAUDE_JAIL_UNIT=claude-jail-7",
         "-E",
         "DOCKER_HOST=unix:///run/claude-docker/docker.sock",
         "-E",

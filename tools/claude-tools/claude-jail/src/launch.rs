@@ -19,13 +19,12 @@ use crate::mcp_servers::refuse_undeclared_mcp_servers;
 use crate::mounts::Mounts;
 use crate::net::{is_alive, parse_pid};
 use crate::preset::preset;
-use crate::root::{
-    git_root, refuse_bound_phrase, refuse_bound_runtime, refuse_symlinked_cwd, role_checks,
-};
+use crate::root::{git_root, refuse_bound, refuse_symlinked_cwd, role_checks};
 use crate::services::{
-    SSH_DIR, SshAccess, remove_grant, remove_stale, start_host_broker, start_ssh_filter,
+    SSH_DIR, SshAccess, remove_grant, remove_stale, start_github_filter, start_host_broker,
+    start_ssh_filter,
 };
-use crate::task_binds::{TaskBinds, meta_roots, task_env};
+use crate::task_binds::{TaskBinds, meta_roots};
 use crate::wrap::{read_args, wrap, write_private};
 
 pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
@@ -68,11 +67,9 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         key
     });
 
-    refuse_bound_phrase(&config, &home, &mounts.bind, &mounts.read_only);
-
     let runtime = runtime_dir();
 
-    refuse_bound_runtime(&runtime, &mounts);
+    refuse_bound(&config, &home, &runtime, &mounts);
 
     let pid = process::id();
     let args = match jail_args {
@@ -80,7 +77,6 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         None if wraps => wrap(&config, &runtime, &exe, config_path, args, &git_root, &home),
         None => args.to_vec(),
     };
-    let tmux = (prompt == "terminal").then_some(config.tmux.as_str());
     let unit = format!("{}{pid}", job::SESSION_PREFIX);
     let access = SshAccess {
         upstream,
@@ -109,7 +105,8 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         agent_sock: PathBuf::new(),
         fetch_sock: None,
         host_sock: PathBuf::new(),
-        task_env: task_env(&role),
+        github_sock: PathBuf::new(),
+        role,
         held: mounts.held,
     };
 
@@ -119,7 +116,7 @@ pub(crate) fn main(config_path: &Path, args: &[OsString]) -> ! {
         &host_exec,
         &git_root,
         &runtime,
-        tmux,
+        &prompt,
         meta_roots.as_deref(),
     );
     run(&config, &jail, &args, &git_root, &runtime);
@@ -131,7 +128,7 @@ fn start_services(
     host_exec: &str,
     git_root: &Path,
     runtime: &Path,
-    tmux: Option<&str>,
+    prompt_mode: &str,
     meta: Option<&[PathBuf]>,
 ) {
     // It would silence the unlock screen for a session that never denied one.
@@ -142,6 +139,7 @@ fn start_services(
     }
 
     let dir = runtime.join(SSH_DIR);
+    let tmux = (prompt_mode == "terminal").then_some(jail.config.tmux.as_str());
 
     if jail.ssh_mode == "off" {
         // No filter of this session removes what the last one of its scope left when it was killed.
@@ -175,6 +173,8 @@ fn start_services(
         jail.bind
             .push((jail.host_sock.clone(), jail.host_sock.clone()));
     }
+
+    start_github_filter(jail, git_root, runtime, tmux);
 }
 
 // agent-sweep reads the record, and sweeps nothing while a session without one runs.

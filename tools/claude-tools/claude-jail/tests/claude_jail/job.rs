@@ -8,10 +8,11 @@ use std::process::{Command, Stdio};
 use host_service::job::{self, Record};
 use nix::sched::CloneFlags;
 use nix::sys::signal::Signal;
+use nix::sys::stat::{Mode, SFlag, mknod};
 use test_support::{WAIT, bash, wait_until};
 
 use crate::fixture::{
-    CLAUDE_JAIL, Launch, READ_ONLY_TAIL, Target, enter, exit, fake, identity_maps,
+    CLAUDE_JAIL, FAKE_UNUSED, Launch, READ_ONLY_TAIL, Target, enter, exit, fake, identity_maps,
     no_userns_mounts, numbers, property, signal,
 };
 
@@ -276,6 +277,8 @@ fn gets_nothing_that_belongs_to_a_session() {
         "CLAUDE_SSH_FETCH_SOCK",
         "CLAUDE_SSH_KNOWN_HOSTS",
         "CLAUDE_HOST_EXEC_SOCK",
+        "CLAUDE_GITHUB_MCP_SOCK",
+        "CLAUDE_JAIL_UNIT",
         "ANTHROPIC_BASE_URL",
         "CLAUDE_GATEWAY_KEY_FILE",
         "CLAUDE_GATEWAY",
@@ -295,6 +298,7 @@ fn gets_nothing_that_belongs_to_a_session() {
     f.launch.config["gatewayDefault"] = serde_json::json!(true);
     f.launch.config["gatewayReport"] = serde_json::json!(true);
     f.launch.config["gh"] = serde_json::json!(true);
+    f.launch.config["githubMcp"] = serde_json::json!(fake(&f.launch.base, "filter", FAKE_UNUSED));
 
     assert_eq!(f.run(), (Some(0), String::new()));
 
@@ -313,6 +317,7 @@ fn gets_nothing_that_belongs_to_a_session() {
     assert!(!argv.join("\n").contains("host-run"), "{argv:?}");
     assert!(!argv.join("\n").contains("claude-gateway"), "{argv:?}");
     assert!(!argv.join("\n").contains("claude-gh"), "{argv:?}");
+    assert!(!f.launch.read("cat.log").contains("claude-github"));
 }
 
 #[test]
@@ -467,6 +472,11 @@ fn refuses_before_the_unit_starts() {
 fn refuses_a_root_that_overlaps_a_reserved_path() {
     for (link, root, reserved) in [
         (None, ".local/state/claude-gh", ".local/state/claude-gh"),
+        (
+            None,
+            ".local/state/claude-github",
+            ".local/state/claude-github",
+        ),
         (None, ".local/state/nix/x", ".local/state/nix"),
         (None, ".cache/x", ".cache"),
         (None, ".claude", ".claude"),
@@ -566,6 +576,40 @@ fn refuses_a_root_that_holds_the_runtime_directory() {
         f.launch.repo
     ));
     assert!(!f.launch.base.join("main.pid").exists());
+}
+
+#[test]
+fn refuses_an_extra_path_that_holds_or_is_the_socket_of_the_github_server() {
+    let sock = "run/claude-github-server.sock";
+
+    for entry in ["run", sock] {
+        let mut f = Fixture::new();
+        let runtime = f.launch.home.join("run");
+        let path = f.launch.home.join(entry);
+
+        fs::create_dir(&runtime).unwrap();
+        mknod(
+            &f.launch.home.join(sock),
+            SFlag::S_IFSOCK,
+            Mode::S_IRUSR | Mode::S_IWUSR,
+            0,
+        )
+        .unwrap();
+        f.launch.set("XDG_RUNTIME_DIR", runtime.to_str());
+        f.launch.config["extraBindPaths"] = serde_json::json!([entry]);
+        f.assert_fails(&if entry == sock {
+            format!(
+                "extraBindPaths entry {path:?} is or passes through a symlink, is not a directory \
+                 or cannot be created."
+            )
+        } else {
+            format!(
+                "refusing to launch, since the jail gets {path:?}, which is, contains or lies \
+                 below the runtime directory {runtime:?}."
+            )
+        });
+        assert!(f.launch.run_argv().is_empty());
+    }
 }
 
 #[test]

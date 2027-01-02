@@ -316,6 +316,11 @@ fn refuses_a_root_that_overlaps_a_reserved_path_except_around_the_git_configurat
         (None, ".cache/x", Some(".cache")),
         (None, ".local/state/nix", Some(".local/state/nix")),
         (
+            None,
+            ".local/state/claude-github",
+            Some(".local/state/claude-github"),
+        ),
+        (
             Some((".nix-profile", Target::Dir("profile"))),
             "profile",
             Some(".nix-profile"),

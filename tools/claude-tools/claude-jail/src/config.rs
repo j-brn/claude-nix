@@ -38,6 +38,7 @@ pub(crate) struct Config {
     pub(crate) vim: String,
     pub(crate) ssh_filter: String,
     pub(crate) host_exec: String,
+    pub(crate) github_mcp: Option<String>,
     pub(crate) ssh_agent_mode: String,
     pub(crate) ssh_agent_unlock: Option<String>,
     pub(crate) unlock_phrase_file: Option<String>,

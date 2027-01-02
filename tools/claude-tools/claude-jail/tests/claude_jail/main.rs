@@ -8,6 +8,7 @@
 mod check;
 mod config;
 mod fixture;
+mod github_mcp;
 mod job;
 mod launch;
 mod mcp_servers;

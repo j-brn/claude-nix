@@ -16,6 +16,9 @@ use crate::held::hold;
 use crate::jail::RUN_KEPT;
 use crate::mounts::{GIT_CONFIG, Mounts, Purpose, reserved_paths};
 
+/// The socket of the proxy that writes to GitHub, below home.
+pub(crate) const GITHUB_PROXY: &str = ".local/state/claude-github/sock";
+
 // The kernel follows no more in one path.
 const MAX_LINKS: u32 = 40;
 
@@ -175,9 +178,37 @@ pub(crate) fn overlaps(path: &Path, dir: &Path) -> bool {
     path.starts_with(resolved(dir)) || way_to(dir).0.iter().any(|part| part.starts_with(path))
 }
 
+/// Refuses a launch whose jail, of a session or a job, would get what only the host may use.
+pub(crate) fn refuse_bound(config: &Config, home: &Path, runtime: &Path, mounts: &Mounts) {
+    refuse_bound_phrase(config, home, &mounts.bind, &mounts.read_only);
+
+    if config.github_mcp.is_some() {
+        refuse_visible_proxy(home, mounts);
+    }
+
+    refuse_bound_runtime(runtime, mounts);
+}
+
+/// Refuses a launch whose jail could write to GitHub without a prompt, as when the state directory of
+/// the proxy is a symlink to a place the jail sees.
+fn refuse_visible_proxy(home: &Path, mounts: &Mounts) {
+    let proxy = home.join(GITHUB_PROXY);
+    let hidden = way_to(&proxy)
+        .0
+        .last()
+        .is_some_and(|real| is_hidden(home, real));
+
+    if !hidden || bound(mounts).any(|path| overlaps(&path, &proxy)) {
+        fatal(&format!(
+            "refusing to launch, since {proxy:?} leads to a place that the jail sees, so it could \
+             reach the GitHub proxy past the filter."
+        ));
+    }
+}
+
 /// Refuses a launch whose jail could read or replace the phrase that tells the real unlock screen
 /// from one a jail draws.
-pub(crate) fn refuse_bound_phrase(
+fn refuse_bound_phrase(
     config: &Config,
     home: &Path,
     bind: &[(PathBuf, PathBuf)],
@@ -211,11 +242,7 @@ pub(crate) fn refuse_bound_phrase(
 
     let real = resolved(file);
 
-    // Outside these two the jail sees the host's files read-only without a bind.
-    if ![&resolved(home), Path::new("/run")]
-        .iter()
-        .any(|hidden| real.starts_with(hidden))
-    {
+    if !is_hidden(home, &real) {
         fatal(&format!(
             "refusing to launch, since the phrase file {real:?} is neither below HOME nor below \
              /run, so the jail could read it."
@@ -223,9 +250,15 @@ pub(crate) fn refuse_bound_phrase(
     }
 }
 
+/// Whether the real path `path` lies where a jail sees only what it binds. Elsewhere it sees the host's
+/// files read-only, and can connect to the sockets among them.
+fn is_hidden(home: &Path, path: &Path) -> bool {
+    path.starts_with(resolved(home)) || path.starts_with("/run")
+}
+
 /// Refuses a launch whose jail would get more of the runtime directory than the sockets the launcher
 /// adds later, since that holds the sockets of other jails, the approved pushes and the launch records.
-pub(crate) fn refuse_bound_runtime(runtime: &Path, mounts: &Mounts) {
+fn refuse_bound_runtime(runtime: &Path, mounts: &Mounts) {
     let runtime = resolved(runtime);
 
     if let Some(path) = overlapping(&runtime, mounts) {
@@ -237,6 +270,11 @@ pub(crate) fn refuse_bound_runtime(runtime: &Path, mounts: &Mounts) {
 }
 
 fn overlapping(runtime: &Path, mounts: &Mounts) -> Option<PathBuf> {
+    bound(mounts).find(|path| path.starts_with(runtime) || runtime.starts_with(path))
+}
+
+/// The real path of each file that the jail gets.
+fn bound(mounts: &Mounts) -> impl Iterator<Item = PathBuf> {
     // A path may lead elsewhere by now, but the jail starts only with the file held for it.
     let held = mounts
         .held
@@ -250,7 +288,6 @@ fn overlapping(runtime: &Path, mounts: &Mounts) -> Option<PathBuf> {
         .chain(&mounts.read_only)
         .map(|path| resolved(path))
         .chain(held)
-        .find(|path| path.starts_with(runtime) || runtime.starts_with(path))
 }
 
 /// The real place of each directory and symlink on the way to `file` and of the file itself, since a

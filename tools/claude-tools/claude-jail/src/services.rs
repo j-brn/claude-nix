@@ -1,4 +1,5 @@
-//! The host services a launch starts for its jail: the SSH agent filter and the host broker.
+//! The host services a launch starts for its jail: the SSH agent filter, the host broker and
+//! the GitHub filter.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -16,9 +17,11 @@ use nix::fcntl::{Flock, FlockArg};
 use nix::sys::prctl::set_pdeathsig;
 use nix::sys::signal::Signal;
 
+use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::is_socket;
 use crate::jail::{Jail, TICK};
+use crate::root::GITHUB_PROXY;
 
 /// The directory of the agent sockets and the approved pushes, in the runtime directory.
 pub(crate) const SSH_DIR: &str = "claude-ssh";
@@ -54,12 +57,8 @@ pub(crate) fn start_ssh_filter(
 
     filter
         .args(["-t", "claude-ssh-agent"])
-        .arg(&config.ssh_filter)
-        .arg("--zenity")
-        .arg(&config.zenity)
-        .args(tmux.into_iter().flat_map(|tmux| ["--tmux", tmux]))
-        .arg("--prompt-timeout")
-        .arg(config.prompt_timeout.to_string())
+        .arg(&config.ssh_filter);
+    add_prompt(&mut filter, config, tmux)
         .arg("--known-hosts")
         .arg(&config.known_hosts)
         .arg("--push-grant")
@@ -120,18 +119,8 @@ pub(crate) fn start_host_broker(
         .join(format!("{unit}.sock"));
     let mut broker = Command::new(&config.systemd_cat);
 
-    broker
-        .args([
-            "-t",
-            "claude-host-exec",
-            &config.host_exec,
-            "serve",
-            "--zenity",
-        ])
-        .arg(&config.zenity)
-        .args(tmux.into_iter().flat_map(|tmux| ["--tmux", tmux]))
-        .arg("--prompt-timeout")
-        .arg(config.prompt_timeout.to_string())
+    broker.args(["-t", "claude-host-exec", &config.host_exec, "serve"]);
+    add_prompt(&mut broker, config, tmux)
         .arg("--bash")
         .arg(&config.bash)
         .arg("--launcher")
@@ -160,6 +149,60 @@ pub(crate) fn start_host_broker(
     );
 
     host_sock
+}
+
+/// Starts the GitHub filter of a session and binds its socket, when the configuration names one.
+pub(crate) fn start_github_filter(
+    jail: &mut Jail,
+    git_root: &Path,
+    runtime: &Path,
+    tmux: Option<&str>,
+) {
+    let (config, unit) = (jail.config, &jail.unit);
+    let Some(program) = &config.github_mcp else {
+        return;
+    };
+    let sock = runtime
+        .join("claude-github-mcp")
+        .join(format!("{unit}.sock"));
+    let mut filter = Command::new(&config.systemd_cat);
+
+    filter
+        .args(["-t", "claude-github-mcp", program, "serve", "--server"])
+        .arg(runtime.join("claude-github-server.sock"))
+        .arg("--proxy")
+        .arg(jail.home.join(GITHUB_PROXY));
+    add_prompt(&mut filter, config, tmux);
+
+    match jail.role.as_str() {
+        "" => {}
+        "meta" => {
+            filter.arg("--meta").args(git_root.file_name());
+        }
+        // Only the child's filter refuses writes, so a role unknown here counts as one.
+        _ => {
+            filter.arg("--child");
+        }
+    }
+
+    filter.arg(&sock).arg(unit);
+    start_helper(
+        filter,
+        config.helper_timeout,
+        &[sock.as_path()],
+        "the GitHub filter did not start; see journalctl --user -t claude-github-mcp.",
+    );
+    jail.bind.push((sock.clone(), sock.clone()));
+    jail.github_sock = sock;
+}
+
+fn add_prompt<'a>(helper: &'a mut Command, config: &Config, tmux: Option<&str>) -> &'a mut Command {
+    helper
+        .arg("--zenity")
+        .arg(&config.zenity)
+        .args(tmux.into_iter().flat_map(|tmux| ["--tmux", tmux]))
+        .arg("--prompt-timeout")
+        .arg(config.prompt_timeout.to_string())
 }
 
 /// Removes the approved pushes in `file`, under the lock with which ssh-filter replaces it.

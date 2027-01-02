@@ -125,6 +125,11 @@ fn refuses_an_extra_path_at_a_path_the_jail_binds() {
             ".local/state/claude-gateway-limits",
         ),
         (".local/state/claude-gh", ".local/state/claude-gh"),
+        (".local/state/claude-github", ".local/state/claude-github"),
+        (
+            ".local/state/claude-github/sock",
+            ".local/state/claude-github",
+        ),
         (".local/state/claude-paste", ".local/state/claude-paste"),
         (
             ".local/state/claude-review-tunnel",
