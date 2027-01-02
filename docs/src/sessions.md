@@ -12,6 +12,7 @@ To survive an SSH logout, logind's `KillUserProcesses` must be off, as it is by 
 
 | Key | Action |
 | --- | --- |
+| F5 | [Copies a code block or a link](#copying-code-and-links) of the last answers. |
 | F6 | Shows the [usage resets](usage-report.md) that help now. |
 | F7 | [Unlocks the SSH agent's keys](unlocking.md). |
 | F8 | Leaves the session running and returns you to your shell. |
@@ -21,7 +22,7 @@ To survive an SSH logout, logind's `KillUserProcesses` must be off, as it is by 
 | F12 | In `claude-meta`, steps through the child sessions. |
 | Ctrl+V | In Claude's pane, attaches the image in this machine's clipboard. See [Pasting images](#pasting-images). |
 
-F6 needs `claude.gateway.watch.enable`, and F7 needs `claude.jail.sshAgentUnlock`.
+F5 needs the [profile](profile.md), F6 needs `claude.gateway.watch.enable`, and F7 needs `claude.jail.sshAgentUnlock`.
 
 ## Host shell
 
@@ -30,6 +31,32 @@ F9 opens a host shell, which is not jailed, below Claude. F9 then switches betwe
 The shell starts in the launch directory with your shell configuration. Opening it can therefore already run code the jail left there, see [Sessions and the host shell](security/sessions.md#the-f9-shell). If that directory was moved or replaced by a symlink, the shell starts in your home directory and says so.
 
 Under 100 columns, one of Claude and the shell fills the window. A click selects a pane.
+
+## Copying code and links
+
+A mouse drag copies the screen, with Claude Code's indent and line breaks. F5 instead opens a popup on the host that lists the code blocks and the `http` and `https` links of the last answers, taken from the transcript. The newest answer comes first. The list holds at most 50 entries from the last 20 answers.
+
+| Key | Action in the popup |
+| --- | --- |
+| Up, Down, k, j | Selects an entry. |
+| PgUp, PgDn | Scrolls the preview. |
+| Enter | Copies the selected text and closes. |
+| Esc, q, F5 | Closes. |
+
+Enter copies exactly the text of the preview. The preview marks a tab as `→`, spaces at the end of a line as `·`, the rest of a wrapped line with `↪` and a character that it cannot show as itself, such as a combining accent, as `U+…`. Control and format characters are removed, and the popup says how many. A text over 64 KiB is listed but cannot be copied.
+
+F5 also works in the F9 host shell and in a child session's view. The text reaches your clipboard through OSC 52, so this works over SSH too, if your terminal accepts OSC 52. Read [the limits of copying](security/sessions.md#copying-with-f5) before you paste into a shell.
+
+The popup has these limits:
+
+- Code blocks inside block quotes are not listed.
+- A link is left out when it is unclear where it ends, or when it has a backslash or a user name before the host.
+- A badly indented fence in a list can make prose part of a code block.
+- A terminal of 37 columns or fewer, or with very few lines, cannot copy. The popup asks for a larger window.
+
+Before the first answer, or when the last answers hold no code block and no link, the popup shows a message instead. A session keeps the keys it started with, so one that started before your configuration had F5 gets it after a restart.
+
+A long link also opens from the terminal with Shift+click, in Alacritty and in kitty.
 
 ## Pasting images
 
@@ -53,7 +80,7 @@ A `claude` or `claude-meta` gets no tmux of its own in these cases:
 - `CLAUDE_PROMPT=dialog` is set, or `claude.jail.promptMode = "dialog"`.
 - stdin, stdout or stderr is not a terminal.
 
-It then ends with its terminal, is not listed, has no F6, F7, F8 or F9, takes no image with Ctrl+V and does not show the notice of the reset offer. Child sessions always run in the task's tmux.
+It then ends with its terminal, is not listed, has no F5, F6, F7, F8 or F9, takes no image with Ctrl+V and does not show the notice of the reset offer. Child sessions always run in the task's tmux.
 
 ## When a start is refused
 

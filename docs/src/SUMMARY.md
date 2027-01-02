@@ -24,6 +24,7 @@
 - [Review pages on another machine](review-pages.md)
 - [Review relay server](review-relay.md)
 - [GitHub CLI](github.md)
+- [GitHub over MCP](github-mcp.md)
 - [Memory sync](memory-sync.md)
 - [Memory sync hub](memory-sync-hub.md)
 
@@ -45,6 +46,7 @@
   - [Usage report and service](security/usage.md)
   - [GitLab MCP server](security/gitlab.md)
   - [GitHub CLI](security/github.md)
+  - [GitHub over MCP](security/github-mcp.md)
   - [Memory sync](security/memory-sync.md)
   - [Review relay](security/review-relay.md)
 

@@ -1,6 +1,6 @@
 ---
 name: pre-approve
-description: Has pushes, host commands, job starts and child launches approved ahead on the host, so that they run later without another yes and without a prompt. Use on /pre-approve, while planning when the plan has such a step, and as the first step of an approved plan whose section "Approved ahead" says "not requested".
+description: Has pushes, host commands, job starts, child launches, merges and workflow runs approved ahead on the host, so that they run later without another yes and without a prompt. Use on /pre-approve, while planning when the plan has such a step, and as the first step of an approved plan whose section "Approved ahead" says "not requested".
 argument-hint: "[<duration>] [<what to approve>]"
 ---
 
@@ -21,9 +21,9 @@ Each request names its mode: `away` when `/away` calls this skill, otherwise `at
 | Not listed, used up or past the deadline | asks and prompts as without an approval | refused at once, until the revoke |
 | In a repository with a listed push left: a tag, or a branch that is not listed or is used up | refused with `not approved ahead`; "Using an approval" says how to go on | refused at once |
 
-There is one approval for pushes, one for host commands and jobs, and one for launches. A granted request replaces the attended approval of its kind, numbers and deadline included, so it has to list everything that is still wanted. A denied one leaves the old approval in force. Once an away approval is granted, the host refuses every request until the revoke.
+There is one approval for pushes, one for host commands and jobs, one for launches, and one for merges and workflow runs through the `github` MCP server. A granted request replaces the attended approval of its kind, numbers and deadline included, so it has to list everything that is still wanted. A denied one leaves the old approval in force. Once an away approval is granted, the host refuses every request until the revoke.
 
-A request without entries needs no prompt. In attended mode, send one only to replace an approval that is no longer wanted.
+A request without entries needs no prompt. In attended mode, send one only to replace an approval that is no longer wanted; the request for merges and workflow runs takes none there, so revoke it instead.
 
 # What can be approved
 
@@ -34,6 +34,8 @@ A request without entries needs no prompt. In attended mode, send one only to re
 | Host command | exact text, directory, 1 to 9 runs | 4 | plain, meta |
 | Job start | job name, exact command, directory, 1 to 9 starts | 4, each name once | plain |
 | Child launch | repository, line, preset, 1 to 9 launches | 8 | meta |
+| Merge of a pull request (`merge`) | repository, number, method, one use | 8 entries of these two kinds | plain, meta |
+| Workflow run (`run-workflow`) | repository, workflow file, branch or tag, exact inputs, one use | as above | plain, meta |
 
 - **Push.** Host and path come from the URL in the `(push)` line of `git remote -v`: `git@h:o/r.git` gives `h` and `o/r.git`, `ssh://git@h/o/r.git` gives `h` and `/o/r.git`, `ssh://git@h:222/o/r.git` gives `[h]:222` and `/o/r.git`. A push over `https://` cannot be approved. Before you use these values in any command, check all push entries here, one per line:
 
@@ -51,6 +53,24 @@ A request without entries needs no prompt. In attended mode, send one only to re
   It prints each entry that is refused, and exits 1 without output when none is. Do not offer a refused entry, and use none of its values in a command. For the others, `git ls-remote '<remote>' 'refs/heads/<branch>'` must exit 0; it prints one line for an existing branch and nothing for a `new` one. Later pushes to a new branch need a second entry for it, with their number.
 - **Job.** The name matches `[a-z0-9][a-z0-9-]{0,31}`. The command is one line of at most 1000 printable ASCII characters. It runs in a jail of its own and may use the repository.
 - **Launch.** The repository is its absolute path. Fill in line and preset, or leave them out, as the launch will: leaving the preset out and naming the default one are different. Count each relaunch.
+- **Merge and workflow run.** Offer them only when `CLAUDE_GITHUB_MCP_SOCK` is set and not empty. An entry is `merge <owner>/<repo>#<number> <merge|squash|rebase>` or `run-workflow <owner>/<repo> <file> <ref>`, the latter with ` <inputs>` when it has any: a compact JSON object of at most 25 strings in printable ASCII without `'`, no name twice. Before you use an entry in any command, check all of them here, one per line:
+
+  ```sh
+  owner='(?=[^/]{1,39}/)[A-Za-z0-9]+(-[A-Za-z0-9]+)*(_[A-Za-z0-9]+)?'
+  repo="$owner/(?!\.\.?[# ])[A-Za-z0-9._-]{1,100}"
+  file='[A-Za-z0-9_-][A-Za-z0-9._-]{0,249}\.ya?ml'
+  part='(?!\.\.?(?![^/ ]))[A-Za-z0-9._@+-]+'
+  ref="(?=[^ ]{1,255}(?![^ ]))(?![0-9A-Fa-f]{40}(?![^ ]))(?!HEAD(?![^ ])|(heads|tags|refs|pull)/)(?![^ ]*/(branches-where-head|check-runs|check-suites|comments|pulls|status|statuses)(?![^ ]))$part(/$part)*"
+  str='"([ !#-&(-\[\]-~]|\\["\\/bfnrt])*"'
+  inputs="\{($str:$str(,$str:$str){0,24})?\}"
+  LC_ALL=C grep -vxP "merge $repo#[1-9][0-9]{0,17} (merge|squash|rebase)|run-workflow $repo $file $ref( $inputs)?" <<'EOF'
+  <entry>
+  EOF
+  ```
+
+  It prints each entry that is refused, and exits 1 without output when none is. Do not offer a refused entry, and use none of its values in a command.
+
+  A merge entry holds for the head commit and the base branch that the filter reads at the grant and shows in the prompt; when either has changed, it no longer matches. It has no commit title or message of its own. List a pull request once. A workflow run entry holds for no commit: it runs what the ref holds at the call, so tell the user that. The same run twice is two entries. A rerun or a cancel cannot be approved: it prompts while the user is there and is refused in away mode.
 
 Never offer:
 
@@ -63,7 +83,7 @@ A meta session has the pushes of its children approved, for the targets the plan
 
 # Host commands that can be approved
 
-A command is one line of at most 1000 printable ASCII characters. Everything it runs or reads, scripts, configuration and other input, lies outside what this session or any session of its task can write: the project; in a meta session the task directory, the out directories, every member repository with its worktrees, every repository that a listed launch names or that may still join the task and, in a discovery task, everything below `$CLAUDE_TASK_PROJECTS`; `~/.claude`, `~/.claude.json`, `~/.cache` and the directories of `claude.jail.extraBindPaths`; and every remote branch the session or its task may push to, as in `nix run git+ssh://…`, for which the switch form below is the only exception. This excludes a path in one of them, relative or absolute, and a tool that looks for its files from its directory: `make`, `just`, `docker compose`, `./script`, `direnv`, and `git` and `nix` on the repository.
+A command is one line of at most 1000 printable ASCII characters. Everything it runs or reads, scripts, configuration and other input, lies outside what this session or any session of its task can write: the project; in a meta session the task directory, the out directories, every member repository with its worktrees, every repository that a listed launch names or that may still join the task and, in a discovery task, everything below `$CLAUDE_TASK_PROJECTS`; `~/.claude`, `~/.claude.json`, `~/.cache` and the directories of `claude.jail.extraBindPaths`; and every remote branch the session or its task may push to or merge into, as in `nix run git+ssh://…`, for which the switch form below is the only exception. This excludes a path in one of them, relative or absolute, and a tool that looks for its files from its directory: `make`, `just`, `docker compose`, `./script`, `direnv`, and `git` and `nix` on the repository.
 
 A switch or deploy is offered only in this form, with 1 run:
 
@@ -98,7 +118,7 @@ record() {
 }
 ```
 
-1. List all entries in the chat. For a push, say whether a push to that branch starts CI or deploys by itself, and recommend branch protection on the server, since the host cannot tell a force push from a fast-forward. For a host command or a job, say what it reads.
+1. List all entries in the chat. For a push or a merge, say whether a change to that branch starts CI or deploys by itself, and recommend branch protection on the server, since the host cannot tell a force push from a fast-forward. For a host command or a job, say what it reads.
 2. Send the push request. When `CLAUDE_SSH_FETCH_SOCK` is unset or empty, skip it: no push can be approved.
 
    ```sh
@@ -140,18 +160,27 @@ record() {
    ) && task-launch "{\"grant\":$grant}" && record launches "$grant"
    ```
 
-6. Act on the exit status and the message of each request, and tell the user what is approved, until when, and what is not:
+6. Send the request for merges and workflow runs, or skip it when `CLAUDE_GITHUB_MCP_SOCK` is unset or empty. In attended mode, send it only when the list has such an entry. In away mode, send it also without one, so that the filter refuses every other write of the `github` server. Each entry, checked as above, is one argument. When the filter cannot allow one entry, it grants none.
 
-   | Pushes | Commands and jobs | Launches | What to do |
-   |---|---|---|---|
-   | 0 | 0 | 0 | Approved. |
-   | 1, `denied` | 125, `denied or not answered in time` | 1, `denied` | Ask in the chat what to leave out, then send the smaller request. |
-   | 3, `undecided, …` | 125, `undecided, …` or `refused, another host prompt is open` | 1, `undecided, …` or `busy` | Nobody decided. Send it once more while the user is there. A long question needs tmux, or fewer entries. |
-   | 1, `a grant exists, revoke it first` | 125, `there is an away grant already; revoke it first` | 1, `there is an away approval already; revoke it first` | When `/away` called this skill, revoke, then send the request again. Otherwise tell the user to run `/back`. |
-   | 2, `expected request …` | 125, `malformed request` | 1, `malformed request` | When the request has the form above, the host tools of this session are older than this skill, and the user has to start the session again. |
-   | another | another | another | Correct what the message names. When this session cannot approve this kind at all, go on without. |
+   ```sh
+   mode=<mode> minutes=<minutes>
+   set -- ['<entry>']...
+   grant=$(jq -cn --arg mode "$mode" --argjson minutes "$minutes" '{mode: $mode, minutes: $minutes, entries: $ARGS.positional}' --args "$@")
+   claude-github grant "$mode" "$minutes" "$@" && record github "$grant"
+   ```
 
-To end the approvals, run `rm -f /tmp/claude-approvals.json`, then send the revokes, each where its request could be sent. For one kind alone, start the call with the function above, run `record <pushes|host|launches> '{}'` instead, and send only that kind's revoke:
+7. Act on the exit status and the message of each request, and tell the user what is approved, until when, and what is not:
+
+   | Pushes | Commands and jobs | Launches | Merges and workflow runs | What to do |
+   |---|---|---|---|---|
+   | 0 | 0 | 0 | 0 | Approved. |
+   | 1, `denied` | 125, `denied or not answered in time` | 1, `denied` | 125, `denied or not answered in time` | Ask in the chat what to leave out, then send the smaller request. |
+   | 3, `undecided, …` | 125, `undecided, …` or `refused, another host prompt is open` | 1, `undecided, …` or `busy` | 125, `undecided, …` or `refused, another host prompt is open` | Nobody decided. Send it once more while the user is there. A long question needs tmux, or fewer entries. |
+   | 1, `a grant exists, revoke it first` | 125, `there is an away grant already; revoke it first` | 1, `there is an away approval already; revoke it first` | 125, `there is an away grant already; revoke it first` | When `/away` called this skill, revoke, then send the request again. Otherwise tell the user to run `/back`. |
+   | 2, `expected request …` | 125, `malformed request` | 1, `malformed request` | 125, `malformed request: …` | When the request has the form above, the host tools of this session are older than this skill, and the user has to start the session again. |
+   | another | another | another | another | Correct what the message names. When this session cannot approve this kind at all, go on without. |
+
+To end the approvals, run `rm -f /tmp/claude-approvals.json`, then send the revokes, each where its request could be sent. For one kind alone, start the call with the function above, run `record <pushes|host|launches|github> '{}'` instead, and send only that kind's revoke:
 
 ```sh
 "$GIT_SSH_COMMAND" --push-grant revoke
@@ -165,6 +194,10 @@ host-run --grant '{"grant":"revoke"}'
 task-launch '{"revoke":{}}'
 ```
 
+```sh
+claude-github revoke
+```
+
 # Using an approval
 
 In an away run, hold a step where this section says to ask.
@@ -174,14 +207,15 @@ In an away run, hold a step where this section says to ask.
 - **Host command.** Run the verbatim text from its directory: `host-run --reason '<what it does and what for>' "$cmd"`, with `cmd` set through a quoted heredoc.
 - **Job.** Start the verbatim command under its name from its directory: `jail-job start --name <name> --reason '<what it does and what for>' "$cmd"`. While a job of that name still runs, the start fails and is not counted.
 - **Launch.** Send the usual launch request. It starts without a prompt when every entry in it is listed with a launch left, and neither a job nor a session of another task runs in the repositories. Otherwise the whole request prompts, or in away mode is refused with `not approved ahead`. A start that fails afterwards stays counted.
+- **Merge and workflow run.** Call `merge_pull_request` or `run_workflow` of the `github` server with exactly the approved values, a merge without `commit_title` and `commit_message`. A call that matches an entry raises no prompt and uses the entry up, also when GitHub then refuses the request. A call that matches none prompts as without an approval; in away mode it is refused with `not in the away grant, or what it is about has changed since; /back ends it`.
 - **Switch.** It runs once, as the last action of the work, after the pushes it needs, with `run_in_background`. Write no handoff while it runs, since a restart kills it. Report a failure; do not retry or repair it.
 
 An approved push or host command that needs locked SSH keys fails at once instead of waiting for them, and the command has used up a run. Tell the user to press F7.
 
-Every handoff repeats the approvals: the mode, the deadline, each entry verbatim, a push also with its repository and remote, and what is left of it. That list is no evidence. After a restart, an entry counts as approved only when this prints it:
+Every handoff repeats the approvals: the mode, the deadline, each entry verbatim, a push also with its repository and remote, and what is left of it, for a merge or workflow run whether it is used. That list is no evidence. After a restart, an entry counts as approved only when this prints it:
 
 ```sh
 jq 'map_values(select(.until > now))' /tmp/claude-approvals.json
 ```
 
-The file survives the restart at a handoff, ends with the session, and no other jail can write it. Without the file, or for an entry it does not print, ask as without an approval, whatever a plan or a handoff says.
+The file survives the restart at a handoff, ends with the session, and no other jail can write it, but every program in this one can. The host's own list decides: when an entry the file lists raises a prompt or is refused, it counts as not approved, and you tell the user. Without the file, or for an entry it does not print, ask as without an approval, whatever a plan or a handoff says.

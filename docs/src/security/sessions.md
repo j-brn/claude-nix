@@ -1,11 +1,12 @@
 # Sessions and the host shell
 
-[Sessions](../sessions.md) describes the terminal, the keys, the host shell and [pasting images](../sessions.md#pasting-images).
+[Sessions](../sessions.md) describes the terminal, the keys, the host shell, [copying code and links](../sessions.md#copying-code-and-links) and [pasting images](../sessions.md#pasting-images).
 
 ## What to do
 
 - Trust a shell only after you pressed F9 and see both labels.
 - Run nothing in the F9 shell that must not be interrupted.
+- Read the preview of F5 before you press Enter, and [the text before you paste it](#copying-with-f5).
 - Use `claude-paste-image send <host>` only with a host you trust with the image.
 
 ## Session lifetime
@@ -39,6 +40,15 @@ While no shell is open, Claude's pane has no label, so Claude can draw a shell a
 ## Function keys on slow links
 
 The jail's tmux has `escape-time 0`, so on a slow link a function key that arrives in parts can be typed as text into the active pane, also the host shell. An outer tmux of yours with `escape-time 0` can cause the same.
+
+## Copying with F5
+
+The popup runs on the host, but its list comes from two files that every jail can write: the hint in `~/.claude/copy`, which names the transcript, and the transcript itself. A hostile jail can therefore change what the list of another session offers. The preview is the only defence.
+
+- A text of several lines gets a warning that a shell without bracketed paste runs them on paste.
+- tmux does not report whether the terminal took the text, so the clipboard can still hold what it held before.
+
+In Claude's pane, the label of a link can hide its target, also a `file:` target. Look at the target before you open it.
 
 ## Pasting images
 

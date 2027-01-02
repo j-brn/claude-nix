@@ -21,7 +21,7 @@ What such a command can do to unlocking is on [Unlocking](unlocking.md#approved-
 
 The reason an SSH, `host-run` or `jail-job` prompt shows is written by the session and is not checked.
 
-Rows of a `host-run` or `jail-job` prompt that start with `»` are quoted text, such as the command, directory and reason.
+Rows of a `host-run`, `jail-job` or [GitHub](github-mcp.md) prompt that start with `»` are quoted text, such as the command, directory and reason.
 
 The session's screen that a prompt can show is the one from when the prompt appeared.
 

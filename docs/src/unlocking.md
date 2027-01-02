@@ -34,7 +34,7 @@ Unlock opens a masked field, where Enter unlocks, Ctrl-U clears and Esc denies. 
 
 If the request ends at the choice or in the password field, the screen says so, uses nothing you type, and closes on Esc or after a while without a key. Once you have pressed Enter on the password, the unlock goes on even if the request ends.
 
-Under an `away` [push approval](approvals.md), asking for keys raises no screen. A push or command approved ahead raises none either, and fails when it needs keys while the vault is locked.
+Under an `away` [push approval](approvals.md), asking for keys raises no screen. A push or command approved ahead raises none either, see [When a session uses one](approvals.md#when-a-session-uses-one).
 
 ## Deny
 

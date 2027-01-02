@@ -66,7 +66,7 @@ Each preset picks a model and effort per agent from [`profile/routing.nix`](http
 | `meta` | Hands the work to a meta orchestrator and prints the `claude-meta` command. (you only) |
 | `ponytail` | Keeps a change as small as solves the task. |
 | `ponytail-review` | Reviews the quality of a change. |
-| `pre-approve` | Has pushes, host commands, job starts and child launches [approved ahead](approvals.md). |
+| `pre-approve` | Has pushes, host commands, job starts, child launches, merges and workflow runs [approved ahead](approvals.md). |
 | `prototype` | Builds a throwaway prototype to answer a design question. |
 | `research` | Investigates a question from primary sources and reports with citations. |
 | `tdd` | Develops test first. |
@@ -85,7 +85,7 @@ The sources of the third-party skills are pinned in the flake; [`profile/skills.
 | Delegate guard | The main session delegates changes to code, configuration and tests instead of editing them. |
 | Coding standards | Gives a subagent the rules of a language on its first edit. |
 | SSH reason guard | Denies a command that may prompt for SSH without `CLAUDE_SSH_REASON`. |
-| Bash guard, on agents | Keeps delegated agents from committing, pushing, switching a system, deploying, writing to GitHub through `gh`, running host commands and starting jobs. |
+| Bash guard, on agents | Keeps delegated agents from committing, pushing, switching a system, deploying, writing to GitHub, running host commands and starting jobs. |
 | Scratch guard, on `designer` and `ux-reviewer` | Limits the files they write to scratch directories. |
 | Child git guard | Keeps a child session from stashing and from cleaning git data that worktrees share. |
 | Context guard | Advises a handoff once the conversation passes 300000 tokens. |
@@ -93,7 +93,7 @@ The sources of the third-party skills are pinned in the flake; [`profile/skills.
 | Away retry | Starts a stopped [away run](away.md) or child session again. |
 | Message time | Puts the time in front of each answer on the screen. Transcripts, `claude -p` output and your own messages get none. |
 | Graphify update | Rebuilds the code graph in the background at session start. |
-| Task session | At session start, also after resume, clear and compact, records which task a session belongs to, for the [usage statistics](usage-report.md#statistics). It writes an empty file `~/.claude/task-sessions/<task id>/<session id>`, and such files are deleted once older than 60 days. |
+| Task session | At session start, also after resume, clear and compact, records which task a session belongs to, for the [usage statistics](usage-report.md#statistics). It writes an empty file `~/.claude/task-sessions/<task id>/<session id>`. In an interactive session it also writes the transcript's path to `~/.claude/copy/<jail unit>`, which [F5](sessions.md#copying-code-and-links) reads. Both kinds of file are deleted once older than 60 days. |
 | Agent state | Lists a task session's running subagents and background commands. |
 | Impeccable hook, on `editor` and `engineer` | Runs the impeccable design engine after an edit. |
 
@@ -109,6 +109,7 @@ The profile sets, among others:
 - its own status lines, the dark theme, the `Concise` output style and a 24-hour clock
 - no plugin auto-updates, claude.ai MCP connectors, artifacts or workflows
 - with [`claude.gh.enable`](github.md), permission rules that allow `gh` without a prompt and deny `gh extension`, `gh copilot` and `gh skill`, and instructions on how to use it
+- with [`claude.githubMcp.enable`](github-mcp.md), a permission rule that allows the GitHub tools without a permission dialog, since the host asks for the writes
 
 ## Plugins, mods and tools
 

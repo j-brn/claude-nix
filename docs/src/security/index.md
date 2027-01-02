@@ -13,6 +13,7 @@ The pages of this chapter list, area by area, what the jail and the services aro
 - Stopping `claude-egress` [removes all egress filtering](network-ssh.md#git-relay-and-egress-filter) from running jails, including the block on private addresses.
 - With the GitLab MCP server, every jail can [read everything its token can read](gitlab.md), without a prompt.
 - With [`gh` in sessions](github.md), every session can [read and write everything its token covers](github.md#what-stays-possible), without a prompt.
+- With [GitHub over MCP](github-mcp.md), every session can [read every repository selected for the token](github-mcp.md#reads-of-every-selected-repository) without a prompt, and the prompt is the only gate for a merge or a workflow run.
 - With memory sync, every session can read all synced memories, and a running one can [plant memories, and overwrite or delete the synced copies, for all machines](memory-sync.md).
 - A [switch or deploy approved ahead](away.md) activates as root what its branch holds when it runs, including commits you have not read, and a push approval lets any jail it covers rewrite the approved branch.
 - Every jail can [read the org login's token](gateway.md#accounts-and-model-routing) in `~/.claude/.credentials.json`.
@@ -28,8 +29,8 @@ The pages of this chapter list, area by area, what the jail and the services aro
 | [Git](git.md) | what host git can be made to run or read, what the read-only guards miss, unreviewed commits |
 | [Persistence and host tools](host-tools.md) | what stays after a session, host tools, `agent-sweep`, Nix daemon, GPU |
 | [Host prompts](host-prompts.md) | approved host commands, what a prompt shows and how it takes an answer |
-| [Approvals ahead and away runs](away.md) | pushes, commands, jobs and launches approved ahead |
-| [Sessions and the host shell](sessions.md) | session lifetime, the F9 shell and pasting images |
+| [Approvals ahead and away runs](away.md) | pushes, commands, jobs, launches, merges and workflow runs approved ahead |
+| [Sessions and the host shell](sessions.md) | session lifetime, the F9 shell, copying with F5 and pasting images |
 | [Jobs](jobs.md) | `jail-job` |
 | [Cross-repository tasks](tasks.md) | `claude-meta` and child sessions |
 | [Guard hooks](guard-hooks.md) | what the hooks do not catch |
@@ -37,5 +38,6 @@ The pages of this chapter list, area by area, what the jail and the services aro
 | [Usage report and service](usage.md) | the reports sessions can read, the reset offer, faked data, links under `~/.claude`, the usage service |
 | [GitLab MCP server](gitlab.md) | the token's reach and the port |
 | [GitHub CLI](github.md) | `gh` in sessions |
+| [GitHub over MCP](github-mcp.md) | GitHub's API as MCP tools, with a prompt for writes |
 | [Memory sync](memory-sync.md) | synced memories and the hub |
 | [Review relay](review-relay.md) | published review pages |

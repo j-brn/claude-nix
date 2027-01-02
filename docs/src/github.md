@@ -1,5 +1,7 @@
 # GitHub CLI
 
+Choose `gh` when sessions should write issues and pull requests without a prompt, and [GitHub over MCP](github-mcp.md) when they should only read, apart from merges and workflow runs that you approve. The two exclude each other.
+
 With [`claude.gh.enable`](reference/home-manager.md#claudeghenable), jailed sessions get the GitHub CLI `gh`. They read and write issues, pull requests and workflow runs on GitHub with it, without a prompt for each call.
 
 The token stays on the host. `gh` in a session sends its requests to a socket, and the user service `claude-gh` on the host adds the token and passes them on to GitHub. The session cannot read the token, but it can use every permission the token has. Read the [security limits](security/github.md) before you switch it on.

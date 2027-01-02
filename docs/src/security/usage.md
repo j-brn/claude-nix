@@ -45,7 +45,7 @@ The names and numbers in the reports come from files the gateway writes, so a co
 
 A jail can replace `~/.claude/projects` or `~/.claude/task-sessions` with a link, which systemd follows when it binds the path read-only into the statistics unit:
 
-- This can bring any directory that you can read into the unit's view, the gateway's account tokens and the GitHub token of `claude.gh.tokenFile` included, since the masks go by path.
+- This can bring any directory that you can read into the unit's view, the gateway's account tokens and the GitHub token of `claude.gh.tokenFile` or `claude.githubMcp.tokenFile` included, since the masks go by path.
 - The program takes only names from there, so the contents of files are exposed only when the unit is compromised.
 - A directory behind such a link that holds a `<session id>.jsonl` of a recorded session gives its name to the report. Under `task-sessions` the file is named `<session id>` and the directory's name must have the form of a task id. No content is read.
 - A link loop at either path can make that bind fail, which stops the statistics unit, push included, until the link is removed.

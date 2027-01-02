@@ -64,7 +64,7 @@ These commands run inside the jail.
 
 | Command | What it does |
 | --- | --- |
-| `/pre-approve` | Has pushes, host commands, job starts and child launches approved ahead: `/pre-approve [<duration>] [<what to approve>]`. A skill of the profile. See [Approvals ahead](approvals.md). |
+| `/pre-approve` | Has pushes, host commands, job starts, child launches, merges and workflow runs approved ahead: `/pre-approve [<duration>] [<what to approve>]`. A skill of the profile. See [Approvals ahead](approvals.md). |
 | `/away` | Prepares a run without you: `/away [<duration>\|until <time>] [<extra work>]`. A skill of the profile. See [Away runs](away.md). |
 | `/back` | Ends that run and reports. See [Away runs](away.md). |
 | `jail-job start` | Inside the jail, runs work that outlives the session, such as a model training, after you approve it on the host. See [Jobs](jobs.md#start) for its arguments. |
@@ -76,4 +76,5 @@ These commands run inside the jail.
 | --- | --- |
 | `python3` | Inside the jail and in a job, a Python without packages. It is last on `PATH`, so a `python3` from your profile or a dev shell wins. |
 | `gh` | Inside the jail, with `claude.gh.enable`, the GitHub CLI. Jobs do not get it. See [GitHub CLI](github.md). |
+| `claude-github` | Inside the jail, with `claude.githubMcp.enable`, the client of the [GitHub tools](github-mcp.md). With `grant` or `revoke`, it has merges and workflow runs [approved ahead](approvals.md#merges-and-workflow-runs), or ends that. |
 | `graphify` | Queries a graph of the repository, which [the profile](profile.md) builds in `graphify-out/` in the background at session start. Git ignores that directory only where `programs.git.enable` is on. |

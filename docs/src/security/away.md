@@ -4,7 +4,7 @@
 
 ## What to do
 
-- On the server, protect every branch that you approve for pushes, because the host cannot tell a force push from a fast-forward.
+- On the server, protect every branch that you approve for pushes, see [Push approvals](#push-approvals).
 - Read every entry in the host prompt. The host checks the form of a request, not whether it is safe. Only you judge that, in the prompt. A request without entries needs no prompt and approves nothing, but in `away` mode it starts the refusals.
 
 ## What a session can do with an approval
@@ -16,6 +16,8 @@ For up to 24 h, whether you are at the machine or away, a session that follows i
 - run a listed command after changing the files it reads, and so run any code outside the jail with your rights, as root where `sudo` asks for no password
 - start a listed job, which runs in a jail, after changing the files it reads
 - start a listed child session with any brief
+- merge a listed pull request at the head and base that the prompt showed, which may start CI or a deploy; the base is compared by its name, so its commits can change until the merge
+- run a listed workflow with what its branch or tag holds then, with the repository's secrets
 
 The session chooses the mode of a request, and it can ask again as often as you say yes. Each yes starts the numbers and the deadline anew. The rule that a force push uses no approval binds only a session that follows its rules.
 
@@ -37,7 +39,7 @@ A switch or deploy approved ahead activates as root what its branch holds when i
 
 The command prompt adds `Builds and activates as root whatever that branch holds then, …` only when a command contains `nixos-rebuild` or `--sudo`. Quoting inside the command can avoid that, and other deploy tools do not add it, so a missing line proves nothing.
 
-A job start that was matched just before a revoke still runs. A job start that fails after it was counted stays spent, also when a job of that name is still launching.
+A job start that was matched just before a revoke still runs.
 
 ## Launches approved ahead
 
@@ -45,27 +47,27 @@ The prompt does not show the briefs. A child session follows whatever brief the 
 
 A listed launch in a repository that is new to the task adds it without another prompt: it gets folder trust, and every later child can read it, untracked files included.
 
-A launch that was matched just before a revoke still starts. A launch that fails after it was counted stays spent.
+A launch that was matched just before a revoke still starts.
 
 Two launchers that start at the same instant do not see each other, so an approved launch can start beside another task's session.
 
 ## What is refused beside an approval
 
-An `away` approval refuses only what belongs to its kind: one for pushes refuses other logins, one for host commands and jobs refuses other commands and job starts, one for launches refuses other launches. With an `attended` approval they prompt as without one, and only a push to a repository with a listed push left can be [refused](../approvals.md#modes).
+[Away runs](../away.md#while-you-are-away) lists what each `away` approval refuses, and [Modes](../approvals.md#modes) says what an `attended` one does.
 
 The `away` refusals start only once the approval is stored. A login, `host-run` or `jail-job start` in the instant after your yes can still open an ordinary prompt. A login prompt that was already open stays until it is answered or times out, and a yes to it still counts. An SSH connection approved earlier stays usable. Git signatures in `confirm` mode prompt as before.
 
-No approval limits reads through the git relay, `gh` or the internet. A session can still read and send out what they reach.
+No approval limits reads through the git relay, `gh`, the [GitHub tools](github-mcp.md) or the internet. A session can still read and send out what they reach.
 
 ## Revoke and deadline
 
-`/back` asks for the revoke from inside the jail, so a session can leave it out, delay it or send it early. After an early revoke, other requests prompt again. The host enforces only the deadline, after which it approves no further push, command, job or launch and cuts off a running push. The refusals of an `away` approval last past the deadline, until the revoke or a normal end of the session.
+`/back` asks for the revoke from inside the jail, so a session can leave it out, delay it or send it early. After an early revoke, other requests prompt again. The host enforces only the deadline, after which it approves no further push, command, job, launch, merge or workflow run. The refusals of an `away` approval last past the deadline, until the revoke or a normal end of the session.
 
-A revoke cuts off a running push too. Neither a revoke nor the deadline stops a command, job or child session that has started. A job also outlives the session.
+A revoke and the deadline cut off a running push. Neither stops a command, job or child session that has started. A job also outlives the session.
 
 A server may still apply a push whose pack was sent in full before the revoke or the deadline.
 
-A revoke closes an open approval prompt for pushes or launches in tmux, but not one for commands and jobs, and no dialog. A late yes counts for nothing. Until a launch dialog is answered or times out, the launcher answers `busy`.
+A revoke closes an open approval prompt for pushes or launches in tmux, but not one for commands and jobs or for merges and workflow runs, and no dialog. A late yes counts for nothing. A revoke in the instant before a merge or workflow run is sent is confirmed, and the request still goes out. Until a launch dialog is answered or times out, the launcher answers `busy`.
 
 When the SSH agent filter of the session that asked for a push approval is killed, for example by the OOM killer, the approval stays on the host. Child sessions of the task that still run can push to the listed branches until the deadline. Under an `away` approval their other logins stay refused until the next start of the meta session.
 

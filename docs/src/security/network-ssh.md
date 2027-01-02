@@ -38,7 +38,7 @@ The `httpsFetch` rules match names by case, so an exception spelled differently 
 
 Containers can reach greetd's socket under `/run`, and `/run/systemd/resolve.hook/` stays visible to them.
 
-The docker, GitLab, claude-mem sync, review tunnel and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories, the core dumps and the journal. `claude-gateway` sees almost nothing below `/run`. The IDE MCP filter also masks `$XDG_RUNTIME_DIR`, where Home Manager's sops-nix and agenix modules put their secrets by default.
+The docker, GitLab, claude-mem sync, review tunnel and IDE MCP filter services mask the system-wide agenix, `/run/keys` and sops-nix directories, the core dumps and the journal. `claude-gateway` sees almost nothing below `/run`. The IDE MCP filter also masks `~/.local/state` and `$XDG_RUNTIME_DIR`, where Home Manager's sops-nix and agenix modules put their secrets by default.
 
 The masks that hide host sockets and secrets from `claude-docker` lapse when a service recreates its directory, until `claude-docker` restarts.
 
