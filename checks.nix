@@ -1,7 +1,7 @@
 # Checks of the modules, the profile and the jail's git access.
 { inputs, pkgs, lib, system, rust, packages }:
 let
-  hostWith = gateway: homeNet: hetznerKeyFile: jail: (inputs.nixpkgs.lib.nixosSystem {
+  systemWith = gateway: homeNet: hetznerKeyFile: jail: inputs.nixpkgs.lib.nixosSystem {
     modules = [
       inputs.self.nixosModules.default
       inputs.home-manager.nixosModules.home-manager
@@ -32,7 +32,8 @@ let
         };
       }
     ];
-  }).config;
+  };
+  hostWith = gateway: homeNet: hetznerKeyFile: jail: (systemWith gateway homeNet hetznerKeyFile jail).config;
   host = hostWith { };
   usagePush = { url = "https://usage.example.com:8443"; tokenFile = "/run/agenix/claude-usage-token"; };
   httpsFetch = { "github.com" = [ "NixOS" "nix-community" ]; "git.example.org" = { except = [ "acme" "widgets/private" ]; }; };
@@ -145,6 +146,13 @@ let
   memSyncPort = toString alice.claude.net.memSyncPort;
   memSyncUnit = alice.systemd.user.services.claude-mem-sync.Service;
   ghUnit = alice.systemd.user.services.claude-gh.Service;
+  # claude.gh is off without a key for Hetzner.
+  githubHome = hetznerKeyFile: ((systemWith { } { } hetznerKeyFile { }).extendModules {
+    modules = [ { home-manager.users.alice.claude.githubMcp = { enable = true; tokenFile = "/run/agenix/github-mcp-token"; }; } ];
+  }).config.home-manager.users.alice;
+  githubAlice = githubHome null;
+  github = githubAlice.systemd.user;
+  githubServices = [ github.services.claude-github-proxy github.services."claude-github-server@" ];
   routing = import ./profile/routing.nix;
   hetznerModels = (import ./lib/hetzner.nix).models;
   hetznerRoutes = [ routing.hetzner.main routing.hetzner.subagentDefault ] ++ lib.attrValues routing.hetzner.agents;
@@ -155,6 +163,16 @@ let
     ++ [ "-/var/lib/systemd/coredump" "-/var/log/journal" "-/run/log/journal" ];
   modelVars = env: lib.attrValues (lib.filterAttrs (name: _: lib.hasSuffix "_MODEL" name) env);
   frontmatter = text: lib.splitString "\n" (lib.elemAt (lib.splitString "---\n" text) 1);
+  # An agent without a list gets every tool of the session, those of its MCP servers included.
+  hasFixedTools = text: let lines = frontmatter text; in
+    lib.any (line: builtins.match "tools: .+" line != null) lines
+    && !lib.any (line: builtins.match "tools: .*(github|[*]).*|mcpServers: .*github.*" line != null) lines;
+  # What the profile and the module give the sessions of a home for GitHub over MCP.
+  githubEntries = home: {
+    servers = lib.attrValues (lib.filterAttrs (name: _: name == "github") home.programs.claude-code.mcpServers);
+    permissions = lib.filter (lib.hasInfix "github") home.claude.settings.permissions.allow;
+    notes = lib.count (lib.hasInfix "claude-github") home.claude.settings.autoMode.environment;
+  };
   # Checks that all tmux configurations of a home give a popup key its program, and none without the module's option.
   popupProgram = home: option: command: more:
     assert lib.assertMsg (plainAlice.claude.internal.jailConfig.tmuxConf == "${plainAlice.claude.internal.packages.jail-tmux-conf}")
@@ -173,6 +191,16 @@ let
 
       touch -- "$out"
     '';
+  # The namespaces give the test port 443, and an /etc/hosts and a certificate store that lead every host to its stand-in.
+  proxyCheck = name: arguments: pkgs.runCommand "claude-${name}-checked" {
+    nativeBuildInputs = [ pkgs.bubblewrap pkgs.openssl pkgs.python3 ];
+  } ''
+    bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --die-with-parent \
+      --ro-bind /nix/store /nix/store --ro-bind /proc /proc --dev /dev --tmpfs /tmp --tmpfs /etc --tmpfs /home \
+      --setenv HOME /home/alice --setenv TMPDIR /tmp --chdir /tmp \
+      python3 -u ${arguments}
+    touch -- "$out"
+  '';
 in
 {
   # Models are chosen by the routing table; prose refers to agents by name.
@@ -455,6 +483,54 @@ in
   jail-unlock =
     let unlock = "/run/it's an unlock"; user = (host { } null { sshAgentUnlock = unlock; }).home-manager.users.alice; in
     popupProgram user "claude-unlock" "exec ${packages.claude-unlock}/bin/claude-unlock ${lib.escapeShellArg unlock}" "";
+  # F5 finds the transcript only when the unit that the launcher names to the session is the one of Claude's pane.
+  jail-copy =
+    let
+      # In place of the jail's unit, it takes the variables for the unit and starts a session with them.
+      fakeSystemdRun = pkgs.writeShellScript "fake-systemd-run" ''
+        while [[ $1 != -- ]]; do
+          [[ $1 != -E ]] || export "$2"
+          shift
+        done
+
+        transcript=$HOME/.claude/projects/repo/01234567-89ab-cdef-0123-456789abcdef.jsonl
+        mkdir -p -- "''${transcript%/*}"
+        jq -nc '{type: "assistant", message: {content: [{type: "text", text: "```sh\necho from the transcript\n```"}]}}' >"$transcript"
+        jq -nc --arg transcript "$transcript" '{session_id: "01234567-89ab-cdef-0123-456789abcdef", transcript_path: $transcript}' \
+          | CLAUDE_HANDOFF_LOOP_PID=$$ ${packages.claude-code-hooks}/bin/claude-task-session
+        echo "the session has started"
+        exec sleep 1000
+      '';
+      fakeSystemctl = pkgs.writeShellScript "fake-systemctl" ''[[ $* != *ActiveState* ]] || echo inactive'';
+      config = pkgs.writeText "claude-jail.json" (builtins.toJSON (plainAlice.claude.internal.jailConfig // {
+        systemdRun = "${fakeSystemdRun}";
+        systemctl = "${fakeSystemctl}";
+        hostExecMode = "off";
+      }));
+    in
+    pkgs.runCommand "claude-jail-copy-checked" { nativeBuildInputs = [ packages.jail-tmux pkgs.jq pkgs.util-linux ]; } ''
+      export HOME=$PWD/home XDG_RUNTIME_DIR=$PWD/run TERM=xterm-256color
+      mkdir -p -m 700 -- "$HOME/repo/.git" "$XDG_RUNTIME_DIR"
+      touch -- "$HOME/repo/.git/HEAD"
+      mkfifo keys
+      exec 3<>keys
+      (cd -- "$HOME/repo" && exec script -qfec "stty cols 120 rows 40; exec ${rust.claude-tools}/bin/claude-jail ${config}" /dev/null) <keys >screen 2>&1 &
+
+      shows() {
+        for _ in {1..300}; do
+          ! grep -aqF -- "$1" screen || return 0
+          sleep 0.1
+        done
+
+        echo "the terminal does not show '$1' but: $(cat -v screen)" >&2
+        exit 1
+      }
+
+      shows 'the session has started'
+      printf '\e[15~' >&3
+      shows 'echo from the transcript'
+      touch -- "$out"
+    '';
   gateway-offer = popupProgram alice "claude-offer" "exec ${packages.claude-gateway}/bin/claude-gateway offer" ''
     said=$(env -i HOME="$TMPDIR" TERM=tmux-256color "$program" 2>&1 </dev/null || true)
     [[ $said == *"needs a terminal"* ]] || { echo "$program says: $said" >&2; exit 1; }
@@ -471,15 +547,15 @@ in
       ${lib.last (lib.splitString " " fixture.systemd.services.claude-egress.serviceConfig.ExecStart)}
     touch -- "$out"
   '';
-  # The namespaces give the test port 443, and an /etc/hosts and a certificate store that lead every host to its stand-in.
-  gh-proxy = pkgs.runCommand "claude-gh-proxy-checked" {
-    nativeBuildInputs = [ pkgs.bubblewrap pkgs.openssl pkgs.python3 ];
-  } ''
-    bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --die-with-parent \
-      --ro-bind /nix/store /nix/store --ro-bind /proc /proc --dev /dev --tmpfs /tmp --tmpfs /etc --tmpfs /home \
-      --setenv HOME /home/alice --setenv TMPDIR /tmp --chdir /tmp \
-      python3 -u ${./tools/gh-proxy.test.py} ${./modules/home/gh.Caddyfile} ${pkgs.writeText "claude-gh.json" (builtins.toJSON ghUnit)} \
-      ${alice.claude.internal.jailConfig.hostRunBin}/gh
+  gh-proxy = proxyCheck "gh-proxy" ''${./tools/gh-proxy.test.py} ${./modules/home/gh.Caddyfile} ${pkgs.writeText "claude-gh.json" (builtins.toJSON ghUnit)} \
+      ${alice.claude.internal.jailConfig.hostRunBin}/gh'';
+  github-proxy = proxyCheck "github-proxy" ''${./tools/github-proxy.test.py} ${./tools/gh-proxy.test.py} ${./modules/home/github-mcp.Caddyfile} \
+      ${pkgs.writeText "claude-github-proxy.json" (builtins.toJSON github.services.claude-github-proxy.Service)}'';
+  # Python would write the compiled module that the test loads beside it in the store.
+  github-mcp-server = pkgs.runCommand "claude-github-mcp-server-checked" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    python3 -uB ${./tools/github-mcp-server.test.py} ${./tools/gh-proxy.test.py} \
+      ${pkgs.writeText "claude-github-server.json" (builtins.toJSON github.services."claude-github-server@".Service)} \
+      ${./tools/claude-tools/github-mcp-filter/src/read-tools}
     touch -- "$out"
   '';
   mem-sync-device-id = pkgs.runCommand "claude-mem-device-id-checked" { nativeBuildInputs = [ pkgs.jq ]; } ''
@@ -594,12 +670,44 @@ in
     assert lib.assertMsg (ghUnit.LoadCredential == "token:/run/agenix/github-token" && !lib.any (lib.hasInfix "github-token") (lib.toList ghUnit.ExecStart ++ ghUnit.Environment)
       && ghUnit.StateDirectory == "claude-gh" && ghUnit.StateDirectoryMode == "0700" && ghUnit.UMask == "0077")
       "claude.gh does not give the proxy its token as a credential only, or its directory is open to others";
-    assert lib.assertMsg (lib.all (mask: lib.elem mask (lib.splitString " " ghUnit.InaccessiblePaths)) (secretMasks ++ [ "-/dev/pts" "-/nix/var/nix/daemon-socket" ])
-      && ghUnit.TemporaryFileSystem == "/run:ro" && ghUnit.BindReadOnlyPaths == "-/run/systemd/resolve" && ghUnit.ProtectHome == "tmpfs"
-      && ghUnit.ProtectControlGroups && ghUnit.MemoryDenyWriteExecute)
-      "the gh proxy unit does not mask every secret directory, the core dumps, the journal, the terminals, the Nix daemon and the sockets below /run, or it can write control groups or executable memory";
+    assert lib.assertMsg (lib.all (unit: lib.all (mask: lib.elem mask (lib.splitString " " unit.InaccessiblePaths)) (secretMasks ++ [ "-/dev/pts" "-/nix/var/nix/daemon-socket" ])
+        && unit.TemporaryFileSystem == "/run:ro" && unit.BindReadOnlyPaths == "-/run/systemd/resolve" && unit.ProtectHome == "tmpfs"
+        && unit.ProtectControlGroups && unit.MemoryDenyWriteExecute) ([ ghUnit ] ++ map (service: service.Service) githubServices))
+      "a unit of claude.gh or claude.githubMcp does not mask every secret directory, the core dumps, the journal, the terminals, the Nix daemon and the sockets below /run, or it can write control groups or executable memory";
     assert lib.assertMsg (alice.claude.internal.jailConfig.forwardTcp == plainAlice.claude.internal.jailConfig.forwardTcp)
       "claude.gh forwards another port into the jail";
+    assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-github-proxy) && !(plainAlice.systemd.user.services ? "claude-github-server@")
+      && !(plainAlice.systemd.user.sockets ? claude-github-server) && plainAlice.claude.internal.jailConfig.githubMcp == null)
+      "without claude.githubMcp there is one of its units, or the launcher starts the filter";
+    assert lib.assertMsg (githubEntries plainAlice == { servers = [ ]; permissions = [ ]; notes = 0; })
+      "without claude.githubMcp there is an MCP entry, a permission or a note for the auto mode";
+    assert lib.assertMsg (let inherit (githubAlice.claude.internal) packages jailConfig; in
+      githubEntries githubAlice == {
+        servers = [ { type = "stdio"; command = "${packages.claude-github}/bin/claude-github"; } ];
+        permissions = [ "mcp__plugin_hm_github__*" ];
+        notes = 2;
+      } && jailConfig.hostRunBin == "${pkgs.symlinkJoin { name = "claude-session-bin"; paths = [ packages.host-run packages.claude-github ]; }}/bin")
+      "claude.githubMcp does not switch on exactly its MCP entry, its permission, its notes for the auto mode and its client on the PATH of the session";
+    assert lib.assertMsg (lib.hasSuffix "/bin/github-mcp-filter" githubAlice.claude.internal.jailConfig.githubMcp
+      && githubAlice.claude.internal.jailConfig.forwardTcp == plainAlice.claude.internal.jailConfig.forwardTcp)
+      "claude.githubMcp does not give the launcher the filter, or forwards another port into the jail";
+    assert lib.assertMsg (lib.length (lib.filter (a: !a.assertion && lib.hasInfix "claude.gh.enable" a.message) (githubHome "/run/agenix/hetzner-token").assertions) == 1
+      && lib.all (a: a.assertion) githubAlice.assertions)
+      "claude.githubMcp together with claude.gh does not trip exactly its assertion, or trips one alone";
+    assert lib.assertMsg (lib.all ({ Unit, Service, ... }: Unit.ConditionPathExists == "/run/agenix/github-mcp-token" && lib.hasSuffix "-check-token" Service.ExecCondition
+        && Service.LoadCredential == "token:/run/agenix/github-mcp-token" && !lib.any (lib.hasInfix "github-mcp-token") (lib.toList Service.ExecStart ++ Service.Environment)
+        && Service.UMask == "0077") githubServices)
+      "a unit of claude.githubMcp starts without the check of its token, or gets it other than as a credential";
+    assert lib.assertMsg (let inherit (github.services."claude-github-server@") Unit Service; in
+      Unit.CollectMode == "inactive-or-failed" && Unit.X-SwitchMethod == "keep-old" && Service.LimitCORE == 1 && Service.StandardError == "journal"
+        && Service.RestrictAddressFamilies == "AF_INET AF_INET6")
+      "the GitHub MCP server leaves failed units behind, is restarted without its connection, can dump its token or writes its log to the session";
+    assert lib.assertMsg (let proxy = github.services.claude-github-proxy.Service; in
+      proxy.StateDirectory == "claude-github" && proxy.StateDirectoryMode == "0700" && proxy.LimitCORE == 0
+        && github.sockets.claude-github-server.Socket == { ListenStream = "%t/claude-github-server.sock"; SocketMode = "0600"; Accept = true; MaxConnections = 32; })
+      "a socket of claude.githubMcp is open to others, or its proxy can write a core dump";
+    assert lib.assertMsg (githubAlice.systemd.user.services.claude-gateway.Service.InaccessiblePaths == plainGatewayService.InaccessiblePaths ++ [ "-/run/agenix/github-mcp-token" ])
+      "the gateway can read the token of claude.githubMcp";
     assert lib.assertMsg (reviewRelayHost.services.claude-review-relay.package == packages.claude-review-relay)
       "nixosModules.review-relay does not run this flake's claude-review-relay";
     assert lib.assertMsg (!(plainAlice.systemd.user.services ? claude-review-tunnel) && !(lib.elem "CLAUDE_REVIEW" plainAlice.claude.jail.passEnv)
@@ -623,9 +731,9 @@ in
       "claude.net.reviewPort is not in forwardTcp and userTcp";
     assert lib.assertMsg (lib.naturalSort alice.claude.internal.jailConfig.passEnv == [ "CLAUDE_MAIN_EDITS" "CLAUDE_REVIEW" ])
       "claude.review does not add exactly CLAUDE_REVIEW to the variables the profile passes into the jail";
-    assert lib.assertMsg (alice.claude.net.ideMcp != { } && lib.all (ide: lib.all (mask: lib.elem mask alice.systemd.user.services."claude-mcp-${ide}".Service.InaccessiblePaths) (secretMasks ++ [ "-%t" ])) (lib.attrNames alice.claude.net.ideMcp)
+    assert lib.assertMsg (alice.claude.net.ideMcp != { } && lib.all (ide: lib.all (mask: lib.elem mask alice.systemd.user.services."claude-mcp-${ide}".Service.InaccessiblePaths) (secretMasks ++ [ "-%t" "-%h/.local/state" ])) (lib.attrNames alice.claude.net.ideMcp)
       && alice.systemd.user.services.agent-sweep.Service.InaccessiblePaths == "-/nix/var/nix/daemon-socket -/dev/pts -/var/lib/systemd/coredump -/var/log/journal")
-      "an IDE MCP filter unit does not mask every secret directory, the core dumps, the journal and the runtime directory, or agent-sweep not the core dumps and the journal";
+      "an IDE MCP filter unit does not mask every secret directory, the core dumps, the journal, the runtime directory and the state directory, or agent-sweep not the core dumps and the journal";
     assert lib.assertMsg (managedSettings == {
       modelPricing.overrides = {
         "zai-org/GLM-5.3" = { input = 0.63; cacheRead = 0.158; cacheWrite = 0.63; output = 2.52; };
@@ -649,6 +757,8 @@ in
       "the thinking rule in tools/gateway.sh does not name the classifier model of profile/routing.nix";
     assert lib.assertMsg (!lib.any (text: lib.any (line: builtins.match "(model|effort):.*" line != null) (frontmatter text)) (lib.attrValues alice.programs.claude-code.agents))
       "an agent file names a model or an effort";
+    assert lib.assertMsg (lib.all hasFixedTools (lib.attrValues githubAlice.programs.claude-code.agents))
+      "an agent has no fixed list of tools, or gets a GitHub tool";
     assert lib.assertMsg (modelVars alice.claude.settings.env == [ ] && modelVars alice.claude.jail.env == [ ])
       "a model variable is set outside the preset env";
     assert lib.assertMsg ((presets.hetzner.env.CLAUDE_CODE_AUTO_MODE_SERVER or null) == "0")

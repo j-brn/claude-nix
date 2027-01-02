@@ -10,6 +10,8 @@ for cmd in 'git commit -m x' 'git push' 'sudo nixos-rebuild switch' 'home-manage
   "host-run --reason 'check the host' 'true'" 'cd /x && host-run id' "CLAUDE_SSH_REASON='commit package x' git commit -m x" \
   "CLAUDE_SSH_REASON='commit package x' git push" 'CLAUDE_SSH_REASON="push the fix" git push' \
   "jail-job start --name train --reason 'train the model' 'python train.py'" \
+  'claude-github' "claude-github grant attended 60 'merge o/r#3 squash'" 'claude-github revoke' 'claude-github revoke;' 'cat calls | claude-github' \
+  'claude-github<calls' 'CLAUDE_GITHUB_MCP_SOCK=/x claude-github >out' \
   'gh pr create --fill' 'gh pr merge 3' 'gh -R o/r pr close 3' 'gh pr -R o/r comment 3 -b x' 'gh pr --repo=o/r review --approve' 'gh pr update-branch' \
   'gh issue new -t x' 'url=$(gh issue create -t x)' 'gh issue comment 3 -b x && echo done' 'gh issue artifact create 3 f' 'gh discussion comment 3 -b x' \
   'gh run rerun 7' 'gh run cancel 7;' 'gh workflow run ci.yml' 'gh cache delete --all' 'gh label clone o/r' 'gh release create v1' \
@@ -24,6 +26,7 @@ for cmd in 'git commit -m x' 'git push' 'sudo nixos-rebuild switch' 'home-manage
 done
 for cmd in 'git status' 'echo git commit' 'terraform plan' 'nix build' 'git commit-graph write' 'git -C /x status' 'echo host-run' \
   "FOO='a b' git status" 'jail-job list' 'jail-job logs start' 'jail-job stop train' \
+  'echo claude-github' 'git log --grep claude-github' \
   'gh pr list' 'gh pr view 3 --comments' 'gh pr view create' 'gh pr diff 3' 'gh -R o/r pr checks 3' 'gh pr checkout 3' 'gh issue list -S "is:open close"' 'gh issue view 3' \
   'gh search issues create' 'gh run list' 'gh run view 7 --log-failed' 'gh run watch 7' 'gh run download 7' 'gh workflow view ci.yml' 'gh release view' \
   'gh repo view o/r' 'gh repo clone o/r' 'gh auth status' 'echo gh pr create' 'gh api repos/o/r' "gh api 'repos/o/r/issues?state=all' --paginate --jq '.[].title'" \

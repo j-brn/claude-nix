@@ -299,6 +299,12 @@ in {
     ln -s -- ${claude-tools}/bin/jail-job "$out/bin/jail-job"
   '';
 
+  # Its own derivation, so the jail's PATH entry offers the client of the GitHub filter and not the filter.
+  claude-github = pkgs.runCommand "claude-github" { } ''
+    mkdir -p -- "$out/bin"
+    ln -s -- ${claude-tools}/bin/claude-github "$out/bin/claude-github"
+  '';
+
   # Its own derivation, so the meta orchestrator's PATH entry offers task-launch and task-status and not the launcher.
   task-launch = pkgs.runCommand "task-launch" { } ''
     mkdir -p -- "$out/bin"

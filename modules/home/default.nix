@@ -120,6 +120,7 @@ let
       exec ${lib.getExe pkgs.gh} "$@"
     '';
   };
+  githubClients = lib.optional cfg.gh.enable gh ++ lib.optional cfg.githubMcp.enable p.claude-github;
 
   jailConfig = {
     pasta = "/run/wrappers/bin/claude-pasta";
@@ -134,7 +135,7 @@ let
     knownHosts = "${jailKnownHosts}";
     claude = "${claudeWithLoop}/bin/claude";
     waitForRoute = "${waitForRoute}";
-    hostRunBin = "${if cfg.gh.enable then pkgs.symlinkJoin { name = "claude-session-bin"; paths = [ p.host-run gh ]; } else p.host-run}/bin";
+    hostRunBin = "${if githubClients == [ ] then p.host-run else pkgs.symlinkJoin { name = "claude-session-bin"; paths = [ p.host-run ] ++ githubClients; }}/bin";
     pythonBin = "${pkgs.linkFarm "claude-jail-python" { python3 = "${pkgs.python3}/bin/python3"; }}";
     zenity = "${pkgs.zenity}/bin/zenity";
     tmux = "${p.jail-tmux}/bin/tmux";
@@ -143,6 +144,7 @@ let
     vim = "${pkgs.vim}/bin/vim";
     sshFilter = "${p.claude-tools}/bin/ssh-filter";
     hostExec = "${p.claude-tools}/bin/host-exec";
+    githubMcp = if cfg.githubMcp.enable then "${p.claude-tools}/bin/github-mcp-filter" else null;
     inherit (net) forwardTcp dnsForward gatewayPort;
     ssh = "${pkgs.openssh}/bin/ssh";
     gitSsh = "${p.claude-git-ssh}/bin/claude-git-ssh";
@@ -248,6 +250,7 @@ in {
     (import ./agent-sweep.nix { inherit (p) agent-sweep; })
     (import ./gateway.nix { inherit (p) claude-gateway claude-gateway-stats claude-prices net-confine; })
     ./gh.nix
+    (import ./github-mcp.nix { inherit (p) claude-github; })
     (import ./gitlab.nix { inherit (p) gitlab-mcp; })
     ./mem-sync.nix
     (import ./review.nix { inherit (p) claude-review-relay; })
@@ -480,7 +483,8 @@ in {
         PrivateDevices = true;
         UMask = "0077";
         # The sockets in the runtime directory, such as the user bus, would lead around the masks.
-        InaccessiblePaths = [ "-%h/.ssh" "-%h/.gnupg" "-%t" ] ++ import ../../lib/secrets.nix;
+        # The state directory holds the GitHub proxy's socket; that one's own directory can be missing when the unit starts.
+        InaccessiblePaths = [ "-%h/.ssh" "-%h/.gnupg" "-%h/.local/state" "-%t" ] ++ import ../../lib/secrets.nix;
       };
       Install.WantedBy = [ "default.target" ];
     }) cfg.net.ideMcp;

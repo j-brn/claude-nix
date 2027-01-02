@@ -1,5 +1,6 @@
 # claude-github: GitHub's MCP server, read-only, and a proxy that passes a few GitHub requests, both behind a filter on the host.
 # A jail that reached one of the two sockets would bypass the filter and its prompts.
+{ claude-github }:
 { config, lib, pkgs, ... }:
 let
   cfg = config.claude.githubMcp;
@@ -75,6 +76,12 @@ in
       inherit (cfg) tokenFile;
       description = "GitHub proxy for the filter of jailed sessions (on a socket)";
       caddyfile = ./github-mcp.Caddyfile;
+    };
+
+    # Claude Code starts it with the session's environment, in which the launcher names the filter's socket.
+    programs.claude-code.mcpServers.github = {
+      type = "stdio";
+      command = "${claude-github}/bin/claude-github";
     };
   };
 }

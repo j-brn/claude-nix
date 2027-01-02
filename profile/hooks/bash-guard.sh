@@ -7,7 +7,7 @@ cmd=${cmd//$'\\\n'/ }
 # A guardrail, not a boundary: `bash -c '…'`, full paths and calls behind `xargs` or `timeout` get through. The flags of
 # `gh api` after a command substitution or after quoted text over several lines are not told apart, so some writes pass
 # and some reads are denied.
-action='(git([[:space:]]+(-[Cc][[:space:]]+[^[:space:]]+|-[^[:space:]]+))*[[:space:]]+(push|commit)([[:space:];&|)]|$)|nixos-rebuild|home-manager[[:space:]]+switch|nh[[:space:]]+(os|home)[[:space:]]+switch|deploy(-rs)?([[:space:]]|$)|(terraform|tofu)[[:space:]]+(apply|destroy|import)|host-run([[:space:]]|$)|jail-job[[:space:]]+start([[:space:]]|$))'
+action='(git([[:space:]]+(-[Cc][[:space:]]+[^[:space:]]+|-[^[:space:]]+))*[[:space:]]+(push|commit)([[:space:];&|)]|$)|nixos-rebuild|home-manager[[:space:]]+switch|nh[[:space:]]+(os|home)[[:space:]]+switch|deploy(-rs)?([[:space:]]|$)|(terraform|tofu)[[:space:]]+(apply|destroy|import)|host-run([[:space:]]|$)|claude-github([[:space:];&|)<>]|$)|jail-job[[:space:]]+start([[:space:]]|$))'
 
 # gh takes flags before each of its words, and `gh api` turns a field into a POST.
 flags='([[:space:]]+((-R|--repo)[[:space:]]+[^[:space:]]+|-[^[:space:]]+))*[[:space:]]+'

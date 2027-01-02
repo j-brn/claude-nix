@@ -134,6 +134,7 @@ in {
         imports = [
           ../modules/net-options.nix
           ../modules/home/gh.nix
+          (import ../modules/home/github-mcp.nix { claude-github = null; })
           ../modules/home/mem-sync.nix
           (import ../modules/home/review.nix { claude-review-relay = null; })
           (import ../modules/home/gateway.nix {

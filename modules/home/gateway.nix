@@ -39,7 +39,8 @@ let
   # file may lie outside /run. The statistics unit needs the push token, so only the gateway and watch units hide it.
   hiddenFromAll = [ "-/dev/pts" "-/nix/var/nix/daemon-socket" "-/var/lib/systemd/coredump" "-/var/log/journal" ]
     ++ lib.optional config.claude.review.enable "-${config.claude.review.tokenFile}"
-    ++ lib.optional config.claude.gh.enable "-${config.claude.gh.tokenFile}";
+    ++ lib.optional config.claude.gh.enable "-${config.claude.gh.tokenFile}"
+    ++ lib.optional config.claude.githubMcp.enable "-${config.claude.githubMcp.tokenFile}";
   hiddenFromGatewayAndWatch = hiddenFromAll ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
 
   # The front of an ExecStart that leaves the program only these TCP ports.
