@@ -143,10 +143,11 @@ fn guards_the_worktrees_of_the_repository() {
 
     let argv = f.run_argv();
     let extra = f.home.join(".local/share/extra");
+    let paste = f.paste_dir();
     let paths: Vec<&Path> = [f.repo.as_path()]
         .into_iter()
         .chain(expected.iter().map(|(path, _)| path.as_path()))
-        .chain([extra.as_path()])
+        .chain([extra.as_path(), paste.as_path()])
         .collect();
 
     assert_eq!(fs::read_to_string(a.join("commondir")).unwrap(), "../..");

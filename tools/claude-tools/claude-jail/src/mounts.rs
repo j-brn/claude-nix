@@ -5,6 +5,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use host_service::job;
 
@@ -14,6 +15,8 @@ use crate::held::{Access, Kind, guard, hold, identify, open_path};
 use crate::repository::{git_entries, whole_git};
 use crate::root::job_root;
 use crate::task_binds::TaskBinds;
+
+const IMAGE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn reserved_paths() -> impl Iterator<Item = &'static str> {
     include_str!("reserved-paths")
@@ -62,8 +65,14 @@ impl Mounts {
         }
 
         if config.gateway_report
-            && let Some((path, file)) = gateway_report(home, warn)
+            && let Some((path, file)) = state_dir(home, "claude-gateway-report", warn)
         {
+            read_only.push(path.clone());
+            held.push((path, file));
+        }
+
+        if let Some((path, file)) = state_dir(home, "claude-paste", warn) {
+            delete_old_images(&file);
             read_only.push(path.clone());
             held.push((path, file));
         }
@@ -206,28 +215,46 @@ fn home_entries(home: &Path, git_root: &Path) -> Vec<(PathBuf, File)> {
         .collect()
 }
 
-/// The directory where the gateway leaves its reports for the jails. A session starts without it when
-/// it cannot be created or is not a real directory.
-fn gateway_report(home: &Path, warn: bool) -> Option<(PathBuf, File)> {
-    let report = home.join(".local/state/claude-gateway-report");
+/// A directory where the host leaves files for the jails, such as the reports of the gateway or the
+/// images of `claude-paste-image`. A session starts without it when it cannot be created or is not a
+/// real directory.
+fn state_dir(home: &Path, name: &str, warn: bool) -> Option<(PathBuf, File)> {
+    let dir = home.join(".local/state").join(name);
 
-    let created = DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&report);
+    let created = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
 
     match created.and_then(|()| {
-        hold(&report)
+        hold(&dir)
             .filter(|file| file.metadata().is_ok_and(|meta| meta.is_dir()))
             .ok_or_else(|| io::Error::other("is or passes through a symlink, so it is not bound"))
     }) {
-        Ok(file) => Some((report, file)),
+        Ok(file) => Some((dir, file)),
         Err(e) => {
             if warn {
-                eprintln!("claude-jail: {}: {e}", report.display());
+                eprintln!("claude-jail: {}: {e}", dir.display());
             }
 
             None
+        }
+    }
+}
+
+// As claude-paste-image does before it stores another one, since every jail can read them.
+fn delete_old_images(dir: &File) {
+    let entries = fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+
+    for entry in entries.into_iter().flatten().flatten() {
+        // The metadata is that of the entry itself, also for a symlink.
+        let old = entry.metadata().is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > IMAGE_AGE))
+        });
+
+        if old {
+            // Another launch may have deleted it first.
+            let _ = fs::remove_file(entry.path());
         }
     }
 }

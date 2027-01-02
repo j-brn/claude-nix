@@ -1,6 +1,7 @@
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
 
 use test_support::WAIT;
 
@@ -43,8 +44,9 @@ fn runs_claude_in_the_jail_with_both_helpers() {
     assert_eq!(
         property(&argv, "BindReadOnlyPaths"),
         format!(
-            "/nix {} {home}/.config/git {READ_ONLY_TAIL}",
-            f.read_only_binds(&[&f.repo])
+            "/nix {} {} {home}/.config/git {READ_ONLY_TAIL}",
+            f.read_only_binds(&[&f.repo]),
+            f.paste_dir().display()
         )
     );
     assert_eq!(
@@ -70,10 +72,10 @@ fn runs_claude_in_the_jail_with_both_helpers() {
 
     let [extra, git] = [".local/share/extra", ".config/git"].map(|name| f.home.join(name));
 
-    assert_eq!(
-        checked(&argv),
-        f.checks(&f.repo, &[&f.repo], &[&extra, &git])
-    );
+    let mut checks = f.checks(&f.repo, &[&f.repo], &[&extra]);
+
+    checks.push(format!("{}:{}", numbers(&git), git.display()));
+    assert_eq!(checked(&argv), checks);
     assert!(f.home.join(".claude.json").is_file());
     assert!(f.home.join(".local/share/extra").is_dir());
 
@@ -118,9 +120,10 @@ fn binds_only_the_report_of_the_gateway_state() {
     assert_eq!(
         property(&argv, "BindReadOnlyPaths"),
         format!(
-            "/nix {} {} {READ_ONLY_TAIL}",
+            "/nix {} {} {} {READ_ONLY_TAIL}",
             f.read_only_binds(&[&f.repo]),
-            report.display()
+            report.display(),
+            f.paste_dir().display()
         )
     );
     assert!(!property(&argv, "BindPaths").contains("claude-gateway"));
@@ -160,6 +163,51 @@ fn starts_without_a_report_directory_that_is_a_symlink() {
         f.read("stderr")
             .contains("claude-gateway-report: is or passes through a symlink")
     );
+}
+
+#[test]
+fn deletes_only_old_regular_files_from_the_paste_directory() {
+    let f = Launch::new();
+    let paste = f.paste_dir();
+    let other = f.home.join("other");
+    let write = |path: &Path, hours: u64| {
+        let age = Duration::from_secs(hours * 60 * 60);
+
+        File::create(path)
+            .and_then(|file| file.set_modified(SystemTime::now() - age))
+            .unwrap();
+    };
+
+    fs::create_dir_all(paste.join("sub")).unwrap();
+    fs::create_dir(&other).unwrap();
+    write(&paste.join("old.png"), 25);
+    write(&paste.join(".tmp-old"), 25);
+    write(&paste.join("recent.png"), 23);
+    write(&paste.join("sub/old.png"), 25);
+    write(&other.join("old.png"), 25);
+    symlink(other.join("old.png"), paste.join("link")).unwrap();
+    symlink(&other, paste.join("linked")).unwrap();
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+
+    let mut left: Vec<_> = fs::read_dir(&paste)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+
+    left.sort();
+    assert_eq!(left, ["link", "linked", "recent.png", "sub"]);
+    assert!(paste.join("sub/old.png").exists());
+    assert!(other.join("old.png").exists());
+
+    fs::remove_dir_all(&paste).unwrap();
+    symlink(&other, &paste).unwrap();
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+    assert!(!property(&f.run_argv(), "BindReadOnlyPaths").contains("claude-paste"));
+    assert!(other.join("old.png").exists());
+
+    fs::remove_file(&paste).unwrap();
+    assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+    assert_eq!(fs::metadata(&paste).unwrap().mode() & 0o777, 0o700);
 }
 
 #[test]

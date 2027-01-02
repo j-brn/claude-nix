@@ -123,6 +123,7 @@ fn refuses_an_extra_path_at_a_path_the_jail_binds() {
             ".local/state/claude-gateway-limits",
             ".local/state/claude-gateway-limits",
         ),
+        (".local/state/claude-paste", ".local/state/claude-paste"),
         (
             ".local/state/claude-review-tunnel",
             ".local/state/claude-review-tunnel",
@@ -221,6 +222,10 @@ fn refuses_a_bind_that_holds_the_phrase_file() {
         (
             ".local/state/claude-gateway-report/phrase",
             ".local/state/claude-gateway-report",
+        ),
+        (
+            ".local/state/claude-paste/phrase",
+            ".local/state/claude-paste",
         ),
         ("Code/other/phrase", "Code/other"),
         (

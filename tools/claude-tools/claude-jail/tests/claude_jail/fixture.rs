@@ -449,12 +449,18 @@ impl Launch {
         joined_binds(&self.guarded(repos), false)
     }
 
+    pub(crate) fn paste_dir(&self) -> PathBuf {
+        self.home.join(".local/state/claude-paste")
+    }
+
     pub(crate) fn checks(&self, root: &Path, repos: &[&Path], rest: &[&Path]) -> Vec<String> {
         let guarded = self.guarded(repos);
+        let paste = self.paste_dir();
         let mut paths = vec![root];
 
         paths.extend(guarded.iter().map(|(path, _)| path.as_path()));
         paths.extend(rest);
+        paths.push(&paste);
 
         self.checks_of(&paths)
     }

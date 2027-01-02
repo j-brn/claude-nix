@@ -416,7 +416,7 @@ in {
       message = "claude.jail.unlockPhraseFile must not lie in the projects directory, in a claude.jail.extraBindPaths entry or in any of ${lib.concatMapStringsSep ", " (path: "~/${path}") reservedPaths}: a jail must not be able to read it.";
     } ];
 
-    home.packages = [ claudeAttach ] ++ lib.optional cfg.task.enable claudeMeta;
+    home.packages = [ claudeAttach p.claude-paste-image ] ++ lib.optional cfg.task.enable claudeMeta;
 
     programs.claude-code = {
       enable = true;

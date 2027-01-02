@@ -12,6 +12,7 @@ t() { tmux -u -S "$SOCK" "$@"; }
 # The server of the child session the view attaches to.
 c() { tmux -u -S "$ROOT/child" "$@"; }
 trap 't kill-server 2>/dev/null || true; c kill-server 2>/dev/null || true; rm -rf -- "$ROOT"' EXIT
+unset SSH_CONNECTION
 fail() { echo "jail-meta-tmux.test.sh: $*" >&2; exit 1; }
 wait_for() { for _ in {1..300}; do "$@" && return; sleep 0.1; done; return 1; }
 
@@ -19,6 +20,8 @@ wait_for() { for _ in {1..300}; do "$@" && return; sleep 0.1; done; return 1; }
 cat >"$ROOT/rec" <<EOF
 #!$BASH
 printf '<%s>' "\$@" >"$ROOT/\$1.args"
+# Or the terminal line would keep a Ctrl+V.
+stty lnext undef
 printf '\e]52;c;bGVhaw==\atext of %s\n' "\$1"
 exec cat >"$ROOT/\$1.keys"
 EOF
@@ -398,6 +401,55 @@ f12 child; viewed child; windows '0 1'; one_view F12
 wait_for view_attached || fail "the view did not attach to the child again"
 shells_are 'claude 00 shell 10 panel 00' 'F9 in the view'
 
+# A terminal that attaches starts the open view again for its child, in the terminal's environment.
+ssh='192.0.2.1 1 192.0.2.2 22'
+mkfifo -- "$ROOT/in2"
+view_pid() { c list-clients -F '#{client_pid}'; }
+over_ssh() { grep -qzxF -- "SSH_CONNECTION=$ssh" "/proc/$(view_pid)/environ" 2>/dev/null; }
+terminals() { [[ $(t list-clients | wc -l) == "$1" ]]; }
+second() {
+  env TERM=xterm-256color "$@" script -qfec "stty $(stty -F "$pty" size | sed 's/\(.*\) /rows \1 cols /'); exec tmux -u -S $SOCK attach-session -t =app+api:" \
+    /dev/null <>"$ROOT/in2" >"$ROOT/second.log" 2>&1 &
+  wait_for terminals 2 || fail "no second terminal attached: $(cat -- "$ROOT/second.log")"
+}
+leave() {
+  t detach-client -t "$(t list-clients -F '#{client_name}' | grep -vxF -- "$client")"
+  wait_for terminals 1 || fail "the second terminal did not leave"
+  sleep 1
+}
+! over_ssh || fail "the view has an SSH connection from the start"
+t set-option -t =app+api: @next app
+before=$(view_pid)
+rm -f -- "$ROOT/view.args"
+second SSH_CONNECTION="$ssh"
+wait_for over_ssh || fail "the view did not take the environment of the second terminal"
+wait_for view_attached || fail "two views are attached to the child"
+after=$(view_pid)
+[[ $after != "$before" ]] || fail "the view did not start again"
+viewed child; windows '0 1'; one_view 'a second terminal'
+leave
+[[ $(view_pid) == "$after" ]] || fail "the view started again for a terminal that left"
+second
+wait_for eval '[[ -n $(view_pid) && $(view_pid) != "$after" ]]' || fail "the view did not start again for a local terminal"
+! over_ssh || fail "the view kept the SSH connection of a terminal that left"
+leave
+# A view that has ended stays as it is, and without one none opens.
+kill -- "$(t display-message -p -t =app+api:1 '#{pane_pid}')"
+wait_for dead 1 || fail "the view pane did not stay dead"
+rm -f -- "$ROOT/view.args"
+second
+sleep 1
+dead 1 || fail "a second terminal started a view that had ended"
+leave
+f11; windows 0
+second
+sleep 1
+windows 0
+[[ ! -e $ROOT/view.args ]] || fail "a second terminal opened a view"
+leave
+f12 child; viewed child
+wait_for view_attached || fail "the view did not attach to the child again"
+
 # F7 opens the unlock program over window 0 and over the view, under both key tables.
 cat >"$ROOT/program" <<EOF2
 #!$BASH
@@ -429,6 +481,15 @@ f7() {
 [[ $(t display-message -p -c "$client" '#{client_key_table}') == meta ]] || fail "the client is not in the meta table"
 typed $'\e[18~' child
 typed $'\e[17~' child
+# In the view Ctrl+V runs the program of the child's server, for the view's client and the child's pane.
+for server in t c; do
+  printf '#!%s\nprintf "%%s\\n" "$*" >>%q\nexit 1\n' "$BASH" "$ROOT/paste-$server.log" >"$ROOT/paste-$server"
+  chmod +x -- "$ROOT/paste-$server"
+  "$server" set-option -g @claude-paste-image "$ROOT/paste-$server"
+done
+typed $'\x16' child
+[[ $(<"$ROOT/paste-c.log") == "key $(c list-clients -F '#{client_pid}') $(c show-options -v -t =child: @claude-pane)" && ! -e $ROOT/paste-t.log ]] \
+  || fail "Ctrl+V in the view ran: $(cat -- "$ROOT"/paste-?.log)"
 t set-option -g @claude-offer "$ROOT/unlock"
 key='\e[17~' f7 'as F6 in the view'
 t set-option -g @claude-unlock "$ROOT/unlock"
@@ -445,6 +506,16 @@ windows 0
 f7 'in window 0'
 shells_are 'claude 00 shell 10 panel 00' 'F7 in window 0'
 typed seven shell
+f 9 'claude 10 shell 00 panel 00' 'in the shell'
+typed $'\x16' main
+pasted="key $(t display-message -p -c "$client" '#{client_pid}') $main"
+[[ $(<"$ROOT/paste-t.log") == "$pasted" ]] || fail "Ctrl+V in window 0 ran: $(<"$ROOT/paste-t.log")"
+t select-pane -t '=app+api:0.{right}'
+shells_are 'claude 00 shell 00 panel 10' 'the selection of the panel'
+printf '\x16' >&3
+sleep 1
+[[ $(<"$ROOT/paste-t.log") == "$pasted" ]] || fail "Ctrl+V in the panel ran the program"
+f 9 'claude 00 shell 10 panel 00' 'in the panel'
 f12 child; viewed child
 wait_for view_attached || fail "the view did not attach to the child again"
 
@@ -536,7 +607,7 @@ timeout 10 tmux -u -S "$SOCK" wait-for claude-task-draw || fail "the closed view
 # F8 leaves the meta session, from Claude's pane, from copy mode, from the view and from a prompt session.
 t set-option -t =meta: key-table meta
 for left in claude copy-mode view prompt; do
-  TERM=xterm-256color script -qfec "stty cols 120 rows 40; exec tmux -u -S $SOCK attach-session -t =meta:" /dev/null \
+  SSH_CONNECTION=$ssh TERM=xterm-256color script -qfec "stty cols 120 rows 40; exec tmux -u -S $SOCK attach-session -t =meta:" /dev/null \
     <"$ROOT/in" >"$ROOT/f8.log" 2>&1 &
   wait_for clients t 1 || fail "no client attached to the meta session: $(cat -- "$ROOT/f8.log")"
   case $left in
@@ -544,6 +615,8 @@ for left in claude copy-mode view prompt; do
     view)
       t new-window -t =meta:1 -- env -u TMUX tmux -S "$ROOT/child" attach-session -t =child:
       wait_for clients c 1 || fail "the view did not attach to the child"
+      # How the program of Ctrl+V knows that the terminal is not at this machine.
+      grep -qzxF -- "SSH_CONNECTION=$ssh" "/proc/$(c list-clients -F '#{client_pid}')/environ" || fail "the view does not know of the SSH connection"
       c copy-mode -t =child:
       ;;
     prompt)

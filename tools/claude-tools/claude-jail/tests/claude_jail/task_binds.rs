@@ -77,9 +77,10 @@ fn child_binds_the_lists_and_gets_the_task_variables() {
     assert_eq!(
         property(&argv, "BindReadOnlyPaths"),
         format!(
-            "/nix {} {} {task_dir} {READ_ONLY_TAIL}",
+            "/nix {} {} {task_dir} {} {READ_ONLY_TAIL}",
             f.read_only_binds(&[&f.repo]),
-            f.other.display()
+            f.other.display(),
+            f.paste_dir().display()
         )
     );
     assert_eq!(
@@ -150,9 +151,10 @@ fn child_guards_a_repository_it_binds_writable() {
     assert_eq!(
         property(&argv, "BindReadOnlyPaths"),
         format!(
-            "/nix {} {} {READ_ONLY_TAIL}",
+            "/nix {} {} {} {READ_ONLY_TAIL}",
             f.read_only_binds(&repos),
-            f.task.join("t").display()
+            f.task.join("t").display(),
+            f.paste_dir().display()
         )
     );
     assert_eq!(

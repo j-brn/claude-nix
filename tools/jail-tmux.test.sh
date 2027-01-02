@@ -3,6 +3,7 @@
 # F8 must detach the client from Claude's session and from a prompt, also in copy mode.
 # F9 must open one shell in the launch directory, outside of what Claude's pane prints or asks for.
 # F7 must open the unlock program over any of them, with a cleared environment and with the keys to itself, and F6 the offer.
+# Ctrl+V must paste an image into Claude's pane alone, and reach the program in every other case.
 set -euo pipefail
 
 CONF=$(realpath -- "$1")
@@ -484,6 +485,137 @@ for during in program result; do
     wait_for on claude || fail "no client attached after the loss of the $lost"
   done
 done
+
+# Ctrl+V with the configured program, whose clipboard is a stand-in that logs its environment. The program puts its own
+# tools first in PATH, so the stand-in goes before them in a copy. The terminal's socket is that of this server.
+PASTE=$(t show-options -gv @claude-paste-image)
+[[ -x $PASTE ]] || fail "no program for Ctrl+V: $PASTE"
+mkdir -p -- "$ROOT/tools" "$ROOT/home/.local/state/claude-paste"
+sed "s|^export PATH=\"|&$ROOT/tools:|" "$PASTE" >"$ROOT/paste"
+cat >"$ROOT/tools/wl-paste" <<EOF2
+#!$BASH
+if [[ -e $ROOT/stuck ]]; then
+  trap '' TERM
+  echo "\$\$" >"$ROOT/stuck.pid"
+  "$(type -P setsid)" "$(type -P sleep)" 3 <&0 &
+  "$(type -P sleep)" 30
+fi
+[[ \$1 != -l ]] || { "$(type -P env)" >"$ROOT/paste.env"; [[ ! -e $ROOT/slow ]] || "$(type -P sleep)" 0.3; exec "$(type -P cat)" "$ROOT/types"; }
+printf '\x89PNG\r\n\x1a\nrest'
+EOF2
+chmod +x -- "$ROOT/paste" "$ROOT/tools/wl-paste"
+# The last two arguments of the log line are the client and the pane.
+printf '#!%s\nprintf "%%s\\n" "$*" >>%q\nexport HOME=%q\nexec %q "$@"\n' "$BASH" "$ROOT/paste.log" "$ROOT/home" "$ROOT/paste" >"$ROOT/paste-key"
+chmod +x -- "$ROOT/paste-key"
+client_with() {
+  t detach-client -s =claude
+  ends "a detach before Ctrl+V"
+  TERM=xterm-256color script -qfec "tty >$ROOT/tty; stty cols 120 rows 40; exec env ${*@Q} tmux -u -S $SOCK attach-session -t =claude:" /dev/null \
+    <"$ROOT/in" >"$ROOT/client.log" 2>&1 &
+  launched=$!
+  wait_for on claude || fail "no client attached for Ctrl+V"
+  rm -f -- "$ROOT/paste.log" "$ROOT/paste.env"
+}
+asked() { [[ -e $ROOT/paste.log ]]; }
+# Typed around a Ctrl+V, which must arrive as it is and in order.
+plain() {
+  receives "$1" 'a\x16b\r' 'a^Vb^M'
+  [[ ${3-} == asked ]] || ! asked || fail "Ctrl+V $2 ran the program"
+}
+
+printf '%s\n' text/plain >"$ROOT/types"
+t set-option -g @claude-paste-image "$ROOT/none"
+plain claude 'without a program'
+t set-option -g @claude-paste-image "$ROOT/paste-key"
+client_with "WAYLAND_DISPLAY=$SOCK" SSH_CONNECTION=
+rm -f -- "$ROOT/ran"
+touch -- "$ROOT/slow"
+
+# On a loaded machine the limit may come before the clipboard was asked, here and below.
+for try in {1..8}; do
+  rm -f -- "$ROOT/paste.log"
+  plain claude 'with text' asked
+  [[ ! -s $ROOT/paste.env ]] || break
+done
+asked || fail "Ctrl+V did not run the program"
+rm -- "$ROOT/slow"
+pid=$(t display-message -p -c "$(t list-clients -F '#{client_name}')" '#{client_pid}')
+[[ $(<"$ROOT/paste.log") == "key $pid $(t display-message -p -t =claude:0.0 '#{pane_id}')" ]] || fail "the program got: $(<"$ROOT/paste.log")"
+[[ ! -e $ROOT/ran ]] || fail "the server's environment ran code on the way to the paste program"
+{ grep -vE '^(PWD|SHLVL|_|PATH|TMUX|WAYLAND_DISPLAY)=' "$ROOT/paste.env" | sort | diff -- <(sed "s|^HOME=.*|HOME=$ROOT/home|; /^TERM=/d" "$ROOT/want.env" | sort) - >&2; } \
+  || fail "the paste program has another environment"
+echo "Ctrl+V with text asked the clipboard in try $try"
+! grep -qF "$ROOT/bin" "$ROOT/paste.env" || fail "the server's PATH reached the paste program"
+rm -f -- "$ROOT/paste.log"
+receives claude '\e[200~x\x16y\e[201~' 'x^Vy'
+! asked || fail "a pasted Ctrl+V ran the program"
+
+# A clipboard that never answers and a process that outlives it. Load can only add to the time, so the best of some tries
+# counts.
+touch -- "$ROOT/stuck"
+
+for try in {1..8}; do
+  rm -f -- "$ROOT/stuck.pid"
+  : >"$ROOT/claude.keys"
+  pressed=${EPOCHREALTIME//[!0-9]/}
+  press '\x16\r'
+
+  for _ in {1..1000}; do ! got claude '^V^M' || break; sleep 0.01; done
+  held=$(((${EPOCHREALTIME//[!0-9]/} - pressed) / 1000))
+  got claude '^V^M' || fail "behind a stuck clipboard Claude got $(cat -v -- "$ROOT/claude.keys")"
+  # Without the file the limit came before the clipboard was asked.
+  [[ ! -s $ROOT/stuck.pid ]] || ((held >= 1000)) || break
+done
+echo "a stuck clipboard held the keys for $held ms in try $try"
+[[ -s $ROOT/stuck.pid ]] && ((held < 1000)) || fail "a stuck clipboard held the keys for $held ms"
+wait_for dead "$(<"$ROOT/stuck.pid")" || fail "the stuck clipboard program is still there"
+rm -- "$ROOT/stuck"
+: >"$ROOT/claude.keys"
+left=("$ROOT/home/.local/state/claude-paste/.tmp-"*)
+[[ -f ${left[0]} ]] || fail "no unfinished file to delete later"
+touch -d '25 hours ago' -- "${left[@]}"
+
+echo image/png >"$ROOT/types"
+touch -- "$ROOT/slow"
+pasted() { [[ $(cat -v -- "$ROOT/claude.keys") =~ ^a("$ROOT/home/.local/state/claude-paste/"[0-9TZ]+-[0-9a-f]{8}\.png)b\^M$ ]]; }
+arrived() { [[ $(cat -v -- "$ROOT/claude.keys") == *'b^M' ]]; }
+
+for try in {1..8}; do
+  : >"$ROOT/claude.keys"
+  press 'a\x16b\r'
+  wait_for arrived || fail "no keys behind Ctrl+V with an image"
+  ! pasted || break
+done
+pasted || fail "Ctrl+V with an image reached Claude as $(cat -v -- "$ROOT/claude.keys")"
+echo "Ctrl+V with an image pasted its path in try $try"
+[[ $(<"${BASH_REMATCH[1]}") == *rest ]] || fail "the pasted path holds no image"
+[[ ! -e ${left[0]} ]] || fail "the unfinished file outlived its 24 hours"
+rm -- "$ROOT/slow"
+: >"$ROOT/claude.keys"
+
+rm -f -- "$ROOT/paste.log"
+t copy-mode -t =claude:0.0
+press '\x16'
+sleep 1
+! asked || fail "Ctrl+V in copy mode ran the program"
+quiet claude
+t send-keys -X -t =claude:0.0 cancel
+t new-session -d -s prompt -- "$BASH" -c "stty raw -echo; exec cat >$ROOT/prompt2.keys"
+wait_for test -e "$ROOT/prompt2.keys" || fail "the prompt did not start"
+switch prompt
+plain prompt2 'in a prompt'
+switch claude
+t kill-session -t =prompt
+f9 'claude 000 shell 100' 'in Claude'
+press "stty raw -echo; exec cat >$ROOT/host2.keys\r"
+wait_for test -e "$ROOT/host2.keys" || fail "the shell runs no program"
+plain host2 'in the host shell'
+quiet claude
+kill -- "$(t display-message -p -t =claude:0.1 '#{pane_pid}')"
+expect 'claude 100' "the shell's exit"
+client_with "WAYLAND_DISPLAY=$SOCK" SSH_CONNECTION='192.0.2.1 1 192.0.2.2 22'
+plain claude 'over SSH' asked
+asked && [[ ! -e $ROOT/paste.env ]] || fail "Ctrl+V over SSH read the clipboard"
 
 f9 'claude 000 shell 100' 'in Claude'
 press "stty raw -echo; exec cat >$ROOT/host.keys\r"
