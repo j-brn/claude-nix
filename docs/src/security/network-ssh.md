@@ -10,7 +10,7 @@
   - for 30 minutes with one key in one session, after you allowed that at a prompt
 - Push, under a [push approval](away.md#push-approvals) you gave ahead.
 
-Every other login that the SSH agent filter accepts asks you, and fails at once under a push approval.
+Every other login that the SSH agent filter accepts asks you, and fails at once under an `away` push approval.
 
 ## Git relay and egress filter
 

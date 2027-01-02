@@ -63,7 +63,7 @@ On the host, `systemctl --user status claude-gh` shows `active`.
 | --- | --- |
 | Reading and writing through the API, as with `gh issue`, `gh pr` and `gh api` | The proxy passes the requests of these commands on. The permissions of the token decide what GitHub accepts. |
 | Logs, artifacts and release files, as with `gh run view --log`, `gh run download` and `gh release download` | The proxy passes downloads from GitHub's storage hosts on, without the token. |
-| `gh pr create` | Push the branch with git first. The push raises the usual host prompt. |
+| `gh pr create` | Push the branch with git first. The push raises the usual host prompt, unless you [approved it ahead](approvals.md). |
 | `gh run watch`, `gh run view` | Both work, without annotations. A fine-grained token cannot have the permission to read checks, so `gh run watch` names such tokens as not supported. |
 | `gh pr checks`, `gh pr view` | Both ask GitHub for check results, for which a fine-grained token has no permission, so expect missing results or an error. If `gh pr view` fails, `gh pr view <n> --json title,body,comments` avoids the check results. `gh run list` shows the workflow runs. |
 | `gh pr merge`, creating or changing a release | Refused by GitHub, since the token cannot write contents. |

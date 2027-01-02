@@ -24,7 +24,7 @@ A jail that disconnects early can take its screen away before you can choose Den
 
 ## Who can raise the screen or the notice
 
-Any jail without a push approval can trigger [`claude.jail.sshAgentUnlock`](../reference/home-manager.md#claudejailsshagentunlock) by listing keys while the agent holds none. The F7 popup and a window of the program name no jail. The unlock screen of `claude.jail.unlockPhraseFile` does name it. In `auto` mode, unlocking then lets that jail sign without a prompt.
+Any jail without an `away` push approval can trigger [`claude.jail.sshAgentUnlock`](../reference/home-manager.md#claudejailsshagentunlock) by listing keys while the agent holds none. The F7 popup and a window of the program name no jail. The unlock screen of `claude.jail.unlockPhraseFile` does name it. In `auto` mode, unlocking then lets that jail sign without a prompt.
 
 The notice `Keys locked: press F7, then type in the popup` can be forged. Any jail can raise it on all sessions, and it names none. It can stay for the whole `claude.jail.promptTimeout` although the command that caused it is gone.
 

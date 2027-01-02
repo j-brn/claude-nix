@@ -14,7 +14,7 @@ The pages of this chapter list, area by area, what the jail and the services aro
 - With the GitLab MCP server, every jail can [read everything its token can read](gitlab.md), without a prompt.
 - With [`gh` in sessions](github.md), every session can [read and write everything its token covers](github.md#what-stays-possible), without a prompt.
 - With memory sync, every session can read all synced memories, and a running one can [plant memories, and overwrite or delete the synced copies, for all machines](memory-sync.md).
-- A [switch or deploy approved ahead](away.md) for an away run activates as root what its branch holds when it runs, including commits you have not read, and a push approval lets any jail it covers rewrite the approved branch.
+- A [switch or deploy approved ahead](away.md) activates as root what its branch holds when it runs, including commits you have not read, and a push approval lets any jail it covers rewrite the approved branch.
 - Every jail can [read the org login's token](gateway.md#accounts-and-model-routing) in `~/.claude/.credentials.json`.
 - Opening the [F9 shell](sessions.md#the-f9-shell) can run code the jail left there with your rights, and so root where `sudo` asks for no password.
 
@@ -28,7 +28,7 @@ The pages of this chapter list, area by area, what the jail and the services aro
 | [Git](git.md) | what host git can be made to run or read, what the read-only guards miss, unreviewed commits |
 | [Persistence and host tools](host-tools.md) | what stays after a session, host tools, `agent-sweep`, Nix daemon, GPU |
 | [Host prompts](host-prompts.md) | approved host commands, what a prompt shows and how it takes an answer |
-| [Away runs](away.md) | push and command approvals given ahead |
+| [Approvals ahead and away runs](away.md) | pushes, commands, jobs and launches approved ahead |
 | [Sessions and the host shell](sessions.md) | session lifetime, the F9 shell and pasting images |
 | [Jobs](jobs.md) | `jail-job` |
 | [Cross-repository tasks](tasks.md) | `claude-meta` and child sessions |

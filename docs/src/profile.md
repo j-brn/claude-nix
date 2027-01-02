@@ -7,7 +7,7 @@
 | Text | Where it applies |
 | --- | --- |
 | Global instructions, installed as `~/.claude/CLAUDE.md` | Every session. They cover working rules, commits and what the jail allows. |
-| Orchestration rules | Added to the system prompt of main sessions: what to delegate and to which agent, and that you decide the tech stack. |
+| Orchestration rules | Added to the system prompt of main sessions: what to delegate and to which agent, and that you decide the tech stack and the architecture choices that are costly to change later. |
 | Meta orchestrator and child session rules | Added on top for the sessions of a [task](tasks.md). |
 
 ## Agents
@@ -66,6 +66,7 @@ Each preset picks a model and effort per agent from [`profile/routing.nix`](http
 | `meta` | Hands the work to a meta orchestrator and prints the `claude-meta` command. (you only) |
 | `ponytail` | Keeps a change as small as solves the task. |
 | `ponytail-review` | Reviews the quality of a change. |
+| `pre-approve` | Has pushes, host commands, job starts and child launches [approved ahead](approvals.md). |
 | `prototype` | Builds a throwaway prototype to answer a design question. |
 | `research` | Investigates a question from primary sources and reports with citations. |
 | `tdd` | Develops test first. |

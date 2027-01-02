@@ -304,7 +304,7 @@ in {
           - `auto` signs without asking.
           - `off` gives the jail no SSH agent, and also no git relay.
 
-          This option does not govern logins. Every login asks, except under a push approval given ahead (`/away`), which lets the approved pushes through and refuses every other login. Reads through the git relay do not ask, see `claude.jail.sshFetchMode`.
+          This option does not govern logins. Every login asks, except for a push approved ahead (`/pre-approve`, `/away`). The approval of an away run also refuses every other login. Reads through the git relay do not ask, see `claude.jail.sshFetchMode`.
         '';
       };
       sshFetchMode = mkOption {

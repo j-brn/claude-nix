@@ -69,4 +69,8 @@ The `hetzner` preset runs a session on Hetzner Inference API models.
    CLAUDE_PRESET=hetzner claude
    ```
 
+With the profile, a plan may propose this preset in two cases. Claude refused legitimate work of yours or is likely to, such as security work on your own sandbox. Or the work is simple and bulky and the limits of the Claude accounts are short. Everything the session reads goes to Hetzner, including the plan and, in a [cross-repository task](tasks.md), the other repositories of the task, which it can read. The plan names the preset and says so, as does every later question that offers it.
+
+A session keeps its preset while it runs. Outside a meta session, the plan can only tell you to start a session with `CLAUDE_PRESET=hetzner`. [Cross-repository tasks](tasks.md#child-sessions) says when a plan proposes it for a child session.
+
 When the token changes, restart the gateway with `systemctl --user try-restart claude-gateway`.

@@ -35,7 +35,7 @@ Every session can read all repositories you selected for the token, private ones
 
 Every session and every agent in it can write whatever the token covers, without a prompt. This is also true when a text steers it, such as an issue or a comment that somebody else wrote. The instructions for sessions and the [guard hook](guard-hooks.md) for delegated agents lower the risk of an accident. They do not stop a hostile session.
 
-The host prompt for a push and the approvals of [`/away`](away.md) do not cover `gh`. During an away run, only the session's instructions keep it from writing more than you ordered.
+The host prompt for a push and the [approvals ahead](../approvals.md) do not cover `gh`. During an away run, only the session's instructions keep it from writing more than you ordered.
 
 ### Approvals in your name
 

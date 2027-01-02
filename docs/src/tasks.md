@@ -2,7 +2,7 @@
 
 `claude-meta [<task> [<repo>...]]` starts a task that spans several repositories. It needs `claude.task.enable`, which the profile sets.
 
-The session it starts is the meta orchestrator. It starts child sessions in the repositories, after you approve the launch in a host prompt. With the profile, it plans the task with you, relays the children's open decisions to you and writes the final report.
+The session it starts is the meta orchestrator. It starts child sessions in the repositories, after you approve the launch in a host prompt or [ahead](approvals.md). With the profile, it plans the task with you, relays the children's open decisions to you and writes the final report.
 
 [Commands](commands.md#sessions-and-tasks) lists its options.
 
@@ -17,6 +17,10 @@ The launcher sets `CLAUDE_BIND_RO` for a child session. A child is refused unles
 For permission dialogs and restarts in a child session, see [Away runs](away.md#while-you-are-away).
 
 See [the security limits of cross-repository tasks](security/tasks.md).
+
+With the profile, a plan may propose the [preset `hetzner`](gateway.md#hetzner-preset) for a child session. It does so only for a line session, a child session that works one line of a repository's packages, because the repository's main session under `anthropic` reviews its commits before it integrates them.
+
+After a model refused a step, you can also relaunch a repository's main session under `hetzner`. The question says before you choose that no session under `anthropic` then reviews its commits.
 
 ## The `view` state and nudges
 

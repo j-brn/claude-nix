@@ -55,14 +55,16 @@ These commands run inside the jail.
 | Command | What it does |
 | --- | --- |
 | `host-run` | Runs a command on the host after you approve it: `host-run --reason '<what it does and what for>' '<command>'`. The reason is 10 to 120 printable ASCII characters. |
-| `host-run --grant` | Takes `'<json>'`. Asks you, in one host prompt, to approve host commands ahead, or revokes that. See [Away runs](away.md#approvals-ahead). |
-| `--push-grant` | Runs as `"$GIT_SSH_COMMAND" --push-grant …`. With `request …`, asks you in one host prompt to approve pushes ahead; with `revoke`, revokes that. See [Away runs](away.md#approvals-ahead). |
+| `host-run --grant` | Takes `'<json>'`. Asks you, in one host prompt, to approve host commands and job starts ahead, or revokes that. See [Approvals ahead](approvals.md#host-commands-and-jobs). |
+| `--push-grant` | Runs as `"$GIT_SSH_COMMAND" --push-grant …`. With `attended\|away …`, asks you in one host prompt to approve pushes ahead; with `revoke`, revokes that. See [Approvals ahead](approvals.md#pushes). |
+| `task-launch` | In a meta session, with `{"grant":…}`, asks you in one host prompt to approve child launches ahead; with `{"revoke":{}}`, revokes that. See [Approvals ahead](approvals.md#launches). |
 | `ssh`, `scp`, `sftp`, `rsync` | Log in as any user to a known host. You approve each login, and a hook asks the session for a reason in `CLAUDE_SSH_REASON`. |
 
-## Away runs and jobs
+## Approvals, away runs and jobs
 
 | Command | What it does |
 | --- | --- |
+| `/pre-approve` | Has pushes, host commands, job starts and child launches approved ahead: `/pre-approve [<duration>] [<what to approve>]`. A skill of the profile. See [Approvals ahead](approvals.md). |
 | `/away` | Prepares a run without you: `/away [<duration>\|until <time>] [<extra work>]`. A skill of the profile. See [Away runs](away.md). |
 | `/back` | Ends that run and reports. See [Away runs](away.md). |
 | `jail-job start` | Inside the jail, runs work that outlives the session, such as a model training, after you approve it on the host. See [Jobs](jobs.md#start) for its arguments. |

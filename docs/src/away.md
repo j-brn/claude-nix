@@ -4,45 +4,22 @@ An away run works on while you are gone. `/away` and `/back` are skills of the [
 
 ## Start and end
 
-`/away [<duration>|until <time>] [<extra work>]` runs in a session in `auto` mode. It checks the machine, asks every open question, has pushes and host commands approved ahead, with at most one host prompt for each of the two, and restarts the session to work without you. Leave once it says "You can leave now".
+`/away [<duration>|until <time>] [<extra work>]` runs in a session in `auto` mode. It checks the machine, asks every open question, has pushes, host commands, jobs and launches [approved ahead](approvals.md), and restarts the session to work without you. There are at most three host prompts for the approvals. Leave once it says "You can leave now".
 
 `/back` ends that run, revokes the approvals, reports what was done and what was held, and asks what is open.
 
 ## While you are away
 
-While an approval is in place, what it lists runs without a prompt.
+What an approval lists runs without a prompt. `/away` sends its requests in [`away` mode](approvals.md#modes), also those without entries, so that the host refuses the rest.
 
-| Approval | What else changes |
+| Approval | What is refused |
 | --- | --- |
-| Push approval | Every other SSH login of the session or task fails at once, apart from reads through the git relay. |
-| Host command approval | Every other `host-run` and every `jail-job start` of the session or task fails at once. |
+| Pushes | Every other SSH login of the session or task, apart from reads through the git relay. |
+| Host commands and jobs | Every other `host-run` and every other `jail-job start` of the session or task. |
+| Launches, in a meta session | Every other launch. |
 
-Both last until `/back` revokes them or the session ends, also past their deadline. After the deadline nothing listed runs either.
+These refusals last until `/back` revokes the approvals or the session ends, also past the deadline. After the deadline nothing listed runs either. The deadline is the absence you give, or 12 h, plus 2 h, and at most 24 h.
 
 With the profile, child sessions, and away runs once `/away` has restarted the session, refuse a command that would raise a permission dialog. When a usage limit or an outage stops a child session or an away run before it has set its recurring task, a hook starts it again after 15 minutes.
 
-Read [the limits of away runs](security/away.md) before you leave one running.
-
-## Approvals ahead
-
-`/away` requests these approvals for you. The commands work inside the jail.
-
-### Host commands
-
-`host-run --grant '<json>'` works inside a plain or meta session. One host prompt approves the commands, or the call revokes the approval. The JSON is one of these:
-
-```json
-{"grant":"request","minutes":…,"reason":"…","commands":[{"cmd":"…","cwd":"…","runs":…}]}
-{"grant":"revoke"}
-```
-
-A request takes 1 to 1440 minutes, up to 4 commands and 1 to 9 runs each.
-
-### Pushes
-
-```sh
-"$GIT_SSH_COMMAND" --push-grant request <minutes> (<host> <path> <branch> <pushes>)...
-"$GIT_SSH_COMMAND" --push-grant revoke
-```
-
-This too works inside a plain or meta session, with one host prompt. A request takes 1 to 1440 minutes, up to 8 branches and 1 to 9 pushes each. Name the host as in `claude.jail.knownHosts`. A push approval needs the git relay, see [`CLAUDE_SSH_FETCH`](launch-variables.md).
+Read [the limits of approvals and away runs](security/away.md) before you leave one running.

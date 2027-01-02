@@ -13,6 +13,8 @@ The host command broker drops variables such as `KUBECONFIG` that name jail-writ
 
 An approved `host-run` command gets no `LD_*` variable of the launching shell. A command that needs one has to set it itself, as in `LD_LIBRARY_PATH=… command`, which the prompt then shows.
 
+`host-run`, `jail-job start` and a request to approve commands or jobs ahead refuse a directory that is not named by its real path. The refusal reads the same as for a directory that is missing or not shared, so it does not tell a session which host paths exist. `host-run` and `jail-job` send the real path themselves, so a shell that went through a symlink works.
+
 What such a command can do to unlocking is on [Unlocking](unlocking.md#approved-host-commands).
 
 ## What a prompt shows
@@ -29,6 +31,6 @@ A terminal prompt that fits starts with Allow selected, so Enter approves it onc
 
 In a taller prompt, Allow can be chosen only once the last row is on screen, and is then already selected, so an Enter meant to go on approves after a quiet second. Reaching the last row means the text was sent to the terminal, not that it was shown or read: with fast paging on a slow link, tmux can drop the pages in between.
 
-A zenity dialog stays on screen after its request was cancelled, until you answer it or it times out. An approval of pushes or host commands answered then approves nothing, but `30 min` on a signature dialog still allows that key.
+A zenity dialog stays on screen after its request was cancelled, until you answer it or it times out. An approval ahead answered then approves nothing, but `30 min` on a signature dialog still allows that key.
 
 A terminal that attaches to a `claude-meta` session, sends Enter and disconnects within some tens of milliseconds can still answer a prompt open in a child's view (F12).

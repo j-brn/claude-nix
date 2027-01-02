@@ -12,9 +12,9 @@ A confirmed member repository gets folder trust, and all later child sessions of
 
 Child sessions of a task make git signatures without a prompt, even when `claude.jail.sshAgentMode` says `confirm`. Only `off` holds for them.
 
-A launch records only the path of the brief, so the brief can still change after you approve it.
+A launch records only the path of the brief, so the brief can still change after you approve it. For a launch approved ahead, see [its limits](away.md#launches-approved-ahead).
 
-The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, or under a push approval the git relay, which checks a push's host, path, branch and count and refuses other logins. The question about a push shows the remote's name, not its URL.
+The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, or for an approved push the git relay, which checks its host, path, branch and count. An `away` push approval also refuses other logins. The question about a push shows the remote's name, not its URL.
 
 ## The `view` file
 

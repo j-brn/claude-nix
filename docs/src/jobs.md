@@ -2,7 +2,7 @@
 
 A job is a command in a jail of its own that keeps running after its session has ended. There is no restart and no queue. A job does not survive a reboot, and survives your logout only with linger.
 
-[Commands](commands.md#away-runs-and-jobs) lists the `jail-job` commands.
+[Commands](commands.md#approvals-away-runs-and-jobs) lists the `jail-job` commands.
 
 See [the security limits of jobs](security/jobs.md).
 
@@ -12,7 +12,7 @@ See [the security limits of jobs](security/jobs.md).
 jail-job start --name <name> --reason '<what it does and what for>' '<command>'
 ```
 
-A job starts in the current directory, after a host prompt, and `start` returns once it runs with its network.
+A job starts in the current directory, after a host prompt or an [approval ahead](approvals.md), and `start` returns once it runs with its network.
 
 A name is 1 to 32 of `a-z`, `0-9` and `-`, not starting with `-`. The command is one line of up to 1000 printable ASCII characters.
 
