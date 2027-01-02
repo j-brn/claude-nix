@@ -195,6 +195,11 @@ in
     grep -q 'claude-gateway-report' ${claude.context}
     grep -q 'claude-gh/sock' ${claude.context}
     grep -q 'at least 570 s' ${claude.skills.away}/SKILL.md
+    grep -q 'at least 570 s' ${claude.skills.pre-approve}/SKILL.md
+    if grep -rnE -- '--push-grant request|grant\\?"?: ?\\?"request\\?",? *\\?"?(minutes|reason|commands)' ${./profile}; then
+      echo "a file under profile/ shows an approval request without its mode" >&2
+      exit 1
+    fi
     if grep -rniE --include='*.md' '\b(fable|opus|sonnet|haiku)\b|claude-[a-z]+-[0-9]|GLM|Kolibri|Bienenelfe|Qwen' ${./profile}; then
       echo "a prose file under profile/ names a model" >&2
       exit 1
