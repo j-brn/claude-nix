@@ -1,5 +1,5 @@
 use std::fs::{DirBuilder, File};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 use std::{fs, thread};
@@ -14,6 +14,9 @@ const IDLE: &str = "Done.\n╭──────────────╮\n│
 
 const PASTED: &str = "Done.\n╭──────────────╮\n│ > continue   │\n╰──────────────╯\n";
 
+const AGENTS_SCREEN: &str = "  Your session moved to the background · enter to open\n\
+                             ❯ continue\n  enter to create · esc twice to clear\n";
+
 pub(crate) fn backdate(path: &Path, seconds: u64) {
     File::options()
         .write(true)
@@ -25,7 +28,8 @@ pub(crate) fn backdate(path: &Path, seconds: u64) {
 
 impl Launcher {
     /// Makes `session` a running child that has sat at its prompt for 700 seconds: a
-    /// `working` package in its `status.md`, an `agents` file and `IDLE` on its pane.
+    /// `working` package in its `status.md`, an `agents` file, the main transcript in its
+    /// `view` file and `IDLE` on its pane.
     fn stall(&self, session: &str) {
         let status = self.status_file(session);
         let agents = status.with_file_name("agents");
@@ -36,6 +40,7 @@ impl Launcher {
         )
         .unwrap();
         fs::write(&agents, "").unwrap();
+        fs::write(status.with_file_name("view"), "main").unwrap();
         backdate(&status, 700);
         backdate(&agents, 700);
         fs::write(self.file(&format!("live.{session}")), "").unwrap();
@@ -230,6 +235,117 @@ fn a_nudge_while_the_screen_changed_recently_pastes_nothing() {
         nudge_refused("app", "screen changed recently")
     );
     assert_eq!(l.task_calls(0), [mode_check("app")]);
+}
+
+#[test]
+fn a_nudge_needs_the_main_transcript_on_the_childs_screen() {
+    let l = Launcher::start();
+    let view = l.status_file("app").with_file_name("view");
+
+    l.stall("app");
+
+    fs::write(&view, "agent").unwrap();
+    assert_eq!(l.nudge("app"), nudge_refused("app", "agent view open"));
+
+    for bad in ["", "main\n", "background"] {
+        fs::write(&view, bad).unwrap();
+        assert_eq!(
+            l.nudge("app"),
+            nudge_refused("app", "agent view unknown"),
+            "{bad:?}"
+        );
+    }
+
+    fs::remove_file(&view).unwrap();
+    assert_eq!(l.nudge("app"), nudge_refused("app", "agent view unknown"));
+
+    fs::write(l.file("main"), "main").unwrap();
+    symlink(l.file("main"), &view).unwrap();
+    assert_eq!(l.nudge("app"), nudge_refused("app", "agent view unknown"));
+
+    // The agents screen leaves the file at the transcript that was open before it.
+    fs::remove_file(&view).unwrap();
+    fs::write(&view, "main").unwrap();
+    fs::write(l.file("screen.app"), AGENTS_SCREEN).unwrap();
+    assert_eq!(l.nudge("app"), nudge_refused("app", "agents screen open"));
+
+    assert!(
+        l.task_calls(0)
+            .iter()
+            .all(|call| *call == mode_check("app"))
+    );
+}
+
+// The screen clock runs on the launcher's monotonic clock, so this test waits it out once.
+#[test]
+fn a_view_that_opens_during_a_nudge_stops_it() {
+    let l = Launcher::spawn(&["projects/app", "projects/lib.rs", "projects/spare"]);
+    let on = |call: &str, commands: String| {
+        fs::write(l.file(&format!("on.{call}")), commands).unwrap();
+    };
+    let open_view = |session: &str| {
+        let view = l.status_file(session).with_file_name("view");
+
+        format!("printf agent > '{}'\n", view.display())
+    };
+    let sessions = ["app", "lib_rs", "spare"];
+
+    for session in sessions {
+        l.stall(session);
+        assert_eq!(
+            l.nudge(session),
+            nudge_refused(session, "screen changed recently")
+        );
+    }
+    thread::sleep(Duration::from_secs(21));
+
+    // Before the paste: nothing is pasted, and the time of a paste is not taken.
+    let screen = l.file("screen.app");
+    let open_agents_screen = format!("printf '%s' '{AGENTS_SCREEN}' > '{}'\n", screen.display());
+    let mut stopped = delivered("app", false)[..2].to_vec();
+
+    stopped.extend(calls(&[&["delete-buffer", "-b", "claude-nudge"]]));
+
+    for (commands, reason) in [
+        (open_view("app"), "agent view open"),
+        (open_agents_screen, "agents screen open"),
+    ] {
+        let seen = l.tmux_calls().len();
+
+        on("set-buffer", commands);
+        assert_eq!(l.nudge("app"), nudge_refused("app", reason));
+        assert_eq!(l.task_calls(seen), stopped);
+        fs::write(l.status_file("app").with_file_name("view"), "main").unwrap();
+        fs::write(&screen, IDLE).unwrap();
+    }
+
+    let seen = l.tmux_calls().len();
+
+    fs::remove_file(l.file("on.set-buffer")).unwrap();
+    fs::write(l.file("pasted.app"), PASTED).unwrap();
+    assert_eq!(l.nudge("app"), nudged("app"));
+    assert_eq!(l.task_calls(seen), delivered("app", true));
+
+    // Before Enter: the text is in the input, and an agent's transcript keeps it there.
+    let seen = l.tmux_calls().len();
+
+    fs::write(l.file("pasted.lib_rs"), PASTED).unwrap();
+    on("paste-buffer", open_view("lib_rs"));
+    assert_eq!(
+        l.nudge("lib_rs"),
+        nudge_refused("lib_rs", "agent view open")
+    );
+    assert_eq!(l.task_calls(seen), delivered("lib_rs", false));
+
+    let seen = l.tmux_calls().len();
+
+    fs::remove_file(l.file("on.paste-buffer")).unwrap();
+    fs::write(l.file("pasted.spare"), AGENTS_SCREEN).unwrap();
+    assert_eq!(
+        l.nudge("spare"),
+        nudge_refused("spare", "agents screen open")
+    );
+    assert_eq!(l.task_calls(seen), delivered("spare", false));
 }
 
 /// The tmux calls of one nudge of `session`, with Enter only for a paste that showed.

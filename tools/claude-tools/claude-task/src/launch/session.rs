@@ -1,9 +1,9 @@
 //! The start of a child: its launch record and its tmux session.
 
 use std::ffi::OsString;
-use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::{fs, io};
 
 use super::checks::Launch;
 use crate::files::{display_path, replace};
@@ -56,6 +56,9 @@ impl Launcher {
         let mut display = OsString::from("CLAUDE_PROMPT_DISPLAY=");
 
         display.push(display_path(&self.run));
+
+        // The view of the previous child does not count for this one, and usually there is none.
+        let _ = fs::remove_file(format!("{}/view", self.out_dir(&session)));
 
         let status = Command::new(&self.tmux)
             .arg("-S")

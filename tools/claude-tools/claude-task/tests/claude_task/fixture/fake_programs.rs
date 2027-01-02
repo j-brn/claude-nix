@@ -24,6 +24,8 @@ printf '\n' >> "@base@/$log"
 if [[ $4 == @task ]]; then touch '@base@/task-set'; fi
 if [[ $log == strip-calls ]]; then exit 0; fi
 if [[ $1 == -S && -e "@base@/fail.$3" ]]; then exit 1; fi
+# A test puts what happens in a child during a call into `on.<command>`.
+if [[ $1 == -S && -e "@base@/on.$3" ]]; then source "@base@/on.$3"; fi
 # Claude's pane in a session has the session's name as its id.
 if [[ $7 == *@claude-pane* ]]; then s=${6#=}; echo "%${s%:}"; exit 0; fi
 # A child's pane shows the file `screen.<session>`; a paste turns `pasted.<session>` into it.

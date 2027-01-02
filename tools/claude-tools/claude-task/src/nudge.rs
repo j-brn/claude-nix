@@ -9,8 +9,8 @@ use host_service::json_string;
 use crate::launcher::Launcher;
 use crate::panel;
 use crate::request::Reply;
-use crate::screen::{DIALOG_AFTER, NUDGE, nudge_landed};
-use crate::status::{BUSY_FOR, agents, progress};
+use crate::screen::{DIALOG_AFTER, NUDGE, agents_screen, nudge_landed};
+use crate::status::{BUSY_FOR, agent_view, agents, progress};
 
 const NUDGE_BUFFER: &str = "claude-nudge";
 const STALLED_AFTER: Duration = Duration::from_secs(600);
@@ -100,6 +100,9 @@ impl Launcher {
         let still = self
             .screen_changed(session, before.as_deref())
             .is_some_and(|changed| changed.elapsed() >= DIALOG_AFTER);
+
+        self.main_view(session, before.as_deref().unwrap_or_default())?;
+
         let Some(before) = before.filter(|_| still) else {
             return Err("screen changed recently");
         };
@@ -116,6 +119,19 @@ impl Launcher {
         Ok((pane, before))
     }
 
+    /// Refuses a child whose `screen` or `view` file does not say that its input is the main one.
+    fn main_view(&self, session: &str, screen: &str) -> Result<(), &'static str> {
+        if agents_screen(screen) {
+            return Err("agents screen open");
+        }
+
+        match agent_view(Path::new(&format!("{}/view", self.out_dir(session)))) {
+            Some(false) => Ok(()),
+            Some(true) => Err("agent view open"),
+            None => Err("agent view unknown"),
+        }
+    }
+
     fn paste_nudge(&self, session: &str, pane: &str, before: &str) -> Result<(), &'static str> {
         if self
             .task_tmux(&["set-buffer", "-b", NUDGE_BUFFER, NUDGE])
@@ -124,32 +140,34 @@ impl Launcher {
             return Err("no idle prompt");
         }
 
-        self.nudges
-            .lock()
-            .expect("no request panics holding the nudges")
-            .insert(session.into(), Instant::now());
-
-        if self
-            .task_tmux(&["paste-buffer", "-p", "-d", "-b", NUDGE_BUFFER, "-t", pane])
-            .is_none()
-        {
-            let _ = self.task_tmux(&["delete-buffer", "-b", NUDGE_BUFFER]);
-            return Err("no idle prompt");
-        }
+        self.capture(pane)
+            .ok_or("no idle prompt")
+            .and_then(|screen| self.main_view(session, &screen))
+            .and_then(|()| {
+                self.nudges
+                    .lock()
+                    .expect("no request panics holding the nudges")
+                    .insert(session.into(), Instant::now());
+                self.task_tmux(&["paste-buffer", "-p", "-d", "-b", NUDGE_BUFFER, "-t", pane])
+                    .ok_or("no idle prompt")
+            })
+            .inspect_err(|_| {
+                let _ = self.task_tmux(&["delete-buffer", "-b", NUDGE_BUFFER]);
+            })?;
 
         let deadline = Instant::now() + NUDGE_WAIT;
 
         // The application needs a render cycle before the pasted text shows.
         loop {
-            let landed = self
-                .capture(pane)
-                .is_some_and(|after| nudge_landed(before, &after));
+            let after = self.capture(pane).unwrap_or_default();
+
+            self.main_view(session, &after)?;
 
             // A capture can outlast the window, and a late match gets no Enter.
             if Instant::now() > deadline {
                 return Err("no idle prompt");
             }
-            if landed {
+            if nudge_landed(before, &after) {
                 break;
             }
             thread::sleep(NUDGE_POLL);

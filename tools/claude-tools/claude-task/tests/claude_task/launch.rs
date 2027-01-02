@@ -154,6 +154,28 @@ fn valid_launch_starts_two_children() {
 }
 
 #[test]
+fn a_child_starts_without_the_view_of_the_previous_one() {
+    let l = Launcher::start();
+    let app = l.repo("app");
+    let view = l.status_file("app").with_file_name("view");
+
+    l.jail_appears(&app, "app");
+    fs::write(&view, "main").unwrap();
+    // The fake tmux sources this at `new-session`, whose third argument is `-f`.
+    fs::write(
+        l.file("on.-f"),
+        format!("printf agent >> '{}'\n", view.display()),
+    )
+    .unwrap();
+
+    assert_eq!(
+        l.task_launch(&launch(&[(&app, "brief-1.md")])),
+        (0, reply(&[&app], &[]), String::new())
+    );
+    assert_eq!(fs::read_to_string(&view).unwrap(), "agent");
+}
+
+#[test]
 fn denied_prompt_starts_nothing_and_spends_no_brief() {
     let l = Launcher::start();
     let (app, lib) = (l.repo("app"), l.repo("lib.rs"));

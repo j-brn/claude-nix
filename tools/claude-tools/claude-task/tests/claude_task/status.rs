@@ -264,6 +264,49 @@ fn a_still_child_is_busy_for_an_hour_after_its_agents_file_listed_running_work()
 }
 
 #[test]
+fn an_open_view_or_the_agents_screen_shows_at_the_first_look() {
+    let l = Launcher::start();
+    let view = l.status_file("app").with_file_name("view");
+    let shown = || {
+        let (code, stdout, _) = l.task_status();
+
+        assert_eq!(code, 0);
+        stdout.lines().next().unwrap().to_owned()
+    };
+
+    l.write_status("app", b"build | working | -\n");
+    fs::write(l.file("live.app"), "").unwrap();
+    for closed in ["main", "agents", "agent\n", ""] {
+        fs::write(&view, closed).unwrap();
+        assert_eq!(l.status()[0].get("view"), None, "{closed:?}");
+    }
+
+    fs::write(&view, "agent").unwrap();
+    assert_eq!(l.status()[0]["view"], json!(true));
+    assert!(shown().ends_with("s  view"), "{}", shown());
+
+    fs::write(&view, "main").unwrap();
+    fs::write(
+        l.file("screen.app"),
+        "❯ describe a task for a new session\n",
+    )
+    .unwrap();
+    assert_eq!(l.status()[0]["view"], json!(true));
+
+    // A host prompt and an ended session show as such, whatever the file says.
+    fs::write(&view, "agent").unwrap();
+    fs::create_dir_all(l.fx.run.join(TASK)).unwrap();
+
+    let held = hold_prompt(&l, "app");
+
+    assert_eq!(l.status()[0].get("view"), None);
+    assert!(shown().ends_with("  prompt"), "{}", shown());
+    drop(held);
+    fs::remove_file(l.file("live.app")).unwrap();
+    assert_eq!(l.status()[0].get("view"), None);
+}
+
+#[test]
 fn a_symlinked_status_file_gives_no_package_data() {
     let l = Launcher::start();
     let real = l.file("real-status.md");

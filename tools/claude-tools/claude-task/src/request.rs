@@ -97,6 +97,9 @@ pub(crate) struct Row {
     pub(crate) dialog: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) busy: Option<u64>,
+    /// Whether the user looks at an agent's transcript or at the agents screen there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) view: bool,
     pub(crate) package: Option<String>,
     pub(crate) state: Option<&'static str>,
     pub(crate) done: Option<usize>,
@@ -388,6 +391,7 @@ mod tests {
             prompt: true,
             dialog: false,
             busy: None,
+            view: false,
             package: Some("strip".into()),
             state: Some("working"),
             done: Some(3),

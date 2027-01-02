@@ -10,7 +10,7 @@ use crate::files::held;
 use crate::launcher::Launcher;
 use crate::panel;
 use crate::request::{Row, is_name};
-use crate::screen::{Facts, dialog, screen_seen};
+use crate::screen::{Facts, agents_screen, dialog, screen_seen};
 use crate::tmux::MAX_TMUX_OUTPUT;
 
 const MAX_STATUS: usize = 8192;
@@ -52,6 +52,10 @@ impl Launcher {
                 let busy = (dialog && packages.is_some())
                     .then(|| busy(Path::new(&format!("{out}/agents"))))
                     .flatten();
+                let view = running
+                    && !prompt
+                    && (agent_view(Path::new(&format!("{out}/view"))) == Some(true)
+                        || screen.as_deref().is_some_and(agents_screen));
 
                 Row {
                     slug: session,
@@ -59,6 +63,7 @@ impl Launcher {
                     prompt,
                     dialog: dialog && busy.is_none(),
                     busy,
+                    view,
                     package: current.map(|(name, _)| name.clone()),
                     state: current.map(|(_, state)| *state),
                     done: packages
@@ -141,6 +146,16 @@ pub(crate) fn agents(path: &Path) -> Option<(bool, u64)> {
     let listed = !panel::agents(path).is_empty();
 
     Some((listed, age(&host_service::open_regular(path).ok()?)?))
+}
+
+/// Whether the `view` file at `path` says that an agent's transcript is open. `None`, when it
+/// holds anything but exactly `main` or `agent`, also covers a file read while it is written.
+pub(crate) fn agent_view(path: &Path) -> Option<bool> {
+    match capped(host_service::open_regular(path).ok()?)?.as_slice() {
+        b"main" => Some(false),
+        b"agent" => Some(true),
+        _ => None,
+    }
 }
 
 fn busy(path: &Path) -> Option<u64> {

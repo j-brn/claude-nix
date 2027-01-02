@@ -11,6 +11,12 @@ use crate::request::Row;
 const PROMPT_MARKERS: [&str; 2] = [">", "❯"];
 pub(crate) const DIALOG_AFTER: Duration = Duration::from_secs(20);
 pub(crate) const NUDGE: &str = "continue";
+/// The texts that show Claude Code's agents screen: the hint in its empty input, and the note
+/// above its list, which stays while something is typed.
+const AGENTS_SCREEN: [&str; 2] = [
+    "describe a task for a new session",
+    "Your session moved to the background",
+];
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Viewed {
@@ -68,6 +74,14 @@ pub(crate) fn nudge_landed(before: &str, after: &str) -> bool {
     prompts(after) == prompts(before) + 1
 }
 
+/// Whether `screen` shows Claude Code's agents screen, however narrow panes wrap its texts.
+pub(crate) fn agents_screen(screen: &str) -> bool {
+    let words: Vec<&str> = screen.split_whitespace().collect();
+    let screen = words.join(" ");
+
+    AGENTS_SCREEN.iter().any(|text| screen.contains(text))
+}
+
 /// Records a look at a child's screen at `now` and returns when its hash last changed; a look
 /// that saw nothing (`None`) forgets the child, so its clock restarts at the next look.
 pub(crate) fn screen_seen(
@@ -117,6 +131,8 @@ pub(crate) fn word(row: &Row) -> &'static str {
         "prompt"
     } else if row.session == "exited" {
         "exited"
+    } else if row.view && row.state.is_none_or(|state| state == "working") {
+        "view"
     } else if row.dialog {
         "dialog?"
     } else if row.busy.is_some() {
@@ -166,6 +182,7 @@ mod tests {
             prompt,
             dialog: false,
             busy: None,
+            view: false,
             package: Some("#(touch x)#[fg=red]#{pane_title}".into()),
             state,
             done: state.map(|_| 2),
@@ -186,14 +203,24 @@ mod tests {
             row("gone", "exited", true, None),
             row("x#[fg=red]", "running", false, None),
             row("builds", "running", false, Some("working")),
+            row("looked-at", "running", false, Some("working")),
+            row("asks", "running", false, Some("waiting")),
         ];
 
         rows[3].dialog = true;
         rows[7].busy = Some(7);
+        rows[8] = Row {
+            dialog: true,
+            busy: Some(7),
+            view: true,
+            ..rows[8].clone()
+        };
+        rows[9].view = true;
         assert_eq!(
             strip_line(&Viewed::Meta, &rows, None),
             "> meta | app prompt 2/5 | lib_rs exited 2/5 | a-b_C parked 2/5 | \
-             spare dialog? 2/5 | idle running | gone prompt | builds busy 2/5"
+             spare dialog? 2/5 | idle running | gone prompt | builds busy 2/5 | \
+             looked-at view 2/5 | asks waiting 2/5"
         );
         assert_eq!(
             strip_line(&Viewed::Session("lib_rs".into()), &rows[..2], None),
@@ -363,6 +390,21 @@ mod tests {
         assert!(!dialog(up, Some(now), now - DIALOG_AFTER, None));
         for state in [None, Some("waiting"), Some("parked"), Some("done")] {
             assert!(!dialog(listed, still, now, state), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn the_agents_screen_shows_by_its_hint_or_its_note_at_any_width() {
+        for shown in [
+            "  Completed\n────\n❯ describe a task for a new session\n────\n  ? for shortcuts\n",
+            "──────\n❯ describe a task for a new\nsession\n",
+            "  Your session moved to the background · enter to open\n❯ continue\n  enter to create\n",
+            "  Your session moved to the\n  background · enter to open\n❯ continue\n",
+        ] {
+            assert!(agents_screen(shown), "{shown}");
+        }
+        for other in ["", "Done.\n❯ \n  ← 1 agent\n", "❯ describe a task\n"] {
+            assert!(!agents_screen(other), "{other}");
         }
     }
 

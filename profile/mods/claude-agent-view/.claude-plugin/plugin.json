@@ -1,0 +1,5 @@
+{
+  "name": "claude-agent-view",
+  "version": "1.0.0",
+  "description": "Tells a meta session's launcher whether a child session shows an agent's transcript or its main one."
+}
