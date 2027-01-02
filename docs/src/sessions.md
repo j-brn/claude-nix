@@ -12,14 +12,16 @@ To survive an SSH logout, logind's `KillUserProcesses` must be off, as it is by 
 
 | Key | Action |
 | --- | --- |
-| F6 | Shows the [usage resets](usage-report.md) that help now, with `claude.gateway.watch.enable` set. |
-| F7 | [Unlocks the SSH agent's keys](unlocking.md), with `claude.jail.sshAgentUnlock` set. |
+| F6 | Shows the [usage resets](usage-report.md) that help now. |
+| F7 | [Unlocks the SSH agent's keys](unlocking.md). |
 | F8 | Leaves the session running and returns you to your shell. |
 | F9 | Opens the host shell, then switches between it and Claude. |
 | F10 | In `claude-meta`, shows or hides the task panel. |
 | F11 | In `claude-meta`, returns from a child session. |
 | F12 | In `claude-meta`, steps through the child sessions. |
 | Ctrl+V | In Claude's pane, attaches the image in this machine's clipboard. See [Pasting images](#pasting-images). |
+
+F6 needs `claude.gateway.watch.enable`, and F7 needs `claude.jail.sshAgentUnlock`.
 
 ## Host shell
 
