@@ -14,6 +14,8 @@ pub const MAX_PROJECT_LEN: usize = 60;
 pub const MAX_LIMIT_NAME_LEN: usize = 40;
 /// The most characters of a machine name.
 pub const MAX_MACHINE_LEN: usize = 32;
+/// The most characters of a task name.
+pub const MAX_TASK_NAME_LEN: usize = 32;
 
 /// The model or project that stands for all those not named.
 pub const OTHER: &str = "(other)";
@@ -125,6 +127,14 @@ text_type! {
     /// service has a directory of that name beside those of the machines.
     Machine,
     |text| text != "limits" && made_of(text, MAX_MACHINE_LEN, |b| {
+        matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')
+    })
+}
+
+text_type! {
+    /// The name of a task: its id, or the name it was given. It is safe as a file name.
+    TaskName,
+    |text| !text.starts_with('-') && made_of(text, MAX_TASK_NAME_LEN, |b| {
         matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')
     })
 }
@@ -274,8 +284,16 @@ mod tests {
         check(
             Machine::new,
             32,
-            &["host-1", "-"],
+            &["host-1", "-", "tasks"],
             &["limits", "Host", "a.b", "..", "a/b", "a_b"],
+        );
+        check(
+            TaskName::new,
+            32,
+            &["task-1220-0815-2", "away-days", "0-"],
+            &[
+                "-a", "-", "Task", "a_b", "a.b", "..", "a/b", "a b", "a\n", "a\0", "é", OTHER,
+            ],
         );
     }
 }

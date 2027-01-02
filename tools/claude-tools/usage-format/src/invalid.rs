@@ -6,7 +6,9 @@ use crate::int53::Int53;
 use crate::limits::{MAX_LIMITS_PER_ACCOUNT, MAX_REPORT_ACCOUNTS, Percent};
 use crate::names::{
     MAX_ACCOUNT_LEN, MAX_LIMIT_NAME_LEN, MAX_MACHINE_LEN, MAX_MODEL_LEN, MAX_PROJECT_LEN,
+    MAX_TASK_NAME_LEN,
 };
+use crate::task_names::MAX_TASK_NAMES;
 
 /// Why content was refused. No message repeats any of the content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -47,6 +49,11 @@ pub enum Invalid {
     /// The text is no [`Machine`](crate::Machine).
     #[error("a machine is not 1 to {MAX_MACHINE_LEN} characters of a-z, 0-9 and -, or is `limits`")]
     Machine,
+    /// The text is no [`TaskName`](crate::TaskName).
+    #[error(
+        "a task name is not 1 to {MAX_TASK_NAME_LEN} characters of a-z, 0-9 and -, or starts with -"
+    )]
+    TaskName,
     /// The text is no [`Sha256Hex`](crate::Sha256Hex).
     #[error("a hash is not 64 characters of 0-9 and a-f")]
     Hash,
@@ -80,6 +87,9 @@ pub enum Invalid {
     /// An account of a report has more than [`MAX_LIMITS_PER_ACCOUNT`].
     #[error("more than {MAX_LIMITS_PER_ACCOUNT} limits of an account")]
     TooManyLimits,
+    /// More than [`MAX_TASK_NAMES`] tasks are named.
+    #[error("more than {MAX_TASK_NAMES} task names")]
+    TooManyTaskNames,
     /// A report names a limit of an account twice.
     #[error("an account has a limit twice")]
     LimitTwice,
