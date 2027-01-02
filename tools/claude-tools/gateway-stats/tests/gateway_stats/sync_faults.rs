@@ -26,10 +26,11 @@ fn index(machines: &[&str], days: &[DayName], hash: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Answers with `index`, and with an empty day for all else.
+/// Answers with `index`, and with an empty day for all else, but knows no tasks.
 fn empty_days(index: Vec<u8>) -> impl Fn(&str) -> (u16, Vec<u8>) {
     move |request| match request {
         "GET /v1/usage/index" => (200, index.clone()),
+        "GET /v1/usage/tasks/index" => (404, Vec::new()),
         _ => (200, EMPTY_DAY.into()),
     }
 }
@@ -102,6 +103,7 @@ fn only_a_valid_day_that_the_index_describes_is_kept() {
         let answer = index(&["beta"], &[day(0)], &hash);
         let (port, _) = fake_service(move |request| match request {
             "GET /v1/usage/index" => (200, answer.clone()),
+            "GET /v1/usage/tasks/index" => (404, Vec::new()),
             _ => (200, body.into()),
         });
 
@@ -128,12 +130,12 @@ fn a_sync_fetches_so_many_days_and_its_own_first() {
     let first = requests.lock().unwrap().clone();
     let own = |request: &String| request.contains("/days/alpha/");
 
-    assert_eq!(first.len(), 1 + 40);
+    assert_eq!(first.len(), 1 + 40 + 1);
     assert!(first[1..21].iter().all(own));
     assert!(!first[21..].iter().any(own));
 
     host.sync(port, "alpha");
-    assert_eq!(requests.lock().unwrap().len(), 41 + 1 + 20);
+    assert_eq!(requests.lock().unwrap().len(), 42 + 1 + 20 + 1);
 }
 
 #[test]
@@ -154,10 +156,13 @@ fn only_so_many_machines_and_no_later_days_are_fetched() {
     );
     assert!(host.peer("m00", day(1)).exists());
 
-    let (port, requests) = fake_service(move |_| (200, far.clone()));
+    let (port, requests) = fake_service(empty_days(far));
 
     host.sync(port, "alpha");
-    assert_eq!(*requests.lock().unwrap(), ["GET /v1/usage/index"]);
+    assert_eq!(
+        *requests.lock().unwrap(),
+        ["GET /v1/usage/index", "GET /v1/usage/tasks/index"]
+    );
     // The others are no longer in the index, but their copies and last pushes stay.
     assert!(host.peer("m14", day(1)).exists());
     assert!(host.stats(&["all"]).contains("\nm14: last push "));
@@ -202,6 +207,7 @@ fn a_bad_download_does_not_stop_the_good_ones() {
     let (invalid, changed) = (days[0].to_string(), days[1].to_string());
     let (port, requests) = fake_service(move |request| match request {
         "GET /v1/usage/index" => (200, answer.clone()),
+        "GET /v1/usage/tasks/index" => (404, Vec::new()),
         day if day.ends_with(&invalid) => (200, b"[[]]".to_vec()),
         day if day.ends_with(&changed) => (200, other.into()),
         _ => (200, EMPTY_DAY.into()),
@@ -210,7 +216,7 @@ fn a_bad_download_does_not_stop_the_good_ones() {
     // The name under which the third day is written first.
     fs::create_dir_all(host.peer("beta", days[2]).with_extension("new")).unwrap();
     host.sync(port, "alpha");
-    assert_eq!(requests.lock().unwrap().len(), 5);
+    assert_eq!(requests.lock().unwrap().len(), 6);
     assert_eq!(
         days.map(|day| host.peer("beta", day).exists()),
         [false, false, false, true]

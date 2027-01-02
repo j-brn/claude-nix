@@ -13,6 +13,7 @@ use jiff::civil::Date;
 use usage_format::{DayFile, DayName, Int53, Row, utc_date, utc_time};
 
 use crate::sync_record::{SyncRecord, SyncState};
+use crate::task_names;
 use crate::usage_dir::{DOWNLOADED, DayDir, UsageDir};
 
 const COLUMNS: [&str; 7] = [
@@ -170,7 +171,8 @@ impl Totals {
 }
 
 /// The table of the days in `window` at the time `now` with every name of the group `by`, or a
-/// table with the largest names of each group, and how fresh their content is.
+/// table with the largest names of each group and of this machine's tasks, and how fresh their
+/// content is.
 ///
 /// # Errors
 ///
@@ -222,6 +224,15 @@ pub fn text(usage: &UsageDir, window: Window, by: Option<Group>, now: Int53) -> 
         text.push('\n');
     }
 
+    if by.is_none() {
+        let sums = task_sums(usage, window, today)?;
+
+        if !sums.is_empty() {
+            text.push_str(&table("Tasks of this machine", sums, max));
+            text.push('\n');
+        }
+    }
+
     text.push_str(
         "Cache writes are priced at the 1-hour price, so the estimate is an upper bound.\n",
     );
@@ -229,6 +240,32 @@ pub fn text(usage: &UsageDir, window: Window, by: Option<Group>, now: Int53) -> 
     text.push_str(&freshness(usage)?);
 
     Ok(text)
+}
+
+fn task_sums(usage: &UsageDir, window: Window, today: Date) -> Result<BTreeMap<String, Totals>> {
+    let dir = usage.tasks();
+    let mut sums: BTreeMap<String, Totals> = BTreeMap::new();
+    let names = task_names::read(usage)
+        .inspect_err(|e| eprintln!("claude-gateway-stats: task-names.json: {e:#}"))
+        .unwrap_or_default();
+
+    for day in dir.days()? {
+        if !window.covers(day, today) {
+            continue;
+        }
+
+        for row in read_day(&dir, day).iter().flat_map(DayFile::rows) {
+            let id = row.project.as_str();
+            let task = match names.name(id) {
+                Some(name) => format!("{name} ({id})"),
+                None => id.to_owned(),
+            };
+
+            sums.entry(task).or_default().add(&Totals::of(row));
+        }
+    }
+
+    Ok(sums)
 }
 
 fn read_day(dir: &DayDir, day: DayName) -> Option<DayFile> {

@@ -48,6 +48,9 @@ pub struct SyncRecord {
     pub state: SyncState,
     /// The days of this machine that the service did not take.
     pub refused_days: BTreeSet<DayName>,
+    /// The task days of this machine that the service did not take.
+    #[serde(default)]
+    pub refused_task_days: BTreeSet<DayName>,
     /// When each machine last stored something, as the service last said.
     pub last_push: BTreeMap<Machine, Int53>,
 }

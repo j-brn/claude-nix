@@ -1,42 +1,79 @@
-//! Which project a session belongs to, by the names of Claude's transcripts.
+//! Which project or task a session belongs to, by the names of files.
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
-use usage_format::Project;
+use usage_format::{Project, TaskName};
 
 use crate::files::if_exists;
 
 const MAX_SESSIONS: usize = 100_000;
 
-/// The project of each session that has a transcript.
+/// The project or task of each session that has a file.
 #[derive(Default)]
 pub struct Sessions(HashMap<String, Project>);
 
 impl Sessions {
-    /// Lists the files `<project>/<uuid>.jsonl` in `projects` by name, without opening any. The
-    /// project is only a hint, so a single one that cannot be listed is left out.
+    /// The projects, by Claude's transcripts `<project>/<uuid>.jsonl` in `projects`.
     ///
     /// # Errors
     ///
     /// When `projects` exists but cannot be listed.
-    pub fn list(projects: &Path) -> io::Result<Self> {
-        let mut sessions = Self::default();
-        let entries = if_exists(fs::read_dir(projects))?;
+    pub fn of_projects(projects: &Path) -> io::Result<Self> {
+        Self::list(projects, ".jsonl", |name| Some(Project::fit(name)))
+    }
 
-        for project in entries.into_iter().flatten().flatten() {
+    /// The tasks, by the files `<task id>/<uuid>` in `task_sessions`.
+    ///
+    /// # Errors
+    ///
+    /// When `task_sessions` cannot be listed, unless it is no directory or may not be read.
+    pub fn of_tasks(task_sessions: &Path) -> io::Result<Self> {
+        let listed = Self::list(task_sessions, "", |name| {
+            TaskName::new(name).ok().map(|id| Project::fit(id.as_str()))
+        });
+
+        match listed {
+            // A session can put a file there or take the permissions away, which must not keep every
+            // day from being done.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+                ) =>
+            {
+                Ok(Self::default())
+            }
+            listed => listed,
+        }
+    }
+
+    /// Lists the files `<directory>/<uuid><suffix>` in `dir` by name, without opening any. Their
+    /// directory is only a hint, so a single one that cannot be listed is left out, like one
+    /// without a name.
+    fn list(dir: &Path, suffix: &str, name: fn(&str) -> Option<Project>) -> io::Result<Self> {
+        let mut sessions = Self::default();
+        let entries = if_exists(fs::read_dir(dir))?;
+
+        for directory in entries.into_iter().flatten().flatten() {
             // The type of a symlink is that of the link, so none is followed.
-            if !project.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if !directory.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
 
-            let name = Project::fit(&project.file_name().to_string_lossy());
+            let Some(name) = name(&directory.file_name().to_string_lossy()) else {
+                continue;
+            };
 
-            for transcript in fs::read_dir(project.path()).into_iter().flatten().flatten() {
-                let transcript = transcript.file_name();
-                let session = transcript.to_str().and_then(|n| n.strip_suffix(".jsonl"));
+            for file in fs::read_dir(directory.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let file = file.file_name();
+                let session = file.to_str().and_then(|n| n.strip_suffix(suffix));
 
                 if let Some(session) = session.filter(|session| is_uuid(session)) {
                     sessions.add(session, &name);
@@ -55,16 +92,13 @@ impl Sessions {
         }
     }
 
-    /// The project of a record's session, whose id is `claude:<uuid>`, followed by `:` and more
-    /// for a subagent.
-    pub fn project(&self, id: &str) -> Project {
+    /// The project or task of a record's session, `None` without a file. The session's id is
+    /// `claude:<uuid>`, followed by `:` and more for a subagent.
+    pub fn of_session(&self, id: &str) -> Option<&Project> {
         let id = id.strip_prefix("claude:").unwrap_or(id);
         let session = id.split(':').next().unwrap_or_default();
 
-        self.0
-            .get(session)
-            .cloned()
-            .unwrap_or_else(Project::unknown)
+        self.0.get(session)
     }
 }
 
@@ -90,10 +124,7 @@ mod tests {
         }
 
         assert_eq!(sessions.0.len(), MAX_SESSIONS);
-        assert_eq!(sessions.project("claude:0"), project);
-        assert_eq!(
-            sessions.project(&format!("claude:{MAX_SESSIONS}")),
-            Project::unknown()
-        );
+        assert_eq!(sessions.of_session("claude:0"), Some(&project));
+        assert_eq!(sessions.of_session(&format!("claude:{MAX_SESSIONS}")), None);
     }
 }

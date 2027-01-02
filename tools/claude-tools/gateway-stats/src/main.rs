@@ -1,5 +1,5 @@
-//! The statistics of claude-gateway: sums its records by day, exchanges the days with the usage
-//! service and prints them.
+//! The statistics of claude-gateway: sums its records by day and by meta task, exchanges the sums
+//! with the usage service and prints them.
 
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ mod service;
 mod sync;
 mod sync_record;
 mod table;
+mod task_names;
 mod usage_dir;
 
 use prices::Prices;
@@ -55,6 +56,12 @@ struct Tick {
     /// The directory with Claude's transcripts, of which only the names are read.
     #[arg(long)]
     projects: PathBuf,
+    /// The directory with an empty file `<task id>/<session id>` for each session of a meta task.
+    #[arg(long)]
+    task_sessions: Option<PathBuf>,
+    /// The directory with the symlinks that name the meta tasks.
+    #[arg(long)]
+    tasks: Option<PathBuf>,
     /// The file with the prices of the models.
     #[arg(long)]
     prices: PathBuf,
@@ -92,8 +99,23 @@ impl Tick {
         let Some(_lock) = usage.lock().context("locking the statistics")? else {
             return Ok(());
         };
-        let rolled_up = Prices::read(&self.prices)
-            .and_then(|prices| rollup::roll_up(&usage, &self.projects, &prices, utc_date(now)));
+        let rolled_up = Prices::read(&self.prices).and_then(|prices| {
+            let task_sessions = self.task_sessions.as_deref();
+
+            rollup::roll_up(
+                &usage,
+                &self.projects,
+                task_sessions,
+                &prices,
+                utc_date(now),
+            )
+        });
+
+        if let Some(tasks) = &self.tasks
+            && let Err(e) = task_names::update(&usage, tasks)
+        {
+            eprintln!("claude-gateway-stats: the names of the tasks: {e:#}");
+        }
 
         if let (Some(url), Some(token_file)) = (self.url, &self.token_file) {
             sync::sync(&usage, url, token_file, now);

@@ -6,3 +6,4 @@ mod rollup;
 mod sync;
 mod sync_faults;
 mod table;
+mod tasks;

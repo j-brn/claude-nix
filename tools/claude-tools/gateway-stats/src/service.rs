@@ -11,7 +11,7 @@ use ureq::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use ureq::http::{HeaderValue, Response, StatusCode, Uri};
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, RequestBuilder};
-use usage_format::{DayName, Index, MAX_BODY, Machine};
+use usage_format::{DayName, Index, MAX_BODY, Machine, TaskIndex};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_TOKEN: u64 = 1024;
@@ -162,6 +162,29 @@ impl Service {
     /// Stores `json` as this machine's limits.
     pub fn put_limits(&self, json: &[u8]) -> Result<(), Failure> {
         self.put("limits", json)
+    }
+
+    /// The task days that the service stores of this machine, `None` from a service that knows no
+    /// tasks.
+    pub fn task_index(&self) -> Result<Option<TaskIndex>, Failure> {
+        let json = match self.get("tasks/index") {
+            Err(Failure::Refused(StatusCode::NOT_FOUND)) => return Ok(None),
+            json => json?,
+        };
+
+        TaskIndex::parse(&json)
+            .map(Some)
+            .map_err(|e| Failure::Unreachable(format!("the task index: {e}")))
+    }
+
+    /// Stores `json` as the tasks of this machine's `day`.
+    pub fn put_task_day(&self, day: DayName, json: &[u8]) -> Result<(), Failure> {
+        self.put(&format!("tasks/{day}"), json)
+    }
+
+    /// Stores `json` as the names of this machine's tasks.
+    pub fn put_task_names(&self, json: &[u8]) -> Result<(), Failure> {
+        self.put("task-names", json)
     }
 
     fn get(&self, path: &str) -> Result<Vec<u8>, Failure> {

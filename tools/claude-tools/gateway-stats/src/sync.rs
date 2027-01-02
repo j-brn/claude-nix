@@ -1,8 +1,8 @@
-//! Keeps this machine's days on the service equal to the local ones, and copies of the other
-//! machines' days here.
+//! Keeps this machine's days and tasks on the service equal to the local ones, and copies of the
+//! other machines' days here.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -16,6 +16,7 @@ use crate::files;
 use crate::limits;
 use crate::service::{BaseUrl, Failure, Service, Token};
 use crate::sync_record::{SyncRecord, SyncState};
+use crate::task_names;
 use crate::usage_dir::{DOWNLOADED, DayDir, UsageDir};
 
 const MAX_PEERS: usize = 15;
@@ -114,7 +115,8 @@ impl Sync<'_> {
 
         self.put_limits()?;
         self.put_days(index)?;
-        self.get_days(index, &peers)
+        self.get_days(index, &peers)?;
+        self.put_tasks()
     }
 
     /// Takes over the last pushes of this machine and of the others, up to the most peers, where
@@ -193,11 +195,63 @@ impl Sync<'_> {
         }
     }
 
-    /// Uploads the days that the service has not or has differently: the newest first, but after
-    /// all others those it refused before, so that they cannot use up every upload.
     fn put_days(&mut self, index: &Index) -> Result<()> {
-        let local = self.usage.local();
         let stored = index.machines.get(&index.caller).map(|stored| &stored.days);
+
+        self.put_differing(
+            &self.usage.local(),
+            stored,
+            |record| &mut record.refused_days,
+            "the day",
+            Service::put_day,
+        )
+    }
+
+    /// Sends the days and the names of this machine's tasks. A service that knows no tasks gets
+    /// them once it does.
+    fn put_tasks(&mut self) -> Result<()> {
+        let index = match self.service.task_index() {
+            Ok(Some(index)) => index,
+            Ok(None) => return Ok(()),
+            Err(e) => return self.unless_refused(Err(e), "the task index").map(|_| ()),
+        };
+
+        self.put_differing(
+            &self.usage.tasks(),
+            Some(&index.days),
+            |record| &mut record.refused_task_days,
+            "the tasks of",
+            Service::put_task_day,
+        )?;
+
+        match task_names::read(self.usage) {
+            Ok(names) if names.names().is_empty() => Ok(()),
+            Ok(names) => {
+                let sent = self.service.put_task_names(&serde_json::to_vec(&names)?);
+
+                self.unless_refused(sent, "the names of the tasks")
+                    .map(|_| ())
+            }
+            Err(e) => {
+                self.has_local_failure = true;
+                self.problems.push(format!("task-names.json: {e:#}"));
+
+                Ok(())
+            }
+        }
+    }
+
+    /// Uploads with `put` the days of `local` that are not or differently in `stored`: the newest
+    /// first, but after all others those refused before, which `refused_in` finds in the record, so
+    /// that they cannot use up every upload.
+    fn put_differing(
+        &mut self,
+        local: &DayDir,
+        stored: Option<&BTreeMap<DayName, Sha256Hex>>,
+        refused_in: fn(&mut SyncRecord) -> &mut BTreeSet<DayName>,
+        what: &str,
+        put: fn(&Service, DayName, &[u8]) -> Result<(), Failure>,
+    ) -> Result<()> {
         let mut differing = Vec::new();
 
         for day in local.days()? {
@@ -209,13 +263,13 @@ impl Sync<'_> {
             }
         }
 
-        self.record
-            .refused_days
-            .retain(|day| differing.contains(day));
-        differing.sort_by_key(|day| (self.record.refused_days.contains(day), Reverse(*day)));
+        let refused = refused_in(&mut self.record);
+
+        refused.retain(|day| differing.contains(day));
+        differing.sort_by_key(|day| (refused.contains(day), Reverse(*day)));
 
         for day in differing.into_iter().take(MAX_UPLOADS) {
-            let name = format!("the day {day}");
+            let name = format!("{what} {day}");
             let json = match fs::read(local.path(day)) {
                 Ok(json) => json,
                 Err(e) => {
@@ -223,12 +277,14 @@ impl Sync<'_> {
                     continue;
                 }
             };
-            let sent = self.service.put_day(day, &json);
+            let sent = put(&self.service, day, &json);
+            let taken = self.unless_refused(sent, &name)?;
+            let refused = refused_in(&mut self.record);
 
-            if self.unless_refused(sent, &name)? {
-                self.record.refused_days.remove(&day);
+            if taken {
+                refused.remove(&day);
             } else {
-                self.record.refused_days.insert(day);
+                refused.insert(day);
             }
         }
 

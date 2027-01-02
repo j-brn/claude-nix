@@ -67,6 +67,14 @@ impl UsageDir {
         }
     }
 
+    /// The totals of this machine's tasks, whose ids stand in place of the projects.
+    pub fn tasks(&self) -> DayDir {
+        DayDir {
+            path: self.state.join("rollup/tasks"),
+            suffix: ".json",
+        }
+    }
+
     /// The totals of another machine.
     pub fn peer(&self, machine: &Machine) -> DayDir {
         DayDir {
@@ -94,6 +102,11 @@ impl UsageDir {
     /// The limits of the gateway's accounts.
     pub fn limits(&self) -> PathBuf {
         self.usage.join("limits.json")
+    }
+
+    /// The names of this machine's tasks.
+    pub fn task_names(&self) -> PathBuf {
+        self.state.join("task-names.json")
     }
 
     /// The outcome of the last sync.

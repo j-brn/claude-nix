@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 use jiff::civil::Date;
@@ -35,6 +35,7 @@ struct Lookup<'a> {
     labels: Labels,
     is_complete: bool,
     sessions: Sessions,
+    tasks: Sessions,
     prices: &'a Prices,
 }
 
@@ -47,11 +48,17 @@ struct Sums(BTreeMap<(Account, Model, Project), (Row, Option<PicoDollars>)>);
 /// # Errors
 ///
 /// When any day failed, or the days cannot be listed.
-pub fn roll_up(usage: &UsageDir, projects: &Path, prices: &Prices, today: Date) -> Result<()> {
+pub fn roll_up(
+    usage: &UsageDir,
+    projects: &Path,
+    task_sessions: Option<&Path>,
+    prices: &Prices,
+    today: Date,
+) -> Result<()> {
     let mut changed = Vec::new();
 
     for day in usage.raw().days()? {
-        if usage.raw().modified(day)? != usage.local().modified(day)? {
+        if !is_rolled_up(usage, day)? {
             changed.push(day);
         }
     }
@@ -60,7 +67,7 @@ pub fn roll_up(usage: &UsageDir, projects: &Path, prices: &Prices, today: Date) 
     let mut empty = BTreeSet::new();
 
     if !changed.is_empty() {
-        let lookup = Lookup::new(usage, projects, prices);
+        let lookup = Lookup::new(usage, projects, task_sessions, prices);
 
         for day in changed {
             match roll_up_day(usage, day, &lookup) {
@@ -77,8 +84,7 @@ pub fn roll_up(usage: &UsageDir, projects: &Path, prices: &Prices, today: Date) 
     }
 
     for day in usage.raw().days()? {
-        let done =
-            empty.contains(&day) || usage.raw().modified(day)? == usage.local().modified(day)?;
+        let done = empty.contains(&day) || is_rolled_up(usage, day)?;
 
         if done && day.age(today) > RAW_KEPT_DAYS {
             fs::remove_file(usage.raw().path(day))?;
@@ -92,21 +98,41 @@ pub fn roll_up(usage: &UsageDir, projects: &Path, prices: &Prices, today: Date) 
     Ok(())
 }
 
-/// Writes the totals of `day`, unless it has no records: the service may still have the day from
-/// before. The result tells whether its file is empty, and not only without a line that can be read.
+/// Whether the totals of `day` and of its tasks are those of its records.
+fn is_rolled_up(usage: &UsageDir, day: DayName) -> io::Result<bool> {
+    let modified = usage.raw().modified(day)?;
+
+    Ok(modified == usage.local().modified(day)? && modified == usage.tasks().modified(day)?)
+}
+
+/// Writes the totals of `day` and of its tasks, unless it has no records: the service may still
+/// have the day from before. The result tells whether its file is empty, and not only without a
+/// line that can be read.
 fn roll_up_day(usage: &UsageDir, day: DayName, lookup: &Lookup) -> Result<bool> {
     // Taken before the read, so that a record written meanwhile makes the day differ again.
     let mut modified = usage.raw().modified(day)?;
     let mut records = BufReader::new(File::open(usage.raw().path(day))?);
     let mut sums = Sums::default();
+    let mut task_sums = Sums::default();
     let mut broken: u64 = 0;
 
     loop {
         match next_line(&mut records)? {
-            Line::Text(line) => match serde_json::from_slice(&line) {
-                Ok(record) => sums.add(&record, lookup),
-                Err(_) => broken += 1,
-            },
+            Line::Text(line) => {
+                let record: Result<Record, _> = serde_json::from_slice(&line);
+
+                if let Ok(record) = record {
+                    let project = lookup.sessions.of_session(&record.sid).cloned();
+
+                    sums.add(&record, project.unwrap_or_else(Project::unknown), lookup);
+
+                    if let Some(task) = lookup.tasks.of_session(&record.sid) {
+                        task_sums.add(&record, task.clone(), lookup);
+                    }
+                } else {
+                    broken += 1;
+                }
+            }
             Line::TooLong => broken += 1,
             Line::End => break,
         }
@@ -125,38 +151,46 @@ fn roll_up_day(usage: &UsageDir, day: DayName, lookup: &Lookup) -> Result<bool> 
         modified = modified.map(|time| time + Duration::from_secs(1));
     }
 
-    let json = serde_json::to_vec(&DayFile::fit(sums.into_rows()))?;
-
-    DayFile::parse(&json)?;
-    files::replace(&usage.local().path(day), &json, modified)?;
+    task_sums.write(&usage.tasks().path(day), modified)?;
+    sums.write(&usage.local().path(day), modified)?;
 
     Ok(false)
 }
 
 impl<'a> Lookup<'a> {
-    fn new(usage: &UsageDir, projects: &Path, prices: &'a Prices) -> Self {
+    fn new(
+        usage: &UsageDir,
+        projects: &Path,
+        task_sessions: Option<&Path>,
+        prices: &'a Prices,
+    ) -> Self {
         let labels = Labels::read(&usage.accounts())
             .inspect_err(|e| eprintln!("claude-gateway-stats: accounts.json: {e:#}"));
 
-        let sessions = Sessions::list(projects)
+        let sessions = Sessions::of_projects(projects)
             .inspect_err(|e| eprintln!("claude-gateway-stats: listing the sessions: {e}"));
 
+        let tasks = task_sessions
+            .map_or_else(|| Ok(Sessions::default()), Sessions::of_tasks)
+            .inspect_err(|e| eprintln!("claude-gateway-stats: listing the tasks' sessions: {e}"));
+
         Self {
-            is_complete: labels.is_ok() && sessions.is_ok(),
+            is_complete: labels.is_ok() && sessions.is_ok() && tasks.is_ok(),
             labels: labels.unwrap_or_default(),
             sessions: sessions.unwrap_or_default(),
+            tasks: tasks.unwrap_or_default(),
             prices,
         }
     }
 }
 
 impl Sums {
-    fn add(&mut self, record: &Record, lookup: &Lookup) {
+    fn add(&mut self, record: &Record, project: Project, lookup: &Lookup) {
         let cost = lookup.prices.cost(&record.model, &record.tokens);
         let row = Row {
             account: lookup.labels.of_record(&record.auth),
             model: Model::fit(&record.model),
-            project: lookup.sessions.project(&record.sid),
+            project,
             input: record.tokens.input,
             output: record.tokens.output,
             cache_read: record.tokens.cache_read,
@@ -181,6 +215,14 @@ impl Sums {
             usd_micro: cost.map(PicoDollars::to_micro),
             ..row
         })
+    }
+
+    fn write(self, path: &Path, modified: Option<SystemTime>) -> Result<()> {
+        let json = serde_json::to_vec(&DayFile::fit(self.into_rows()))?;
+
+        DayFile::parse(&json)?;
+
+        Ok(files::replace(path, &json, modified)?)
     }
 }
 

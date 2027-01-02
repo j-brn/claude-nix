@@ -69,7 +69,7 @@ in
   };
 
   options.claude.gateway.stats.enable = lib.mkEnableOption "" // {
-    description = "Whether the gateway records the token use of each request in `~/.local/state/claude-gateway-usage`: time, account, provider, model, token counts, session id and whether it succeeded, but nothing of what was sent or answered. `accounts.json` there holds the email and organization of each account. Every 5 minutes while the gateway runs, the records are summed by day, for `claude-gateway stats` and for a report that every jailed session can read. It names the accounts by email, with the organization where two share one, and holds model and project names, token sums and estimated costs, with `claude.gateway.stats.push` also those of the other machines.";
+    description = "Whether the gateway records the token use of each request in `~/.local/state/claude-gateway-usage`: time, account, provider, model, token counts, session id and whether it succeeded, but nothing of what was sent or answered. `accounts.json` there holds the email and organization of each account. Every 5 minutes while the gateway runs, the records are summed by day, for `claude-gateway stats` and for a report that every jailed session can read. It names the accounts by email, with the organization where two share one, and holds model and project names, token sums and estimated costs, with `claude.gateway.stats.push` also those of the other machines. The report also names the meta tasks of this machine with their sums.";
   };
 
   options.claude.gateway.stats.push = lib.mkOption {
@@ -88,7 +88,7 @@ in
       };
     });
     default = null;
-    description = "Usage service, as `services.claude-usage-hub` runs it, that gets this machine's daily sums and, with `claude.gateway.watch.enable`, the limits of its accounts, and gives it the sums of the other machines. When null, nothing leaves this machine.";
+    description = "Usage service, as `services.claude-usage-hub` runs it, that gets this machine's daily sums, the sums and the name of each of its meta tasks and, with `claude.gateway.watch.enable`, the limits of its accounts, and gives it the sums of the other machines. When null, nothing leaves this machine.";
   };
 
   options.claude.gateway.watch.enable = lib.mkEnableOption "" // {
@@ -155,19 +155,21 @@ in
 
     systemd.user.services.claude-gateway-stats = lib.mkIf stats.enable {
       Unit = boundToGateway // { Description = "Token statistics of the Claude gateway"; };
-      # Without the gateway's state, which holds the account tokens. The gateway cannot replace any source of a bind here.
+      # Without the gateway's state, which holds the account tokens. The gateway cannot replace any source of a bind here,
+      # but a jailed session can replace those below ~/.claude by a symlink, so the program must take only names from there.
       Service = removeAttrs sandbox [ "BindPaths" ] // {
         Type = "oneshot";
         ExecStart = confine { connect = lib.optionals (stats.push != null) [ (portOf stats.push.url) "53" ]; }
           + "${claude-gateway-stats}/bin/claude-gateway-stats tick --usage ${state}-usage --state ${state}-stats"
-          + " --projects %h/.claude/projects --prices ${claude-prices} --report ${state}-report"
+          + " --projects %h/.claude/projects --task-sessions %h/.claude/task-sessions --tasks %h/.local/state/claude-task"
+          + " --prices ${claude-prices} --report ${state}-report"
           + lib.optionalString (stats.push != null) " --url ${stats.push.url} --token-file ${stats.push.tokenFile}";
         # The sync ends by itself after 120 s; the rest is for the sums.
         TimeoutStartSec = "5min";
         SuccessExitStatus = "SIGTERM";
         StateDirectory = "claude-gateway-usage claude-gateway-stats claude-gateway-report";
         StateDirectoryMode = "0700";
-        BindReadOnlyPaths = [ "-%h/.claude/projects" "-/run/systemd/resolve" ] ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
+        BindReadOnlyPaths = [ "-%h/.claude/projects" "-%h/.claude/task-sessions" "-%h/.local/state/claude-task" "-/run/systemd/resolve" ] ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
         InaccessiblePaths = hiddenFromAll ++ lib.optional (keyFile != null) "-${keyFile}";
       };
     };

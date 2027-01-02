@@ -1,5 +1,6 @@
 use std::io::{BufReader, Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,7 @@ pub fn record_with(changes: Value) -> Value {
 /// A host with the program's directories.
 pub struct Host {
     root: PathBuf,
+    has_tasks: bool,
 }
 
 impl Host {
@@ -55,6 +57,7 @@ impl Host {
     pub fn new() -> Self {
         let host = Self {
             root: tmpfs_dir(Path::new(&unique("gateway-stats"))),
+            has_tasks: false,
         };
 
         host.write(
@@ -65,6 +68,15 @@ impl Host {
             {"stem": "one", "type": "claude", "email": "one@example.com", "organization": "Org"},
         ]));
         fs::create_dir(host.root.join("projects")).unwrap();
+
+        host
+    }
+
+    /// Like [`Host::new`], with ticks that are told where the meta tasks are.
+    pub fn with_tasks() -> Self {
+        let mut host = Self::new();
+
+        host.has_tasks = true;
 
         host
     }
@@ -91,6 +103,17 @@ impl Host {
     /// Creates the transcript of `session` in `project`.
     pub fn transcript(&self, project: &str, session: &str) {
         self.write(&format!("projects/{project}/{session}.jsonl"), "");
+    }
+
+    /// Creates the file that assigns `session` to `task`.
+    pub fn task_session(&self, task: &str, session: &str) {
+        self.write(&format!("task-sessions/{task}/{session}"), "");
+    }
+
+    /// Names a task by the symlink `name` to `target`.
+    pub fn link_task(&self, name: &str, target: &str) {
+        fs::create_dir_all(self.path("tasks")).unwrap();
+        symlink(target, self.path("tasks").join(name)).unwrap();
     }
 
     /// Appends `lines` to the records of `day`.
@@ -120,6 +143,10 @@ impl Host {
 
     pub fn local(&self, day: DayName) -> PathBuf {
         self.path(&format!("state/rollup/local/{day}.json"))
+    }
+
+    pub fn tasks(&self, day: DayName) -> PathBuf {
+        self.path(&format!("state/rollup/tasks/{day}.json"))
     }
 
     pub fn peer(&self, machine: &str, day: DayName) -> PathBuf {
@@ -203,6 +230,12 @@ impl Host {
             }
         }
 
+        if tick && self.has_tasks {
+            for name in ["task-sessions", "tasks"] {
+                command.arg(format!("--{name}")).arg(self.path(name));
+            }
+        }
+
         command.output().unwrap()
     }
 }
@@ -259,6 +292,14 @@ impl Hub {
 
     pub fn day(&self, machine: &str, day: DayName) -> PathBuf {
         self.state.join(format!("{machine}/{day}.json"))
+    }
+
+    pub fn tasks(&self, machine: &str, day: DayName) -> PathBuf {
+        self.state.join(format!("_tasks/{machine}/{day}.json"))
+    }
+
+    pub fn task_names(&self, machine: &str) -> PathBuf {
+        self.state.join(format!("_task-names/{machine}.json"))
     }
 
     pub fn limits(&self, machine: &str) -> PathBuf {
