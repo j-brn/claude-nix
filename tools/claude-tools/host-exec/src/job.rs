@@ -105,7 +105,8 @@ impl Jobs {
         })
     }
 
-    fn has_git(&self) -> bool {
+    /// Whether the repository has a `.git`.
+    pub(crate) fn has_git(&self) -> bool {
         self.root.join(".git").symlink_metadata().is_ok()
     }
 
@@ -119,6 +120,21 @@ impl Jobs {
         git: bool,
         command: &HostCommand,
     ) -> String {
+        let (warning, rights) = self.rights(git);
+        let sentence =
+            format!("Claude jail {unit} asks to start a job that outlives the session.{warning}");
+
+        format!(
+            "{}\n\n{}\n\n{}\n\nUnchecked reason from the session:\n{}\n\n{rights}",
+            wrap_words(&sentence, WRAP),
+            wrap(&command.cmd),
+            self.place(name, real),
+            wrap(&command.reason)
+        )
+    }
+
+    /// The warning when the repository has no `.git`, which `git` says, and what a job can write to.
+    pub(crate) fn rights(&self, git: bool) -> (&'static str, String) {
         // The launcher mounts a .git read-only, but cannot keep the job from creating one.
         let (warning, rights) = if git {
             (
@@ -133,8 +149,12 @@ impl Jobs {
                 "The job has the network and docker, and can write to these paths:",
             )
         };
-        let sentence =
-            format!("Claude jail {unit} asks to start a job that outlives the session.{warning}");
+
+        (warning, self.writable.list_after(rights))
+    }
+
+    /// Where the job `name` in the directory `real` runs, and whether it gets the GPU.
+    pub(crate) fn place(&self, name: &str, real: &str) -> String {
         let dir = Path::new(real)
             .strip_prefix(&self.root)
             .ok()
@@ -143,16 +163,11 @@ impl Jobs {
             .unwrap_or(".");
 
         format!(
-            "{}\n\n{}\n\nJob:\n{}\nRepository:\n{}\nDirectory in the repository:\n{}\nGPU: {}\n\n\
-             Unchecked reason from the session:\n{}\n\n{}",
-            wrap_words(&sentence, WRAP),
-            wrap(&command.cmd),
+            "Job:\n{}\nRepository:\n{}\nDirectory in the repository:\n{}\nGPU: {}",
             wrap(name),
             wrap(&self.root.to_string_lossy()),
             wrap(dir),
-            if self.gpu { "yes" } else { "no" },
-            wrap(&command.reason),
-            self.writable.list_after(rights)
+            if self.gpu { "yes" } else { "no" }
         )
     }
 
@@ -384,8 +399,7 @@ impl Broker {
     /// Answers `request`; the caller has refused a start while a prompt is open.
     pub(crate) fn answer_job(&self, client: Client, request: JobRequest) {
         if self.meta.is_some() {
-            self.note("refused", "reason=meta-job");
-            return self.reply(client, "the meta orchestrator of a task has no jobs");
+            return self.refuse_meta_job(client);
         }
 
         let name = match &request {
@@ -423,6 +437,11 @@ impl Broker {
         }
     }
 
+    pub(crate) fn refuse_meta_job(&self, client: Client) {
+        self.note("refused", "reason=meta-job");
+        self.reply(client, "the meta orchestrator of a task has no jobs");
+    }
+
     fn start_job(&self, client: Client, name: &str, command: HostCommand) {
         let Some((_, real)) = self.check(client, &command.cmd, &command.cwd, &command.reason)
         else {
@@ -442,6 +461,18 @@ impl Broker {
             return;
         }
 
+        self.launch_job(client, name, real, git, command);
+    }
+
+    /// Starts the approved job `name` in the directory `real` and tells the client what became of it.
+    pub(crate) fn launch_job(
+        &self,
+        client: Client,
+        name: &str,
+        real: String,
+        git: bool,
+        command: HostCommand,
+    ) {
         match self.jobs.start(client, name, real, git, command) {
             Ok(id) => {
                 self.note("job-start", &format!("job={name} id={id}"));
@@ -451,7 +482,7 @@ impl Broker {
         }
     }
 
-    fn fail_job(&self, client: Client, name: &str, message: &str) {
+    pub(crate) fn fail_job(&self, client: Client, name: &str, message: &str) {
         self.note(
             "job-failed",
             &format!("job={name} error={}", json_string(message)),

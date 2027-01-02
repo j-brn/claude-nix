@@ -20,9 +20,10 @@ struct Cli {
     /// What the command does and what for, in 10 to 120 characters; the prompt shows it.
     #[arg(long, allow_hyphen_values = true)]
     reason: Option<OsString>,
-    /// Approves commands ahead, or ends that, with one line of JSON:
-    /// '{"grant":"request","minutes":M,"reason":"…","commands":[{"cmd":"…","cwd":"/…","runs":N}]}'
-    /// or '{"grant":"revoke"}'.
+    /// Approves commands and jobs ahead, or ends that, with one line of JSON:
+    /// '{"grant":"request","mode":"attended|away","minutes":M,"reason":"…",
+    /// "commands":[{"cmd":"…","cwd":"/…","runs":N}],
+    /// "jobs":[{"name":"…","cmd":"…","cwd":"/…","runs":N}]}' or '{"grant":"revoke"}'.
     #[arg(long, value_name = "JSON", conflicts_with_all = ["reason", "cmd"])]
     grant: Option<OsString>,
     /// Shell string to run on the host.

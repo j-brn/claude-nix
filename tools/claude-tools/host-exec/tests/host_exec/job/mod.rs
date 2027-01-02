@@ -1,5 +1,6 @@
 //! Jobs as `jail-job` asks for them, with a fake launcher and `systemctl`.
 
+mod ahead;
 mod start;
 mod stored;
 

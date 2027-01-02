@@ -88,7 +88,7 @@ impl Jobs {
             .ok_or_else(|| format!("this repository has no job named {name}"))
     }
 
-    pub(super) fn check_free(&self, name: &str) -> Result<(), String> {
+    pub(crate) fn check_free(&self, name: &str) -> Result<(), String> {
         let mut records = self.records().map_err(unreadable)?;
 
         records.retain(|record| record.name == name);

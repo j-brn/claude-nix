@@ -158,19 +158,11 @@ impl Broker {
 
         // Also while a prompt is open: what the grant decides needs none and tells the jail nothing
         // about host paths.
-        let request = match request {
-            Ok(Request::Command(command)) if self.has_grant() => {
-                if let Some(child) = self.start_granted(client, &command) {
-                    self.stream(conn, child, command.cmd, None);
-                }
-
-                return;
-            }
-            Ok(Request::Job(JobRequest::Start { cmd, cwd, .. })) if self.has_grant() => {
-                return self.refuse_ungranted(client, &cmd, &cwd);
-            }
-            request => request,
-        };
+        if let Ok(request) = &request
+            && self.answer_ahead(&conn, client, request)
+        {
+            return;
+        }
 
         // Refused before any filesystem access: with a prompt open, replies that
         // differ by cwd would tell the jail which host paths exist, unseen.

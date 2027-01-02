@@ -11,26 +11,25 @@ use test_support::{bash, wait_until};
 use crate::fixture::{
     Broker, DENIED, HOST_RUN, REASON, UNIT, finished, in_terminal, line, reply, request, run,
 };
-use crate::job::{self, job_line};
 use crate::prompt::quoted;
 use crate::unlock::{WAITS, with_unlock};
 
-const NOT_GRANTED: &str = "host-run: not in the away grant; /back ends it\n";
+pub(crate) const NOT_GRANTED: &str = "host-run: not in the away grant; /back ends it\n";
 const UNSHOWN: &str = "host-run: undecided, no terminal could answer the prompt in time, or none \
                        could show it and no dialog could show it whole\n";
-const GRANTED: &str = "granted for 60 minutes\n";
+pub(crate) const GRANTED: &str = "granted for 60 minutes\n";
 const BUILDS: &str = "Builds and activates as root whatever that branch holds then, including \
                       commits these sessions push after you approve.";
 
-fn entry(cmd: &str, cwd: &str, runs: u32) -> Value {
+pub(crate) fn entry(cmd: &str, cwd: &str, runs: u32) -> Value {
     json!({ "cmd": cmd, "cwd": cwd, "runs": runs })
 }
 
-fn grant(commands: &[Value]) -> Value {
-    json!({ "grant": "request", "minutes": 60, "reason": REASON, "commands": commands })
+pub(crate) fn grant(commands: &[Value]) -> Value {
+    json!({ "grant": "request", "mode": "away", "minutes": 60, "reason": REASON, "commands": commands })
 }
 
-fn revoke() -> Value {
+pub(crate) fn revoke() -> Value {
     json!({ "grant": "revoke" })
 }
 
@@ -44,7 +43,7 @@ fn granted(cmd: &str, runs: u32) -> Broker {
 }
 
 impl Broker {
-    fn grant(&self, commands: &[Value]) {
+    pub(crate) fn grant(&self, commands: &[Value]) {
         assert_eq!(self.exchange(&line(grant(commands))), reply(0, GRANTED, ""));
     }
 
@@ -78,7 +77,7 @@ fn a_granted_command_runs_without_a_prompt_until_its_runs_are_spent() {
     assert_eq!(b.zenity.prompts().len(), 1);
 
     for logged in [
-        format!("allowed grant minutes=60 commands=2 reason=\"{REASON}\""),
+        format!("allowed grant mode=away minutes=60 commands=2 jobs=0 reason=\"{REASON}\""),
         format!("allowed grant runs=2 cwd=\"{root}\" cmd=\"echo a\""),
         format!("allowed grant runs=1 cwd=\"{root}\" cmd=\"exit 3\""),
         format!("granted left=1 cwd=\"{root}\" cmd=\"echo a\" reason=\"{REASON}\""),
@@ -386,7 +385,7 @@ fn a_revoke_cancels_a_request_at_its_prompt() {
         );
     });
     assert!(b.log.logged(&format!(
-        "{UNIT} cancelled grant minutes=60 commands=1 reason=\"{REASON}\""
+        "{UNIT} cancelled grant mode=away minutes=60 commands=1 jobs=0 reason=\"{REASON}\""
     )));
     b.zenity.set("answer", "1");
     assert_eq!(b.host_run("true"), run(125, "", DENIED));
@@ -429,7 +428,7 @@ fn a_request_without_a_yes_stores_nothing() {
         });
     });
     assert!(b.log.logged(&format!(
-        "{UNIT} gone grant minutes=60 commands=1 reason=\"{REASON}\""
+        "{UNIT} gone grant mode=away minutes=60 commands=1 jobs=0 reason=\"{REASON}\""
     )));
     prompts(4);
 
@@ -460,7 +459,7 @@ fn a_grant_of_no_command_needs_no_prompt() {
     b.is_refused("true");
     assert!(b.zenity.prompts().is_empty());
     assert!(b.log.logged(&format!(
-        "{UNIT} unasked grant minutes=60 commands=0 reason=\"{REASON}\""
+        "{UNIT} unasked grant mode=away minutes=60 commands=0 jobs=0 reason=\"{REASON}\""
     )));
 }
 
@@ -485,12 +484,14 @@ fn a_request_beyond_the_limits_is_refused_without_a_prompt() {
     };
     let mut extra = one();
     let mut array = grant(&[]);
+    let mut without_mode = grant(&[one()]);
 
     fs::create_dir_all(&long).unwrap();
     symlink(&root, b.path("link")).unwrap();
     symlink("/", b.path("up")).unwrap();
     extra["x"] = json!(1);
     array["commands"] = json!({ "cmd": "true" });
+    without_mode.as_object_mut().unwrap().remove("mode");
 
     let cases = [
         (with("minutes", json!(0)), "bad-grant"),
@@ -520,6 +521,8 @@ fn a_request_beyond_the_limits_is_refused_without_a_prompt() {
         (grant(&[extra]), "json"),
         (grant(&[json!({ "cmd": "true", "cwd": root })]), "json"),
         (array, "json"),
+        (without_mode, "json"),
+        (with("mode", json!("other")), "json"),
         (json!({ "grant": "revoke", "x": 1 }), "json"),
         (json!({ "grant": "other" }), "json"),
         (
@@ -583,7 +586,7 @@ fn the_prompt_shows_the_whole_grant() {
 
     let prompts = b.zenity.prompts();
     let blocks: Vec<&str> = prompts[0].split("\n\n").collect();
-    let [who, first, second, warning, reason, roots] = blocks[..] else {
+    let [who, first, second, warning, reason, roots, rest] = blocks[..] else {
         panic!("{}", prompts[0]);
     };
     let who = who.replace('\n', " ");
@@ -623,6 +626,7 @@ fn the_prompt_shows_the_whole_grant() {
         format!("Unchecked reason from the session:\n» {REASON}")
     );
     assert!(roots.starts_with("This task's jails can write to:"));
+    assert_eq!(rest, "Everything else is refused until /back.");
     assert!(b.log.logged(&format!(
         "{UNIT} allowed meta=t grant runs=1 cwd=\"{sub}\" cmd=\"echo b\""
     )));
@@ -666,7 +670,7 @@ fn a_dialog_never_shows_a_grant_that_it_would_cut_off() {
         assert_eq!(b.exchange(&line(tall(&b))), reply(125, "", UNSHOWN));
         assert!(b.zenity.prompts().is_empty());
         assert!(b.log.logged(&format!(
-            "{UNIT} no-terminal grant minutes=60 commands=4 reason=\"{REASON}\""
+            "{UNIT} no-terminal grant mode=away minutes=60 commands=4 jobs=0 reason=\"{REASON}\""
         )));
         b.grant(&[entry("true", &b.root(), 1)]);
         assert_eq!(b.zenity.prompts().len(), 1);
@@ -698,7 +702,7 @@ fn a_terminal_gets_every_row_of_a_tall_grant() {
         question
     });
 
-    assert_eq!(question[2], "app: Claude away grant");
+    assert_eq!(question[2], "app: Claude approval ahead");
 
     for command in request["commands"].as_array().unwrap() {
         assert!(question[4].contains(&quoted(command["cmd"].as_str().unwrap())));
@@ -731,16 +735,4 @@ fn the_client_takes_a_grant_alone_and_on_one_line() {
     }
 
     assert!(b.log.lines().is_empty());
-}
-
-#[test]
-fn a_job_start_reaches_no_host_path_while_there_is_a_grant() {
-    let b = granted("true", 1);
-
-    for cwd in ["/", "/missing", &b.root()] {
-        assert_eq!(
-            b.exchange(&job_line(job::start("train", "true", cwd, REASON))),
-            reply(125, "", &NOT_GRANTED.replace("host-run", "jail-job"))
-        );
-    }
 }

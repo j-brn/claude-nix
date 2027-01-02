@@ -1,10 +1,11 @@
 //! Parsing and validation of a client request.
 
 use host_prompt::MARK;
-use host_service::printable;
+use host_service::{json_string, printable};
 use serde::Deserialize;
 
 const MAX_CMD: usize = 1000;
+const MAX_ENTRIES: usize = 4;
 // With the mark, the widest row the terminal prompt shows whole at 80 columns.
 pub(crate) const WRAP: usize = 71;
 
@@ -79,8 +80,8 @@ impl Refusal {
             Self::Connections => ("connections", "too many open connections".into()),
             Self::Grant => (
                 "bad-grant",
-                "a grant takes 1 to 1440 minutes and at most 4 different commands with 1 to 9 \
-                 runs each"
+                "a grant takes 1 to 1440 minutes and at most 4 different commands and 4 jobs of \
+                 different names, with 1 to 9 runs each"
                     .into(),
             ),
             Self::GrantUnshown => (
@@ -137,19 +138,112 @@ pub(crate) enum JobRequest {
 #[derive(Deserialize)]
 #[serde(tag = "grant", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum GrantRequest {
-    Request {
-        minutes: u32,
-        #[serde(default)]
-        reason: String,
-        commands: Vec<GrantCommand>,
-    },
+    Request(GrantTerms),
     Revoke {},
+}
+
+/// What a grant allows, for how long and why.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantTerms {
+    pub(crate) mode: Mode,
+    pub(crate) minutes: u32,
+    #[serde(default)]
+    pub(crate) reason: String,
+    pub(crate) commands: Vec<GrantCommand>,
+    #[serde(default)]
+    pub(crate) jobs: Vec<GrantJob>,
+}
+
+impl GrantTerms {
+    /// Whether the numbers are allowed and no command and no job's name is there twice.
+    pub(crate) fn is_within_limits(&self) -> bool {
+        let Self { commands, jobs, .. } = self;
+
+        (1..=1440).contains(&self.minutes)
+            && commands.len() <= MAX_ENTRIES
+            && jobs.len() <= MAX_ENTRIES
+            && self.runs().all(|runs| (1..=9).contains(&runs))
+            && !commands.iter().enumerate().any(|(i, c)| {
+                commands[..i]
+                    .iter()
+                    .any(|other| other.cmd == c.cmd && other.cwd == c.cwd)
+            })
+            && !jobs
+                .iter()
+                .enumerate()
+                .any(|(i, j)| jobs[..i].iter().any(|other| other.name == j.name))
+    }
+
+    /// How often each command and each job may run.
+    pub(crate) fn runs(&self) -> impl Iterator<Item = u32> {
+        self.commands
+            .iter()
+            .map(|c| c.runs)
+            .chain(self.jobs.iter().map(|j| j.runs))
+    }
+
+    /// What the log says about it, in one line for the whole and one for each entry.
+    pub(crate) fn log_lines(&self) -> Vec<String> {
+        let mode = match self.mode {
+            Mode::Attended => "attended",
+            Mode::Away => "away",
+        };
+        let whole = format!(
+            "mode={mode} minutes={} commands={} jobs={} reason={}",
+            self.minutes,
+            self.commands.len(),
+            self.jobs.len(),
+            json_string(&self.reason)
+        );
+        let commands = self.commands.iter().map(|GrantCommand { cmd, cwd, runs }| {
+            format!(
+                "runs={runs} cwd={} cmd={}",
+                json_string(cwd),
+                json_string(cmd)
+            )
+        });
+        let jobs = self.jobs.iter().map(|job| {
+            format!(
+                "job={} runs={} cwd={} cmd={}",
+                job.name,
+                job.runs,
+                json_string(&job.cwd),
+                json_string(&job.cmd)
+            )
+        });
+
+        [whole].into_iter().chain(commands).chain(jobs).collect()
+    }
+
+    /// Whether it allows nothing, which needs no yes.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.jobs.is_empty()
+    }
+}
+
+/// Whether the user is there to be asked for what the grant does not allow.
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    Attended,
+    Away,
 }
 
 /// A command to approve ahead, the directory it is to run in and how often it may run.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GrantCommand {
+    pub(crate) cmd: String,
+    pub(crate) cwd: String,
+    pub(crate) runs: u32,
+}
+
+/// A job to approve ahead, the directory it is to run in and how often it may start.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantJob {
+    pub(crate) name: String,
     pub(crate) cmd: String,
     pub(crate) cwd: String,
     pub(crate) runs: u32,

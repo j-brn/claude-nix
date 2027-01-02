@@ -29,11 +29,13 @@ echo 'active running 0 0' > "@base@/claude-job-$id.service"
 "#;
 
 /// Answers `show` from the file of each unit, whose fifth word is the time its command ended, notes
-/// every other call and the environment of each, and fails when `fail` exists.
+/// every other call and the environment of each, and fails when `fail` exists. Runs `show` first when
+/// a test wrote it.
 const FAKE_SYSTEMCTL: &str = r#"#!@bash@
 env -0 > "@base@/systemctl-$2.env"
 if [[ -e '@base@/fail' ]]; then exit 1; fi
 if [[ $2 != show ]]; then echo "$*" >> '@base@/systemctl.argv'; exit; fi
+if [[ -e '@base@/show' ]]; then source '@base@/show'; fi
 for unit; do
   if [[ $unit != claude-job-* ]]; then continue; fi
   state='inactive dead 0 0'
