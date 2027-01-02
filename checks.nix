@@ -492,21 +492,21 @@ in
     assert lib.assertMsg (statsUnit.ProtectHome == "tmpfs"
       && !(statsUnit ? BindPaths) && statsUnit.TemporaryFileSystem == "/run:ro"
       && statsUnit.StateDirectory == "claude-gateway-usage claude-gateway-stats claude-gateway-report" && statsUnit.StateDirectoryMode == "0700"
-      && statsUnit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-/run/systemd/resolve" "-${usagePush.tokenFile}" ])
-      "the statistics unit sees more or less than the statistics, the session names, the resolver and the service's token";
+      && statsUnit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-%h/.claude/task-sessions" "-%h/.local/state/claude-task" "-/run/systemd/resolve" "-${usagePush.tokenFile}" ])
+      "the statistics unit sees more or less than the statistics, the session names, the tasks, the resolver and the service's token";
     assert lib.assertMsg (alice.systemd.user.services.claude-gateway.Service.ExecStart == plainGatewayService.ExecStart
       && lib.hasInfix " --bind 18318 -- " (toString mismatchHost.home-manager.users.alice.systemd.user.services.claude-gateway.Service.ExecStart)
       && toString alice.systemd.user.services.claude-gateway-watch.Service.ExecStart
         == "${confine "--connect 443 --connect 53 "} ${packages.claude-gateway}/bin/claude-gateway watch")
       "the gateway or the watch unit runs another command, or net-confine leaves it other ports";
     assert lib.assertMsg (toString statsUnit.ExecStart == "${confine "--connect 8443 --connect 53 "} ${packages.claude-gateway-stats}/bin/claude-gateway-stats tick"
-        + " --usage %h/.local/state/claude-gateway-usage --state %h/.local/state/claude-gateway-stats --projects %h/.claude/projects"
+        + " --usage %h/.local/state/claude-gateway-usage --state %h/.local/state/claude-gateway-stats --projects %h/.claude/projects --task-sessions %h/.claude/task-sessions --tasks %h/.local/state/claude-task"
         + " --prices ${packages.claude-prices} --report %h/.local/state/claude-gateway-report --url ${usagePush.url} --token-file ${usagePush.tokenFile}"
       && statsUnit.TimeoutStartSec == "5min"
       && lib.all (name: alice.systemd.user.timers.${name}.Timer == { OnActiveSec = "10s"; OnUnitInactiveSec = "5min"; }) [ "claude-gateway-stats" "claude-gateway-watch" ])
       "the statistics unit runs another command, or it or a timer has other times";
     assert lib.assertMsg (let unit = statsAlice.systemd.user.services.claude-gateway-stats.Service; in
-      unit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-/run/systemd/resolve" ] && !lib.hasInfix "--url" (toString unit.ExecStart)
+      unit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-%h/.claude/task-sessions" "-%h/.local/state/claude-task" "-/run/systemd/resolve" ] && !lib.hasInfix "--url" (toString unit.ExecStart)
       && lib.hasPrefix "${confine ""} ${packages.claude-gateway-stats}/bin/claude-gateway-stats tick " (toString unit.ExecStart))
       "the statistics unit reaches a service without claude.gateway.stats.push";
     assert lib.assertMsg (lib.any (a: lib.hasInfix "push needs claude.gateway.stats.enable" a.message) (lib.filter (a: !a.assertion) watchHost.assertions))

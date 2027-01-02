@@ -159,7 +159,10 @@ claude.gateway = {
 
 - Only calls through the gateway count.
 - Days are in UTC, and sums are by account, model and project. A project is named after the session's directory under `~/.claude/projects`, which spells out its path, and a session can influence it.
-- Costs are estimates at API prices. Cache writes count at the 1-hour price, so an estimate is rather too high, and tokens of unknown kind count at the input price. Only Claude models have prices. `?` means no known price; `>=` means a part has no known price and is not included.
+- Sums are also kept per meta task, subagents included. A SessionStart hook of the profile records which task a session belongs to.
+- `stats.txt` lists the tasks of this machine. A name is kept after the task's directory is gone.
+- Costs are estimates at API prices. Cache writes count at the 1-hour price, so an estimate is rather too high, and tokens of unknown kind count at the input price. Claude models and those of the [Hetzner preset](#hetzner-preset) have prices. `?` means no known price; `>=` means a part has no known price and is not included.
+- Hetzner's list prices in EUR (`lib/hetzner.nix`) count as dollars without conversion, and its cache writes cost the input price. Days from before this price list may have no Hetzner cost.
 - The token file of `push` is read at every run and holds the token on one line.
 - After you rename a machine in the service's `tokenHashes`, the other machines keep the copy under the old name and count those days twice. Remove `~/.local/state/claude-gateway-stats/rollup/peers/<old-name>` on each of them. If the old name stays in `tokenHashes`, the renamed machine also gets it back as another machine.
 - A machine reinstalled in the middle of a day replaces that day's larger total on the service with what it has counted since.
@@ -167,7 +170,7 @@ claude.gateway = {
 
 ## Usage service
 
-The service stores the daily sums and account limits of several machines, gives each machine the others' sums and serves metrics for Prometheus.
+The service stores the daily sums, task sums, task names and account limits of several machines, gives each machine the others' daily sums and serves metrics for Prometheus.
 
 ### Setup
 
@@ -194,7 +197,10 @@ services.claude-usage-hub = {
 
 - The service speaks plain HTTP, on loopback unless `listenAddress` says otherwise. Put an HTTPS proxy in front of `port` that accepts request bodies of 1 MiB and does not redirect.
 - `metricsAddress` and `metricsPort` are a second listener without a token, for Prometheus only. It serves `/metrics`.
-- Per window, the metrics keep the 20 largest accounts of each machine, the 15 largest models and the 20 largest projects, and add up the rest as `(other)`.
+- Per window, the metrics keep the 20 largest accounts of each machine, the 15 largest models, the 20 largest projects and the 30 largest tasks, and add up the rest as `(other)`. Models, projects and tasks are ranked over all machines.
+- The metrics count the directories of all meta tasks as the one project `claude-task`.
+- A calendar metric holds the tokens of each UTC day over 53 weeks, without cache reads.
+- Machines and the service can be updated in either order. Task sums arrive once the service is updated.
 - The service needs no backup for the sums: each machine uploads again the days of its own that are missing.
 
 ### Dashboard
@@ -206,6 +212,8 @@ nix build --no-link --print-out-paths github:j-brn/claude-nix#claude-usage-dashb
 ```
 
 It asks for the Prometheus data source through its `datasource` variable.
+
+- A calendar cell's tooltip has the amount, and its date is the Monday of the cell's week. "Data does not have a time field" there means that the usage service is not reachable.
 
 ## Review pages on another machine
 

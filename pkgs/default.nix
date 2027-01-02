@@ -268,6 +268,7 @@ in {
       claude-ssh-reason-guard.source = ../profile/hooks/ssh-reason-guard.sh;
       claude-statusline.source = ../profile/hooks/statusline.sh;
       claude-subagent-statusline.source = ../profile/hooks/subagent-statusline.sh;
+      claude-task-session.source = ../profile/hooks/task-session.sh;
       claude-write-scratch-guard.source = ../profile/hooks/write-scratch-guard.sh;
     };
     nativeBuildInputs = [ pkgs.git pkgs.jq pkgs.util-linux graphify ];

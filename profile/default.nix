@@ -298,6 +298,8 @@ in {
             UserPromptSubmit = [ { hooks = [ (command "claude-handoff-resume") (command "claude-context-guard") (command "claude-agents-state") ]; } ];
             SessionStart = [
               { matcher = "startup|clear"; hooks = [ (command "claude-handoff-resume") (command "claude-graphify-update") ]; }
+              # A resume renews the time of the task's record, which expires by age.
+              { matcher = "startup|resume|clear|compact"; hooks = [ (command "claude-task-session") ]; }
               # Only a preset that needs a note on its routes sets the variable.
               { matcher = "startup|resume|clear|compact"; hooks = [ { type = "command"; command = ''printf %s "$CLAUDE_ROUTING_NOTE"''; timeout = 5; } ]; }
             ];
