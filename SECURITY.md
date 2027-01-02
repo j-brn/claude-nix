@@ -223,6 +223,7 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - It can also use a task id of its own choice, up to 32 characters of `[a-z0-9-]`. The id then shows in `stats.txt` and, with `push`, at the service and possibly in the metrics.
 - It can remove or spoil the records of other sessions.
 - The statistics unit sees `~/.claude/task-sessions` and all of `~/.local/state/claude-task` read-only, so the plans, briefs, reports and handoffs of every task are in the view of a unit that holds the push token. The program reads only names in the first and only the top-level symlinks in the second.
+- The launcher sockets `<task>.sock` also lie in `~/.local/state/claude-task`. The statistics unit may not open unix sockets, so it cannot talk to a launcher.
 - The gateway cannot see the report directory. It writes `~/.local/state/claude-gateway` and `claude-gateway-usage`, so a compromised gateway can fake the usage data.
 - The names and numbers in the reports come from files the gateway writes, so a compromised one can still pass text to every session, account tokens included.
 - Below `/run`, the gateway and the watch unit see only `/run/systemd/resolve`, the gateway also its Hetzner key file and the watch unit also the tmux socket directories.

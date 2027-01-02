@@ -492,8 +492,9 @@ in
     assert lib.assertMsg (statsUnit.ProtectHome == "tmpfs"
       && !(statsUnit ? BindPaths) && statsUnit.TemporaryFileSystem == "/run:ro"
       && statsUnit.StateDirectory == "claude-gateway-usage claude-gateway-stats claude-gateway-report" && statsUnit.StateDirectoryMode == "0700"
-      && statsUnit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-%h/.claude/task-sessions" "-%h/.local/state/claude-task" "-/run/systemd/resolve" "-${usagePush.tokenFile}" ])
-      "the statistics unit sees more or less than the statistics, the session names, the tasks, the resolver and the service's token";
+      && statsUnit.BindReadOnlyPaths == [ "-%h/.claude/projects" "-%h/.claude/task-sessions" "-%h/.local/state/claude-task" "-/run/systemd/resolve" "-${usagePush.tokenFile}" ]
+      && statsUnit.RestrictAddressFamilies == "AF_INET AF_INET6")
+      "the statistics unit sees more or less than the statistics, the session names, the tasks, the resolver and the service's token, or may use unix sockets";
     assert lib.assertMsg (alice.systemd.user.services.claude-gateway.Service.ExecStart == plainGatewayService.ExecStart
       && lib.hasInfix " --bind 18318 -- " (toString mismatchHost.home-manager.users.alice.systemd.user.services.claude-gateway.Service.ExecStart)
       && toString alice.systemd.user.services.claude-gateway-watch.Service.ExecStart

@@ -73,13 +73,19 @@ task-sessions/mixed
 task-sessions/mixed/$other"
 [[ -e $home/elsewhere/$session ]] || fail "the cleanup followed a link"
 
-# A link at any level leads nowhere: no file is created behind it, and none there is touched.
+# The config directory itself may be a link.
+mkdir "$home/real"
+ln -s real "$home/alias"
+CLAUDE_CONFIG_DIR=$home/alias CLAUDE_TASK_DIR=$root/$task start "$session"
+[[ -f $home/real/task-sessions/$task/$session ]] || fail "no session was recorded below a linked config directory"
+
+# A link at any level leads nowhere: nothing is created behind it, and nothing there is touched.
 export CLAUDE_CONFIG_DIR=$home/linked
 sessions=$CLAUDE_CONFIG_DIR/task-sessions
 target=$home/target
 mkdir -p "$target/$task"
 touch -d '1 hour ago' "$target/$session" "$target/$task/$session"
-before=$(find "$target" -type f -printf '%p %T@\n' | sort)
+before=$(find "$target" -printf '%p %T@\n' | sort)
 
 for link in "$sessions" "$sessions/$task" "$sessions/$task/$session" "$sessions/$task/$other"; do
   rm -rf -- "$CLAUDE_CONFIG_DIR"
@@ -93,9 +99,50 @@ for link in "$sessions" "$sessions/$task" "$sessions/$task/$session" "$sessions/
 
   for id in "$session" "$other"; do
     CLAUDE_TASK_DIR=$root/$task start "$id"
+    CLAUDE_TASK_DIR=$root/$task-new start "$id"
   done
 
-  [[ $(find "$target" -type f -printf '%p %T@\n' | sort) == "$before" ]] || fail "a session was recorded behind the link $link"
+  [[ $(find "$target" -printf '%p %T@\n' | sort) == "$before" ]] || fail "a session was recorded behind the link $link"
+done
+
+# Nor does a link that replaces the directory or the file while the hook runs.
+stop=$home/stop
+swapper=
+
+# The swapper ends by itself: a kill would leave its running ln or rm behind.
+stop_swapper() {
+  [[ -n $swapper ]] || return 0
+
+  touch -- "$stop"
+  wait "$swapper" 2>/dev/null || true
+  swapper=
+  rm -f -- "$stop"
+}
+
+trap 'stop_swapper; rm -rf -- "$home" "$tmproot"' EXIT
+
+for link in "$sessions" "$sessions/$task" "$sessions/$task/$other"; do
+  rm -rf -- "$CLAUDE_CONFIG_DIR"
+  mkdir -p "${link%/*}"
+  leads_to=$target
+  [[ $link != */"$other" ]] || leads_to=$target/new
+  (
+    set +e
+
+    while [[ -d $home && ! -e $stop ]]; do
+      ln -sfT "$leads_to" "$link"
+      rm -rf -- "$link"
+    done
+  ) 2>/dev/null &
+  swapper=$!
+
+  for _ in {1..40}; do
+    CLAUDE_TASK_DIR=$root/$task start "$other"
+  done
+
+  kill -0 "$swapper" || fail "nothing changed the link $link"
+  stop_swapper
+  [[ $(find "$target" -printf '%p %T@\n' | sort) == "$before" ]] || fail "a session was recorded behind the changing link $link"
 done
 
 # Root could write here anyway.

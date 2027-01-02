@@ -169,6 +169,8 @@ in
         SuccessExitStatus = "SIGTERM";
         StateDirectory = "claude-gateway-usage claude-gateway-stats claude-gateway-report";
         StateDirectoryMode = "0700";
+        # The directory of the tasks holds their launchers' sockets, and a read-only bind does not stop a connect.
+        RestrictAddressFamilies = "AF_INET AF_INET6";
         BindReadOnlyPaths = [ "-%h/.claude/projects" "-%h/.claude/task-sessions" "-%h/.local/state/claude-task" "-/run/systemd/resolve" ] ++ lib.optional (stats.push != null) "-${stats.push.tokenFile}";
         InaccessiblePaths = hiddenFromAll ++ lib.optional (keyFile != null) "-${keyFile}";
       };
