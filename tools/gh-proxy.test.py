@@ -112,8 +112,14 @@ def serve(port: int) -> None:
                     head = b""
                     while b"\r\n\r\n" not in head and (part := connection.recv(65536)):
                         head += part
-                    line, *headers = head.split(b"\r\n\r\n")[0].decode().split("\r\n")
-                    entry.update(server_name=server_names[-1], line=line, headers=[tuple(header.split(": ", 1)) for header in headers])
+                    head, _, body = head.partition(b"\r\n\r\n")
+                    line, *headers = head.decode().split("\r\n")
+                    headers = [tuple(header.split(": ", 1)) for header in headers]
+
+                    while len(body) < int(dict(headers).get("Content-Length", 0)) and (part := connection.recv(65536)):
+                        body += part
+
+                    entry.update(server_name=server_names[-1], line=line, headers=headers, body=body.decode())
                     if "hang-up" in line:
                         continue
                     moved = "Location: https://release-assets.githubusercontent.com/log?sig=1\r\n" if "moved" in line else ""

@@ -1,0 +1,59 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+	servers {
+		protocols h1
+	}
+}
+
+# The arguments are a name, the method and a pattern for what follows /repos/OWNER/REPOSITORY/.
+(pass) {
+	@{args[0]} {
+		method {args[1]}
+		vars {http.request.hostport} api.github.com
+		# Caddy's path matchers decode and clean the path; this is the target as sent. Names of enterprise-managed users hold an underscore.
+		vars_regexp {http.request.orig_uri} ^/repos/[A-Za-z0-9](-?[A-Za-z0-9])*(_[A-Za-z0-9]+)?/[A-Za-z0-9._-]{1,100}/{args[2]}$
+		# Owners over 39 characters, the segments . and .., and refs that GitHub would read as another endpoint of a commit.
+		# They stand in a `not`, since Caddy keeps only the last of two vars_regexp for the same value.
+		not vars_regexp {http.request.orig_uri} ^/repos/[^/]{40}|/[.][.]?(/|$)|/commits/.+/(branches-where-head|check-runs|check-suites|comments|pulls|status|statuses)$
+		header !Upgrade
+		# A body in chunks can carry trailers, which pass the header_up rules below.
+		header !Transfer-Encoding
+		header X-GitHub-Api-Version *
+	}
+	handle @{args[0]} {
+		reverse_proxy https://api.github.com {
+			# Only these headers reach GitHub. With another content type a field of the body could change the method.
+			header_up -*
+			header_up Host api.github.com
+			header_up Authorization "Bearer {file.{$CREDENTIALS_DIRECTORY}/token}"
+			header_up Accept application/vnd.github+json
+			header_up Content-Type application/json
+			header_up User-Agent claude-github-proxy
+			header_up X-GitHub-Api-Version {http.request.header.X-GitHub-Api-Version}
+			transport http {
+				network_proxy none
+				compression off
+				tls_timeout 3s
+			}
+		}
+	}
+}
+
+http:// {
+	bind unix/{$STATE_DIRECTORY}/sock|0600
+
+	import pass pull GET pulls/[1-9][0-9]*
+	import pass commit GET commits/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*
+	import pass workflow GET actions/workflows/[A-Za-z0-9_-][A-Za-z0-9._-]*[.]ya?ml
+	import pass runs GET actions/runs[?]head_sha=[0-9a-f]{40}(&per_page=[1-9][0-9]*&page=[1-9][0-9]*)?
+	import pass run GET actions/runs/[1-9][0-9]*
+	import pass jobs GET actions/runs/[1-9][0-9]*/jobs([?]per_page=[1-9][0-9]*&page=[1-9][0-9]*)?
+
+	import pass merge PUT pulls/[1-9][0-9]*/merge
+	import pass dispatch POST actions/workflows/[A-Za-z0-9_-][A-Za-z0-9._-]*[.]ya?ml/dispatches
+	import pass change POST actions/runs/[1-9][0-9]*/(rerun|rerun-failed-jobs|cancel)
+
+	respond 403
+}
