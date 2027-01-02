@@ -60,13 +60,16 @@ pub(crate) fn view(args: View) -> Result<(), String> {
     // tmux scrolls a dead pane up one line for its status, which would hide an error on row 0;
     // the newline only keeps that line off the message, so a failed write costs nothing.
     let _ = io::stdout().write_all(b"\n");
-    // The window runs inside the meta session, and tmux refuses to nest while `TMUX` is set.
+    // The window runs inside the meta session, and tmux refuses to nest while `TMUX` is set. The
+    // program of the copy key reaches the terminal through that server and finds it by the other name.
     let error = Command::new(&args.tmux)
         .arg("-N")
         .arg("-S")
         .arg(sock)
         .args(["attach", "-t", &format!("={}", args.session)])
         .env_remove("TMUX")
+        .env_remove("CLAUDE_COPY_TMUX")
+        .envs(env::var_os("TMUX").map(|outer| ("CLAUDE_COPY_TMUX", outer)))
         .exec();
 
     Err(format!("{}: {error}", args.tmux.display()))

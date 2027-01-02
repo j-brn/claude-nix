@@ -38,6 +38,29 @@ fn view_attaches_to_the_session_on_the_task_server_without_tmux_in_its_environme
 }
 
 #[test]
+fn view_passes_the_outer_server_on_under_another_name() {
+    let outer = "/run/claude-tmux/1.sock,1,0";
+
+    for (tmux, passed) in [(Some(outer), outer), (None, "unset")] {
+        let fx = Home::new();
+        let mut view = fx.command("view");
+
+        view.arg("--tmux")
+            .arg(fx.base.join("tmux"))
+            .arg(TASK)
+            .arg("app+api")
+            .env_remove("TMUX")
+            .envs(tmux.map(|tmux| ("TMUX", tmux)))
+            .env("CLAUDE_COPY_TMUX", "/inherited.sock,2,0");
+
+        let output = view.output().unwrap();
+
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(fx.read("attach-copy-tmux"), format!("{passed}\n"));
+    }
+}
+
+#[test]
 fn view_refuses_a_bad_task_name_or_session() {
     let fx = Home::new();
     let refused = |task: &str, session: &str| {

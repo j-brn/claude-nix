@@ -5,13 +5,14 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/harness.sh" || exit 1
 
 task_session=$1/claude-task-session
 root=$home/.local/state/claude-task
-unset CLAUDE_TASK_DIR
+unset CLAUDE_TASK_DIR CLAUDE_JAIL_UNIT CLAUDE_HANDOFF_LOOP_PID
 
-# Runs the hook for session $1, which must succeed without a word.
+# Runs the hook for session $1 with transcript $2, which must succeed without a word.
 start() {
   local out
 
-  out=$(jq -nc --arg session "$1" '{hook_event_name: "SessionStart", source: "startup", session_id: $session}' | "$task_session" 2>&1) \
+  out=$(jq -nc --arg session "$1" --arg transcript "${2-}" \
+    '{hook_event_name: "SessionStart", source: "startup", session_id: $session, transcript_path: $transcript}' | "$task_session" 2>&1) \
     || fail "task session failed for '$1'"
   [[ -z $out ]] || fail "task session spoke for '$1': $out"
 }
@@ -58,6 +59,36 @@ done
 [[ $(find "$home/.claude/task-sessions" | sort) == "$before" ]] || fail "a hostile name changed the sessions"
 [[ ! -e $home/x && ! -e $home/.claude/x ]] || fail "a session id left the directory"
 
+# The hint of a jail's unit names the transcript of its latest session, also without a task.
+unit=claude-jail-4711
+hint=$home/.claude/copy/$unit
+transcripts=$home/.claude/projects/-home-user-Code-example
+start "$session" "$transcripts/$session.jsonl"
+[[ ! -e $home/.claude/copy ]] || fail "a session outside a jail left a hint"
+export CLAUDE_HANDOFF_LOOP_PID=$$
+
+for id in "$session" "$other"; do
+  CLAUDE_JAIL_UNIT=$unit start "$id" "$transcripts/$id.jsonl"
+  [[ $(<"$hint") == "$transcripts/$id.jsonl" && $(stat -c %a -- "$hint") == 600 ]] || fail "the hint for $id is $(<"$hint")"
+done
+
+CLAUDE_HANDOFF_LOOP_PID='' CLAUDE_JAIL_UNIT=$unit start "$session" "$transcripts/$session.jsonl"
+[[ $(<"$hint") == "$transcripts/$other.jsonl" ]] || fail "a nested run replaced the hint"
+
+for hostile in '' claude-jail- claude-jail-x claude-jail-1x ../claude-jail-1 claude-jail-1/../x claude-jobs-1 claude-jail-1.service claude-jail-$'1\n'; do
+  CLAUDE_JAIL_UNIT=$hostile start "$session" "$transcripts/$session.jsonl"
+done
+for hostile in '' "${transcripts#/}/$session.jsonl" "$transcripts/$session" "$transcripts/x.jsonl" "$home/$session.jsonl" "$transcripts/a b/$session.jsonl" \
+  "$transcripts/$session.jsonl"$'\n' $'/a\nb'"$transcripts/$session.jsonl"; do
+  CLAUDE_JAIL_UNIT=$unit start "$session" "$hostile"
+done
+[[ $(find "$home/.claude/copy" -mindepth 1) == "$hint" && $(<"$hint") == "$transcripts/$other.jsonl" ]] || fail "a hostile value changed the hints"
+
+touch -d '61 days ago' "$hint" "$home/.claude/copy/claude-jail-1"
+touch -d '59 days ago' "$home/.claude/copy/claude-jail-2"
+CLAUDE_JAIL_UNIT=$unit start "$session" "$transcripts/$session.jsonl"
+[[ $(find "$home/.claude/copy" -mindepth 1 -printf '%f\n' | sort | paste -sd ' ') == "claude-jail-2 $unit" ]] || fail "the wrong hints were deleted"
+
 # Old files go, also when the session has no task; young ones and what a link leads to stay.
 export CLAUDE_CONFIG_DIR=$home/config
 sessions=$CLAUDE_CONFIG_DIR/task-sessions
@@ -103,6 +134,16 @@ for link in "$sessions" "$sessions/$task" "$sessions/$task/$session" "$sessions/
   done
 
   [[ $(find "$target" -printf '%p %T@\n' | sort) == "$before" ]] || fail "a session was recorded behind the link $link"
+done
+
+for link in "$CLAUDE_CONFIG_DIR/copy" "$CLAUDE_CONFIG_DIR/copy/$unit"; do
+  for leads_to in "$target" "$target/$session" "$target/new"; do
+    rm -rf -- "$CLAUDE_CONFIG_DIR"
+    mkdir -p "${link%/*}"
+    ln -s "$leads_to" "$link"
+    CLAUDE_JAIL_UNIT=$unit start "$session" "$transcripts/$session.jsonl"
+    [[ $(find "$target" -printf '%p %T@\n' | sort) == "$before" ]] || fail "a hint was written behind the link $link"
+  done
 done
 
 # Nor does a link that replaces the directory or the file while the hook runs.

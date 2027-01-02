@@ -76,7 +76,7 @@ wait_for test -e "$ROOT/win.args" || fail "new-window did not run the program"
 cat >"$ROOT/view" <<EOF2
 #!$BASH
 printf '<%s>' "\$@" >"$ROOT/\$1.args"
-[[ \$5 != child ]] || exec env -u TMUX tmux -S "$ROOT/child" attach-session -t =child:
+[[ \$5 != child ]] || exec env -u TMUX CLAUDE_COPY_TMUX="\$TMUX" tmux -S "$ROOT/child" attach-session -t =child:
 exec sleep 1000
 EOF2
 chmod +x -- "$ROOT/view"
@@ -490,6 +490,23 @@ done
 typed $'\x16' child
 [[ $(<"$ROOT/paste-c.log") == "key $(c list-clients -F '#{client_pid}') $(c show-options -v -t =child: @claude-pane)" && ! -e $ROOT/paste-t.log ]] \
   || fail "Ctrl+V in the view ran: $(cat -- "$ROOT"/paste-?.log)"
+# F5 in the view runs the program of the child's server too, which reaches the terminal through the outer one.
+for server in t c; do
+  cat >"$ROOT/copy-$server" <<EOF2
+#!$BASH
+printf '%s\n' "\$*" >>"$ROOT/copy-$server.log"
+while IFS= read -r -d '' entry; do [[ \$entry != CLAUDE_COPY_TMUX=* ]] || outer=\${entry#*=}; done <"/proc/\$1/environ"
+outer=\${outer-\$TMUX}
+printf 'copied in $server' | "$(type -P tmux)" -S "\${outer%%,*}" load-buffer -w -t "$client" -
+EOF2
+  chmod +x -- "$ROOT/copy-$server"
+  "$server" set-option -g @claude-copy "$ROOT/copy-$server"
+done
+printf '\e[15~' >&3
+wait_for copied 'copied in c' || fail "F5 in the view did not reach the terminal"
+[[ $(<"$ROOT/copy-c.log") == "$(c list-clients -F '#{client_pid}') $(c display-message -p -t =child:0.0 '#{pane_pid}')" && ! -e $ROOT/copy-t.log ]] \
+  || fail "F5 in the view ran: $(cat -- "$ROOT"/copy-?.log)"
+sleep 0.3
 t set-option -g @claude-offer "$ROOT/unlock"
 key='\e[17~' f7 'as F6 in the view'
 t set-option -g @claude-unlock "$ROOT/unlock"
@@ -510,6 +527,11 @@ f 9 'claude 10 shell 00 panel 00' 'in the shell'
 typed $'\x16' main
 pasted="key $(t display-message -p -c "$client" '#{client_pid}') $main"
 [[ $(<"$ROOT/paste-t.log") == "$pasted" ]] || fail "Ctrl+V in window 0 ran: $(<"$ROOT/paste-t.log")"
+printf '\e[15~' >&3
+wait_for copied 'copied in t' || fail "F5 in window 0 did not reach the terminal"
+[[ $(<"$ROOT/copy-t.log") == "$(t display-message -p -c "$client" '#{client_pid}') $(t display-message -p -t "$main" '#{pane_pid}')" ]] \
+  || fail "F5 in window 0 ran: $(<"$ROOT/copy-t.log")"
+sleep 0.3
 t select-pane -t '=app+api:0.{right}'
 shells_are 'claude 00 shell 00 panel 10' 'the selection of the panel'
 printf '\x16' >&3

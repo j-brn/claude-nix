@@ -3,6 +3,7 @@
 # F8 must detach the client from Claude's session and from a prompt, also in copy mode.
 # F9 must open one shell in the launch directory, outside of what Claude's pane prints or asks for.
 # F7 must open the unlock program over any of them, with a cleared environment and with the keys to itself, and F6 the offer.
+# F5 must open the copy program for Claude's process from any pane beside it, and a link reach a terminal that supports it.
 # Ctrl+V must paste an image into Claude's pane alone, and reach the program in every other case.
 set -euo pipefail
 
@@ -627,6 +628,48 @@ closes
 quiet host
 quiet claude
 receives host x
+
+# F5 with a stand-in for the copy program, from the host shell, in copy mode and in a prompt.
+printf '#!%s\nprintf "%%s\\n" "$*" >%q\nexec %q\n' "$BASH" "$ROOT/copy.args" "$ROOT/program" >"$ROOT/copy"
+chmod +x -- "$ROOT/copy"
+[[ -x $(t show-options -gv @claude-copy) ]] || fail "no program for F5: $(t show-options -gv @claude-copy)"
+t set-option -g @claude-copy "$ROOT/copy"
+claude=$(t display-message -p -t =claude:0.0 '#{pane_pid}')
+{ cat -- "$ROOT/want.env"; grep -z '^TMUX=' "/proc/$claude/environ" | tr '\0' '\n'; } | sort >"$ROOT/want-copy.env"
+f5() {
+  opens '\e[15~' "as F5 $1"
+  [[ $(<"$ROOT/copy.args") == "$(t list-clients -F '#{client_pid}') $claude" ]] || fail "F5 $1 passed $(<"$ROOT/copy.args")"
+  grep -vE '^(PWD|SHLVL|_)=' "$ROOT/unlock.env" | sort | diff -- "$ROOT/want-copy.env" - >&2 || fail "the copy program has another environment"
+  grep -aqF 'on the host, not the jail' "$ROOT/client.log" || fail "the popup of F5 has no title"
+  takes 'done'
+  wait_for dead "$program" || fail "the copy program did not end"
+  sleep 0.3
+}
+rm -f -- "$ROOT/ran"
+f5 'in the host shell'
+quiet host
+quiet claude
+f9 'claude 100 shell 000' 'in the shell'
+t copy-mode -t =claude:0.0
+f5 'in copy mode'
+t send-keys -X -t =claude:0.0 cancel
+quiet claude
+[[ ! -e $ROOT/ran ]] || fail "the server's environment ran code on the way to the copy program"
+rm -- "$ROOT/copy.args"
+t new-session -d -s prompt -- "$BASH" -c "stty raw -echo; exec cat >$ROOT/prompt3.keys"
+wait_for test -e "$ROOT/prompt3.keys" || fail "the prompt did not start"
+switch prompt
+receives prompt3 '\e[15~' '^[[15~'
+[[ ! -e $ROOT/copy.args ]] || fail "F5 in a prompt ran the program"
+switch claude
+t kill-session -t =prompt
+
+for term in alacritty xterm-256color; do
+  client_with TERM=$term
+  prints "\e[H\e]8;;https://example.org/$term\alink of $term\e]8;;\a"
+  wait_for grep -aqF "link of $term" "$ROOT/client.log" || fail "$term does not show the link's text"
+  [[ $(grep -acE $'\e\\]8;[^;]*;https://example.org/' "$ROOT/client.log") == "$([[ $term == alacritty ]] && echo 1 || echo 0)" ]] || fail "wrong links for $term"
+done
 exits claude
 ends "Claude's exit"
 wait_for gone || fail "the server outlived Claude"
