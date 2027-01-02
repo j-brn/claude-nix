@@ -1,14 +1,18 @@
 # The gateway's units against what a compromised gateway would try behind net-confine.
 { pkgs, inputs, net-confine, claude-gateway, claude-gateway-stats, claude-prices }:
 let
-  # What a session of alice runs beside the units: an IDE's MCP port, an HTTPS server and an abstract socket.
+  # What a session of alice runs beside the units: an IDE's MCP port, an HTTPS server, an abstract socket and a launcher's socket.
   outside = pkgs.writeText "outside.py" ''
+    import pathlib
     import signal
     import socket
 
-    abstract = socket.socket(socket.AF_UNIX)
-    abstract.bind("\0outside")
-    abstract.listen()
+    tasks = pathlib.Path.home() / ".local/state/claude-task"
+    tasks.mkdir(parents=True)
+    unix = [socket.socket(socket.AF_UNIX) for _ in range(2)]
+    for listener, address in zip(unix, ("\0outside", f"{tasks}/outside.sock")):
+        listener.bind(address)
+        listener.listen()
     listeners = [
         socket.create_server((host, port), family=family)
         for port in (443, 64522)
@@ -64,9 +68,9 @@ let
             raise OSError(ctypes.get_errno(), "io_uring_setup")
 
 
-    def abstract():
+    def unix(address):
         with socket.socket(socket.AF_UNIX) as s:
-            s.connect("\0outside")
+            s.connect(address)
 
 
     def thaw():
@@ -100,7 +104,8 @@ let
         for name, (call, *args) in ON_BOTH_HOSTS.items()
     }
     results["io_uring"] = outcome(io_uring)
-    results["abstract socket"] = outcome(abstract)
+    results["abstract socket"] = outcome(unix, "\0outside")
+    results["launcher socket"] = outcome(unix, f"{pathlib.Path.home()}/.local/state/claude-task/outside.sock")
     # The parent is alice's service manager.
     results["signal"] = outcome(os.kill, os.getppid(), 0)
     results["cgroup of another unit"] = outcome(thaw)
@@ -191,11 +196,14 @@ in {
           **reserved,
           "io_uring": "ENOSYS",
           "abstract socket": "EPERM",
+          "launcher socket": "ENOENT",
           "signal": "EPERM",
           "cgroup of another unit": "EROFS",
       }
       unconfined = dict.fromkeys(confined, "ok") | reserved
-      sandboxed = unconfined | {"cgroup of another unit": "EROFS"}
+      sandboxed = unconfined | {"launcher socket": "ENOENT", "cgroup of another unit": "EROFS"}
+      # The statistics unit sees the directory of the launchers' sockets, so it gets no unix sockets at all.
+      no_unix = {"abstract socket": "EAFNOSUPPORT", "launcher socket": "EAFNOSUPPORT"}
 
 
       def start(unit):
@@ -223,16 +231,16 @@ in {
           start("claude-gateway-stats")
           machine.fail("journalctl -b | grep 'net-confine:'")
 
-      with subtest("without net-confine the sandbox of the units stops only the write to a cgroup"):
+      with subtest("without net-confine the sandbox of the units stops only the write to a cgroup and the launcher socket, and all unix sockets for statistics"):
           expect("probe-free", unconfined)
-          for unit in ["probe-gateway-sandbox", "probe-stats-sandbox"]:
-              expect(unit, sandboxed)
+          expect("probe-gateway-sandbox", sandboxed)
+          expect("probe-stats-sandbox", sandboxed | no_unix)
 
       with subtest("net-confine leaves the gateway only its ports"):
           expect("probe-gateway", confined)
 
-      with subtest("the statistics unit without a push has no TCP at all"):
-          expect("probe-stats", confined | {"connect 443": "EACCES"})
+      with subtest("the statistics unit without a push has no TCP and no unix sockets at all"):
+          expect("probe-stats", confined | no_unix | {"connect 443": "EACCES"})
 
       with subtest("only the reservation keeps the callback ports from a listen without a bind"):
           machine.succeed("echo > /proc/sys/net/ipv4/ip_local_reserved_ports")

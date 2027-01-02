@@ -416,12 +416,14 @@ table=$(bash "$GATEWAY" stats 7d --by account)
 # Prints the sums of the records whose auth starts with a text, in the order of the table.
 counts() { usage_lines | jq -rs --arg auth "$1" 'map(select(.auth | startswith($auth)) | [.in, .out, .cr, .cw, .un, 1]) | transpose | map(add) | join(" ")'; }
 
-for account in "hetzner claude:apikey: zai-org/GLM-5.3" "a@example.com antigravity-a@ $antigravity_model"; do
-  read -r label auth model <<<"$account"
+for account in "hetzner 0.00 claude:apikey: zai-org/GLM-5.3" "a@example.com ? antigravity-a@ $antigravity_model"; do
+  read -r label cost auth model <<<"$account"
   sums=$(counts "$auth")
-  [[ $(awk -v label="$label" '$1 == label { print $2, $3, $4, $5, $6, $7, $8 }' <<<"$table") == "$sums ?" ]] || fail "$label should have $sums:"$'\n'"$table"
+  [[ $(awk -v label="$label" '$1 == label { print $2, $3, $4, $5, $6, $7, $8 }' <<<"$table") == "$sums $cost" ]] || fail "$label should have $sums $cost:"$'\n'"$table"
   expect_metric "claude_usage_tokens{window=\"7d\",machine=\"laptop\",account=\"$label\",model=\"$model\",kind=\"input\"} ${sums%% *}"
 done
+# The table rounds so few tokens to 0.00; the service shows that they have a price.
+expect_metric 'claude_usage_cost_usd{window="7d",machine="laptop",account="hetzner",model="zai-org/GLM-5.3"} 0.000090'
 grep -q "^-demo " "$state-report/stats.txt" || fail "the report lacks the project: $(<"$state-report/stats.txt")"
 grep -q "^Service: last synced 2" "$state-report/stats.txt" || fail "the report lacks the sync: $(<"$state-report/stats.txt")"
 ! grep -rqF -e claude-token -e service-token -- "$state"-{usage,stats,report} "$ROOT/hub" || fail "a token reached the statistics"
