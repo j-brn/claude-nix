@@ -78,12 +78,8 @@ impl Message {
     /// Reads a line; the error comes with the id to answer it under.
     pub(crate) fn parse(line: &[u8]) -> Result<Self, (Value, RpcError)> {
         let refuse = |error| (Value::Null, error);
-        let values = line
-            .iter()
-            .filter(|b| matches!(b, b'{' | b'[' | b',' | b':'));
 
-        // Counted before parsing and in strings too, so it may be too high but never too low.
-        if values.count() > MAX_VALUES {
+        if !is_small(line) {
             let text = format!("a line may have at most {MAX_VALUES} values");
 
             return Err(refuse(RpcError::invalid_request(&text)));
@@ -125,6 +121,16 @@ impl Message {
             _ => Err(refuse(RpcError::invalid_request("invalid request"))),
         }
     }
+}
+
+/// Whether a line of the session is small enough to parse. The values are counted in strings too, so
+/// the count may be too high but never too low.
+pub(crate) fn is_small(line: &[u8]) -> bool {
+    let values = line
+        .iter()
+        .filter(|b| matches!(b, b'{' | b'[' | b',' | b':'));
+
+    values.count() <= MAX_VALUES
 }
 
 fn is_id(value: &Value) -> bool {

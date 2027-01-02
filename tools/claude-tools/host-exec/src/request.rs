@@ -1,14 +1,11 @@
 //! Parsing and validation of a client request.
 
-use host_prompt::MARK;
-use host_service::{json_string, printable};
+use host_service::{GRANT_MINUTES, GrantMode, json_string, printable};
 use serde::Deserialize;
 
 const MAX_CMD: usize = 1000;
 const MAX_CWD: usize = 300;
 const MAX_ENTRIES: usize = 4;
-// With the mark, the widest row the terminal prompt shows whole at 80 columns.
-pub(crate) const WRAP: usize = 71;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Refusal {
@@ -147,7 +144,7 @@ pub(crate) enum GrantRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GrantTerms {
-    pub(crate) mode: Mode,
+    pub(crate) mode: GrantMode,
     pub(crate) minutes: u32,
     #[serde(default)]
     pub(crate) reason: String,
@@ -161,7 +158,7 @@ impl GrantTerms {
     pub(crate) fn is_within_limits(&self) -> bool {
         let Self { commands, jobs, .. } = self;
 
-        (1..=1440).contains(&self.minutes)
+        GRANT_MINUTES.contains(&self.minutes)
             && commands.len() <= MAX_ENTRIES
             && jobs.len() <= MAX_ENTRIES
             && self.runs().all(|runs| (1..=9).contains(&runs))
@@ -186,12 +183,9 @@ impl GrantTerms {
 
     /// What the log says about it, in one line for the whole and one for each entry.
     pub(crate) fn log_lines(&self) -> Vec<String> {
-        let mode = match self.mode {
-            Mode::Attended => "attended",
-            Mode::Away => "away",
-        };
         let whole = format!(
-            "mode={mode} minutes={} commands={} jobs={} reason={}",
+            "mode={} minutes={} commands={} jobs={} reason={}",
+            self.mode,
             self.minutes,
             self.commands.len(),
             self.jobs.len(),
@@ -221,14 +215,6 @@ impl GrantTerms {
     pub(crate) fn is_empty(&self) -> bool {
         self.commands.is_empty() && self.jobs.is_empty()
     }
-}
-
-/// Whether the user is there to be asked for what the grant does not allow.
-#[derive(Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Mode {
-    Attended,
-    Away,
 }
 
 /// A command to approve ahead, the directory it is to run in and how often it may run.
@@ -292,13 +278,4 @@ pub(crate) fn valid_reason(reason: &str) -> bool {
         && (10..=120).contains(&reason.len())
         && reason.trim() == reason
         && !reason.contains("  ")
-}
-
-/// ASCII `text` in rows that each begin with [`MARK`].
-pub(crate) fn wrap(text: &str) -> String {
-    text.as_bytes()
-        .chunks(WRAP)
-        .map(|row| format!("{MARK}{}", String::from_utf8_lossy(row)))
-        .collect::<Vec<_>>()
-        .join("\n")
 }

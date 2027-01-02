@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use std::{env, io};
 
-use host_prompt::{Answer, Prompt};
+use host_prompt::{Answer, Prompt, WRAP, name_jail, wrap};
 use host_service::{
     EXIT, NOT_RUN, STDERR, STDOUT, Server, close_inherited, gone, json_string, wrap_words,
 };
@@ -21,7 +21,7 @@ use nix::unistd::{User, fchdir, getuid, setsid};
 
 use crate::grant::Grants;
 use crate::job::{Jobs, Programs};
-use crate::request::{GrantRequest, HostCommand, JobRequest, Refusal, Request, WRAP, parse, wrap};
+use crate::request::{GrantRequest, HostCommand, JobRequest, Refusal, Request, parse};
 use crate::unlock::{PIPE_ENV, Pipe, UnlockArgs, Unlocks};
 use crate::writable::{Writable, realpath};
 
@@ -267,13 +267,7 @@ impl Broker {
     }
 
     pub(crate) fn name_jail(&self) -> String {
-        match &self.meta {
-            Some(id) => format!(
-                "Claude jail {}, the meta orchestrator of task {id},",
-                self.unit
-            ),
-            None => format!("Claude jail {}", self.unit),
-        }
+        name_jail(&self.unit, self.meta.as_deref())
     }
 
     /// Asks the user `text`, logs the answer to `command` after `subject`, and tells the

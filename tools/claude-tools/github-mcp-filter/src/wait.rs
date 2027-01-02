@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::time::{self, Instant};
 
-use crate::github::{GitHub, Listed, MAX_ENTRIES, RequestError, read};
+use crate::github::{GitHub, Listed, MAX_ENTRIES, RequestError};
 use crate::policy::typed;
 use crate::repository::{CommitSha, Repository};
 
@@ -26,8 +26,7 @@ const TOLERATED: u32 = 3;
 const DESCRIPTION: &str = "Waits until a GitHub Actions workflow run has ended, or all runs of a \
     commit, and returns each run with its conclusion and its failed jobs. Name either run_id or \
     head_sha. With head_sha, which has to be pushed, the wait ends when no run appears within 2 \
-    minutes. It also ends, with the outcome needs_approval, when only runs are left that wait for \
-    a person. Other calls can run during the wait.";
+    minutes. Other calls can run during the wait.";
 
 /// The entry of the tool in the list the session gets; `missing` says why the read tools are not in
 /// that list.
@@ -125,8 +124,8 @@ impl Wait {
                 Ok(()) => {
                     failed = 0;
 
-                    if let Some(outcome) = watch.outcome() {
-                        return Ok(watch.report(outcome, None));
+                    if watch.has_ended() {
+                        return Ok(watch.report("completed", None));
                     }
 
                     if watch.runs.is_empty() && start.elapsed() >= second * APPEARANCE {
@@ -178,16 +177,7 @@ struct Run {
 
 impl Run {
     fn ended(&self) -> bool {
-        self.status.as_deref() == Some("completed") && !self.needs_approval()
-    }
-
-    /// Whether the run waits for a person: `waiting` is the status before a protected deployment,
-    /// `action_required` the conclusion of a run that a maintainer has to approve first.
-    fn needs_approval(&self) -> bool {
-        self.status.as_deref() == Some("waiting")
-            || [&self.status, &self.conclusion]
-                .iter()
-                .any(|state| state.as_deref() == Some("action_required"))
+        self.status.as_deref() == Some("completed")
     }
 }
 
@@ -243,9 +233,7 @@ impl<'a> Watch<'a> {
         let repository = &self.wait.repository;
         let listed: Listed<Run> = match &self.wait.target {
             Target::Run(id) => Listed {
-                entries: vec![read(
-                    until(deadline, self.github.run(repository, *id)).await?,
-                )?],
+                entries: vec![until(deadline, self.github.run(repository, *id)).await?],
                 cut: false,
             },
             Target::Commit(sha) => until(deadline, self.github.runs(repository, sha)).await?,
@@ -291,23 +279,10 @@ impl<'a> Watch<'a> {
         Ok((listed.entries, listed.cut))
     }
 
-    /// How the wait ends, once nothing is left to wait for. One poll alone does not tell: right
-    /// after a rerun, GitHub may still show the attempt before, and a run may start another.
-    fn outcome(&self) -> Option<&'static str> {
-        let mut runs = self.runs.values();
-
-        if !self.repeated
-            || self.runs.is_empty()
-            || !runs.all(|run| run.ended() || run.needs_approval())
-        {
-            return None;
-        }
-
-        Some(if self.runs.values().any(Run::needs_approval) {
-            "needs_approval"
-        } else {
-            "completed"
-        })
+    /// Whether nothing is left to wait for. One poll alone does not tell: right after a rerun,
+    /// GitHub may still show the attempt before, and a run may start another.
+    fn has_ended(&self) -> bool {
+        self.repeated && !self.runs.is_empty() && self.still_running().is_empty()
     }
 
     fn still_running(&self) -> Vec<u64> {
@@ -343,6 +318,7 @@ impl<'a> Watch<'a> {
                 entry
             })
             .collect();
+
         json!({
             "outcome": outcome,
             "runs": runs,

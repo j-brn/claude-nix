@@ -4,11 +4,19 @@ use serde_json::{Value, json};
 
 use crate::fixture::Fixture;
 
-fn names(reply: &Value) -> Vec<&str> {
+pub(crate) fn names(reply: &Value) -> Vec<&str> {
     let tools = reply["result"]["tools"].as_array().unwrap();
 
     tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
 }
+
+const OWN: [&str; 5] = [
+    "wait_for_run",
+    "merge_pull_request",
+    "run_workflow",
+    "rerun_workflow_run",
+    "cancel_workflow_run",
+];
 
 fn tool(name: &str) -> Value {
     json!({
@@ -23,7 +31,7 @@ fn tool(name: &str) -> Value {
 }
 
 #[test]
-fn the_list_has_the_read_tools_of_all_pages_and_the_wait() {
+fn the_list_has_the_read_tools_of_all_pages_and_the_filter_s_own() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
 
@@ -49,7 +57,7 @@ fn the_list_has_the_read_tools_of_all_pages_and_the_wait() {
 
     assert_eq!(
         names(&reply),
-        ["issue_read", "get_job_logs", "wait_for_run"]
+        [&["issue_read", "get_job_logs"], &OWN[..]].concat()
     );
     assert_eq!(reply["result"].as_object().unwrap().len(), 1);
 
@@ -73,7 +81,7 @@ fn the_list_has_the_read_tools_of_all_pages_and_the_wait() {
 }
 
 #[test]
-fn without_github_s_server_the_own_tool_is_listed() {
+fn without_github_s_server_the_own_tools_are_listed() {
     let fixture = Fixture::new();
 
     fs::remove_file(fixture.dir.join("server")).unwrap();
@@ -85,7 +93,7 @@ fn without_github_s_server_the_own_tool_is_listed() {
     let reply = session.receive();
     let description = reply["result"]["tools"][0]["description"].as_str().unwrap();
 
-    assert_eq!(names(&reply), ["wait_for_run"]);
+    assert_eq!(names(&reply), OWN);
     assert!(description.contains("are missing, since \"GitHub's MCP server cannot be reached"));
     assert!(description.ends_with("; reconnect this MCP server to try again."));
     assert!(fixture.log.logged(
@@ -111,7 +119,7 @@ fn a_list_without_end_is_cut() {
         }}));
     }
 
-    assert_eq!(names(&session.receive()), ["wait_for_run"]);
+    assert_eq!(names(&session.receive()), OWN);
     assert!(
         fixture
             .log

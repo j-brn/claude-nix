@@ -1,16 +1,19 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::{env, thread};
+use std::{env, fs, thread};
 
 use serde_json::{Value, json};
-use test_support::{Log, Served, WAIT, listening, read_head, short_socket_dir, unique, wait_until};
+use test_support::{
+    Log, Served, Tmux, WAIT, Zenity, listening, read_head, short_socket_dir, unique, wait_until,
+};
 
 pub(crate) const FILTER: &str = env!("CARGO_BIN_EXE_github-mcp-filter");
 pub(crate) const UNIT: &str = "claude-jail-test";
+const CLIENT: &str = env!("CARGO_BIN_EXE_claude-github");
 
 /// One side of a connection that carries a JSON object per line.
 pub(crate) struct Peer(pub(crate) BufReader<UnixStream>);
@@ -81,9 +84,21 @@ pub(crate) fn code(reply: &Value) -> i64 {
     reply["error"]["code"].as_i64().unwrap()
 }
 
-/// The status and the body the proxy answers a path with, or `None` to close the connection. With
-/// the status 0 it never answers.
-type Answer = Option<(u16, Value)>;
+/// The result's text of the reply, or the message of its error without the filter's name.
+pub(crate) fn said(reply: &Value) -> &str {
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .or_else(|| {
+            reply["error"]["message"]
+                .as_str()?
+                .strip_prefix("github-mcp-filter: ")
+        })
+        .unwrap_or_else(|| panic!("{reply}"))
+}
+
+/// The status and the body the proxy answers with, or `None` to close the connection. The status 0
+/// leaves it open without an answer, a body of null is an empty one, and a string is sent as it is.
+pub(crate) type Answer = Option<(u16, Value)>;
 
 pub(crate) struct Fixture {
     pub(crate) served: Served,
@@ -91,8 +106,13 @@ pub(crate) struct Fixture {
     pub(crate) socket: PathBuf,
     pub(crate) dir: PathBuf,
     server: UnixListener,
-    requests: Arc<Mutex<Vec<String>>>,
+    requests: Requests,
+    pub(crate) zenity: Zenity,
+    pub(crate) tmux: Tmux,
 }
+
+/// What the proxy was asked for: a path, with the method before it unless that is GET, and the body.
+type Requests = Arc<Mutex<Vec<(String, String)>>>;
 
 impl Fixture {
     /// A filter in front of a proxy that refuses everything.
@@ -104,9 +124,25 @@ impl Fixture {
     /// many requests for that path came before.
     pub(crate) fn start(
         second: u64,
-        proxy: impl Fn(&str, usize) -> Answer + Send + 'static,
+        proxy: impl Fn(&str, usize) -> Answer + Send + Sync + 'static,
     ) -> Self {
-        let dir = short_socket_dir(Path::new(&unique("github-mcp")));
+        Self::spawn(second, proxy, |_, _| {})
+    }
+
+    /// The same, with `setup` of the command, which gets the directory of the fake `tmux` too.
+    pub(crate) fn spawn(
+        second: u64,
+        proxy: impl Fn(&str, usize) -> Answer + Send + Sync + 'static,
+        setup: impl FnOnce(&Path, &mut Command),
+    ) -> Self {
+        // Not below /tmp, which may be mounted noexec.
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(unique("github-mcp"));
+
+        fs::create_dir_all(&base).unwrap();
+
+        let zenity = Zenity::install(&base);
+        let tmux = Tmux::install(&base);
+        let dir = short_socket_dir(&base);
         let path = |name| dir.join(name);
         let server = UnixListener::bind(path("server")).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -114,31 +150,38 @@ impl Fixture {
         server.set_nonblocking(true).unwrap();
         serve_proxy(&path("proxy"), Arc::clone(&requests), proxy);
 
-        let mut child = Command::new(FILTER)
+        let mut command = Command::new(FILTER);
+
+        command
             .arg("serve")
             .arg("--server")
             .arg(path("server"))
             .arg("--proxy")
             .arg(path("proxy"))
-            .arg("--second")
+            .arg("--zenity")
+            .arg(zenity.path())
+            .args(["--prompt-timeout", "540", "--second"])
             .arg(second.to_string())
-            .arg(path("filter"))
-            .arg(UNIT)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .env("DISPLAY", ":test")
+            .env("XDG_RUNTIME_DIR", &dir)
+            .stdout(Stdio::piped());
+        setup(&base, &mut command);
+
+        let mut child = command.arg(path("filter")).arg(UNIT).spawn().unwrap();
         let log = Log::capture(&mut child);
         let socket = path("filter");
 
         assert!(wait_until(|| listening(&socket), WAIT));
 
         Self {
-            served: Served::new(child, [dir.clone(), dir.join("unused")]),
+            served: Served::new(child, [dir.clone(), base]),
             log,
             socket,
             dir,
             server,
             requests,
+            zenity,
+            tmux,
         }
     }
 
@@ -186,60 +229,128 @@ impl Fixture {
         self.server.accept().is_err()
     }
 
-    /// The paths the proxy was asked for.
+    /// What the proxy was asked for, without the bodies.
     pub(crate) fn requests(&self) -> Vec<String> {
-        self.requests.lock().unwrap().clone()
+        let requests = self.requests.lock().unwrap();
+
+        requests.iter().map(|(target, _)| target.clone()).collect()
+    }
+
+    /// The writes the proxy got, with their bodies.
+    pub(crate) fn writes(&self) -> Vec<(String, String)> {
+        let mut requests = self.requests.lock().unwrap().clone();
+
+        requests.retain(|(target, _)| !target.starts_with('/'));
+        requests
+    }
+
+    /// Whether a line that begins with `start` was logged within [`WAIT`] seconds.
+    pub(crate) fn logged_start(&self, start: &str) -> bool {
+        wait_until(
+            || self.log.lines().iter().any(|l| l.starts_with(start)),
+            WAIT,
+        )
+    }
+
+    /// Calls `tool` on a connection of its own and returns what it said.
+    pub(crate) fn ask(&self, tool: &str, arguments: &Value) -> String {
+        let mut session = self.session();
+
+        session.call(1, tool, arguments);
+
+        said(&session.receive()).into()
+    }
+
+    /// Calls `tool` like [`Self::ask`] and replies `reply` to the prompt in the fake tmux.
+    pub(crate) fn ask_in_terminal(&self, tool: &str, arguments: &Value, reply: &str) -> String {
+        let mut session = self.session();
+
+        session.call(1, tool, arguments);
+        self.tmux.answer(reply);
+
+        said(&session.receive()).into()
+    }
+
+    /// Runs the client with `words`.
+    pub(crate) fn client(&self, words: &[&str]) -> Output {
+        Command::new(CLIENT)
+            .args(words)
+            .env("CLAUDE_GITHUB_MCP_SOCK", &self.socket)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
     }
 }
 
 fn serve_proxy(
     path: &Path,
-    requests: Arc<Mutex<Vec<String>>>,
-    answer: impl Fn(&str, usize) -> Answer + Send + 'static,
+    requests: Requests,
+    answer: impl Fn(&str, usize) -> Answer + Send + Sync + 'static,
 ) {
     let listener = UnixListener::bind(path).unwrap();
-    let mut held = Vec::new();
+    let answer = Arc::new(answer);
 
     thread::spawn(move || {
         for conn in listener.incoming() {
-            let mut conn = BufReader::new(conn.unwrap());
-            let Some((first, headers)) = read_head(&mut conn) else {
-                continue;
-            };
-            let path = first
-                .strip_prefix("GET ")
-                .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
-                .unwrap();
+            let (requests, answer) = (Arc::clone(&requests), Arc::clone(&answer));
 
-            assert_eq!(headers["host"], "api.github.com");
-            assert!(headers.contains_key("user-agent") && headers.contains_key("accept"));
-            assert!(headers.contains_key("x-github-api-version"));
-            assert!(!headers.contains_key("transfer-encoding"));
-            assert!(!headers.contains_key("authorization"));
-
-            let before = {
-                let mut requests = requests.lock().unwrap();
-                let before = requests.iter().filter(|p| *p == path).count();
-
-                requests.push(path.into());
-                before
-            };
-
-            if let Some((status, body)) = answer(path, before) {
-                if status == 0 {
-                    held.push(conn);
-                    continue;
-                }
-
-                let body = body.to_string();
-                let head = format!(
-                    "HTTP/1.1 {status} X\r\nLocation: /elsewhere\r\nContent-Length: {}\r\n\r\n",
-                    body.len()
-                );
-
-                // The filter may have given up on the request.
-                let _ = conn.get_mut().write_all(format!("{head}{body}").as_bytes());
-            }
+            thread::spawn(move || serve_request(conn.unwrap(), &requests, &*answer));
         }
     });
+}
+
+fn serve_request(conn: UnixStream, requests: &Requests, answer: &dyn Fn(&str, usize) -> Answer) {
+    let mut conn = BufReader::new(conn);
+    let Some((first, headers)) = read_head(&mut conn) else {
+        return;
+    };
+    let target = first.strip_suffix(" HTTP/1.1").unwrap();
+    let target = target.strip_prefix("GET ").unwrap_or(target);
+
+    assert_eq!(headers["host"], "api.github.com");
+    assert!(headers.contains_key("user-agent") && headers.contains_key("accept"));
+    assert_eq!(headers["x-github-api-version"], "2022-11-28");
+    assert!(!headers.contains_key("transfer-encoding"));
+    assert!(!headers.contains_key("authorization"));
+    assert_eq!(
+        headers.contains_key("content-length"),
+        !target.starts_with('/')
+    );
+
+    let length = headers
+        .get("content-length")
+        .map_or(0, |l| l.parse().unwrap());
+    let mut body = vec![0; length];
+
+    conn.read_exact(&mut body).unwrap();
+
+    let before = {
+        let mut requests = requests.lock().unwrap();
+        let before = requests.iter().filter(|(t, _)| *t == target).count();
+
+        requests.push((target.into(), String::from_utf8(body).unwrap()));
+        before
+    };
+
+    match answer(target, before) {
+        None => {}
+        Some((0, _)) => {
+            // Until the filter gives up.
+            let _ = conn.read(&mut [0; 1]);
+        }
+        Some((status, body)) => {
+            let body = match body {
+                Value::Null => String::new(),
+                Value::String(raw) => raw,
+                body => body.to_string(),
+            };
+            let head = format!(
+                "HTTP/1.1 {status} X\r\nLocation: /elsewhere\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+
+            // The filter may have given up on the request.
+            let _ = conn.get_mut().write_all(format!("{head}{body}").as_bytes());
+        }
+    }
 }

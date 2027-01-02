@@ -13,14 +13,14 @@ use std::{fs, io, thread};
 
 use clap::Args;
 use clap::builder::{PathBufValueParser, TypedValueParser};
-use host_prompt::{Silence, UNLOCK_TITLE, Unlocking, read_phrase};
+use host_prompt::{Silence, UNLOCK_TITLE, Unlocking, WRAP, read_phrase, wrap};
 use host_service::{absolute, json_string, private_dir, spawn, wrap_words};
 use nix::fcntl::OFlag;
 use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;
 
 use crate::broker::Broker;
-use crate::request::{HostCommand, WRAP, wrap};
+use crate::request::HostCommand;
 
 /// The variable that names a command's FIFO to it.
 pub(crate) const PIPE_ENV: &str = "CLAUDE_UNLOCK_PIPE";

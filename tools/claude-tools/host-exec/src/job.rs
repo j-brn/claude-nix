@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, mem, process, thread};
 
 use clap::Args;
+use host_prompt::{WRAP, wrap};
 use host_service::job::{self, Record, State, Status};
 use host_service::{gone, json_string, open_held, task, wait, without_ld, wrap_words};
 use serde::Deserialize;
@@ -21,7 +22,7 @@ mod store;
 use store::{remove_dir, unreadable};
 
 use crate::broker::{Broker, Client};
-use crate::request::{HostCommand, JobRequest, Refusal, WRAP, wrap};
+use crate::request::{HostCommand, JobRequest, Refusal};
 use crate::writable::{Writable, belongs_to_session};
 
 // Longer than the 120 s a unit gets to stop, which a launcher that fails late may wait for.

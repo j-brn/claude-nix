@@ -14,7 +14,7 @@ fn tools_outside_the_list_are_refused() {
     let mut session = fixture.session();
 
     for name in [
-        json!("merge_pull_request"),
+        json!("update_pull_request"),
         json!("actions_run_trigger"),
         json!("issue_write"),
         json!("create_pull_request"),
@@ -39,7 +39,7 @@ fn tools_outside_the_list_are_refused() {
     assert!(
         fixture
             .log
-            .logged(r#"claude-jail-test refused "tool \"merge_pull_request\" is not allowed""#)
+            .logged(r#"claude-jail-test refused "tool \"update_pull_request\" is not allowed""#)
     );
 }
 

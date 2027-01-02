@@ -12,6 +12,7 @@ fn start(fixture: &Fixture) -> Child {
         .env("CLAUDE_GITHUB_MCP_SOCK", &fixture.socket)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap()
 }
@@ -83,13 +84,7 @@ fn the_client_ends_with_its_input_after_the_last_reply() {
 #[test]
 fn the_client_ends_with_the_filter() {
     let mut fixture = Fixture::new();
-    let mut client = Command::new(CLIENT)
-        .env("CLAUDE_GITHUB_MCP_SOCK", &fixture.socket)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut client = start(&fixture);
     let stdin = client.stdin.take().unwrap();
 
     writeln!(&stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();

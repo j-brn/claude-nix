@@ -4,13 +4,14 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use host_service::{boottime, gone, json_string, task, wrap_words};
+use host_prompt::{WRAP, wrap};
+use host_service::{GrantMode, boottime, gone, json_string, task, wrap_words};
 
 use crate::broker::{Broker, Client};
 use crate::cwd::open_dir;
 use crate::request::{
-    GrantCommand, GrantJob, GrantRequest, GrantTerms, HostCommand, JobRequest, Mode, Refusal,
-    Request, WRAP, valid_reason, validate, wrap,
+    GrantCommand, GrantJob, GrantRequest, GrantTerms, HostCommand, JobRequest, Refusal, Request,
+    valid_reason, validate,
 };
 
 /// The grant of a session, if it has one.
@@ -27,7 +28,7 @@ impl Grants {
     fn is_away(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|grant| grant.terms.mode == Mode::Away)
+            .is_some_and(|grant| grant.terms.mode == GrantMode::Away)
     }
 
     /// The entry that allows `command` now.
@@ -441,13 +442,7 @@ impl Broker {
         ));
         blocks.push(self.list_writable());
         // Last, since the terminal takes a yes only at the end of the text.
-        blocks.push(
-            match mode {
-                Mode::Attended => "Everything else still asks.",
-                Mode::Away => "Everything else is refused until /back.",
-            }
-            .into(),
-        );
+        blocks.push(mode.rest().into());
 
         blocks.join("\n\n")
     }
@@ -488,7 +483,7 @@ mod tests {
             until: Duration::from_secs(60),
             git: false,
             terms: GrantTerms {
-                mode: Mode::Attended,
+                mode: GrantMode::Attended,
                 minutes: 1,
                 reason: String::new(),
                 commands: vec![GrantCommand {

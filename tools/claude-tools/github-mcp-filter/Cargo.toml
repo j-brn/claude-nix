@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+host-prompt.workspace = true
 host-service.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

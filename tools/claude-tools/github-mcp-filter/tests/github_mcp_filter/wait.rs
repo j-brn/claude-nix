@@ -337,27 +337,34 @@ fn a_run_that_follows_another_is_awaited_too() {
 }
 
 #[test]
-fn runs_that_only_a_person_can_move_on_end_the_wait() {
-    for (status, conclusion) in [
-        ("waiting", Value::Null),
-        ("completed", json!("action_required")),
-        ("action_required", Value::Null),
-    ] {
-        let state = conclusion.clone();
-        let fixture = Fixture::start(FAST, move |_, before| {
-            let mut held = run(8, None);
+fn a_run_that_waits_for_an_approval_has_not_ended() {
+    let fixture = Fixture::start(FAST, |_, _| {
+        let mut held = run(8, None);
 
-            held["status"] = json!(status);
-            held["conclusion"] = state.clone();
+        held["status"] = json!("waiting");
 
-            listed(&[held, run(7, (before > 0).then_some("success"))])
-        });
-        let report = report(&wait(&fixture, json!({"head_sha": SHA}), 25));
+        listed(&[held, run(7, Some("success"))])
+    });
+    let report = report(&wait(&fixture, json!({"head_sha": SHA}), 1));
 
-        assert_eq!(report["outcome"], "needs_approval", "{status} {conclusion}");
-        assert_eq!(report["still_running"], json!([8]));
-        assert_eq!(fixture.requests().len(), 3);
-    }
+    assert_eq!(report["outcome"], "time_over");
+    assert_eq!(report["still_running"], json!([8]));
+    assert_eq!(report["runs"][1]["status"], "waiting");
+    assert_eq!(report["notes"], json!([]));
+}
+
+#[test]
+fn a_completed_run_has_ended_whatever_its_conclusion() {
+    let fixture = Fixture::start(FAST, |path, _| match path {
+        RUN => attempt(1, Some("action_required")),
+        _ => jobs("none", 0),
+    });
+    let report = report(&wait(&fixture, json!({"run_id": 7}), 25));
+
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["still_running"], json!([]));
+    assert_eq!(report["runs"][0]["conclusion"], "action_required");
+    assert_eq!(fixture.requests(), [RUN, JOBS, RUN]);
 }
 
 #[test]

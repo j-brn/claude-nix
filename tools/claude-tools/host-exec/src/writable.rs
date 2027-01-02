@@ -5,9 +5,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
 
+use host_prompt::{WRAP, wrap};
 use host_service::{TMUX_ENV, json_string, printable, task, wrap_words};
 
-use crate::request::{WRAP, wrap};
 use crate::unlock::PIPE_ENV;
 
 /// The directories the jail can write to, each as written and with its symlinks resolved.

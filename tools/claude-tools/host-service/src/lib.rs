@@ -1,11 +1,12 @@
 //! What the host services of the claude-tools share: sockets, child processes, the reply format,
 //! text checks, the boot clock, the private tmux session, paths a jail can swap, arguments, jobs,
-//! prompt files and task names.
+//! prompt files, task names and the modes of an approval ahead.
 
 mod arguments;
 mod ascii;
 mod clock;
 mod frame;
+mod grant;
 mod held_path;
 mod process;
 mod socket;
@@ -20,6 +21,7 @@ pub use arguments::absolute;
 pub use ascii::{is_uuid, json_string, printable, wrap_words};
 pub use clock::boottime;
 pub use frame::{DECLINED, EXIT, NOT_RUN, PUSH_GRANT, STDERR, STDOUT};
+pub use grant::{GRANT_MINUTES, GrantMode};
 pub use held_path::{is_repository, open_held, open_regular};
 pub use process::{
     LD_COPY_PREFIX, close_inherited, drop_ld, set_aside_ld, wait, wait_fed, without_ld,

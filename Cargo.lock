@@ -557,6 +557,7 @@ name = "github-mcp-filter"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "host-prompt",
  "host-service",
  "http-body-util",
  "hyper",
