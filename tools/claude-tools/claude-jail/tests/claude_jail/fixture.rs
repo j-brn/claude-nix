@@ -9,7 +9,7 @@ use nix::unistd::{Pid, getegid, geteuid, write};
 use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -139,6 +139,16 @@ fn launch_config(base: &Path, home: &Path, tmux: &test_support::Tmux) -> serde_j
     })
 }
 
+/// What a symlink of [`Launch::link`] leads to: a path below home, or one relative to the directory
+/// of the symlink.
+#[derive(Clone, Copy)]
+pub(crate) enum Target {
+    Dir(&'static str),
+    File(&'static str),
+    RelativeFile(&'static str),
+    Missing(&'static str),
+}
+
 pub(crate) struct Launch {
     pub(crate) base: PathBuf,
     pub(crate) home: PathBuf,
@@ -214,6 +224,31 @@ impl Launch {
 
     pub(crate) fn set(&mut self, name: &'static str, value: Option<&str>) {
         self.env.push((name, value.map(OsString::from)));
+    }
+
+    /// Makes `link`, a path below home, a symlink to `target`.
+    pub(crate) fn link(&self, link: &str, target: Target) {
+        let link = self.home.join(link);
+        let dir = link.parent().unwrap();
+
+        fs::create_dir_all(dir).unwrap();
+
+        let to = match target {
+            Target::Dir(path) | Target::File(path) | Target::Missing(path) => self.home.join(path),
+            Target::RelativeFile(path) => path.into(),
+        };
+        let real = dir.join(&to);
+
+        match target {
+            Target::Dir(_) => fs::create_dir_all(real).unwrap(),
+            Target::File(_) | Target::RelativeFile(_) => {
+                fs::create_dir_all(real.parent().unwrap()).unwrap();
+                fs::write(real, "").unwrap();
+            }
+            Target::Missing(_) => {}
+        }
+
+        symlink(to, link).unwrap();
     }
 
     pub(crate) fn touch(&self, name: &str) {

@@ -11,8 +11,8 @@ use nix::sys::signal::Signal;
 use test_support::{WAIT, bash, wait_until};
 
 use crate::fixture::{
-    CLAUDE_JAIL, Launch, READ_ONLY_TAIL, enter, exit, fake, identity_maps, no_userns_mounts,
-    numbers, property, signal,
+    CLAUDE_JAIL, Launch, READ_ONLY_TAIL, Target, enter, exit, fake, identity_maps,
+    no_userns_mounts, numbers, property, signal,
 };
 
 const ID: &str = "1766650000-42";
@@ -39,13 +39,13 @@ echo $! > '@base@/main.pid'
 const WAIT_FOR_ROUTE: &str = "#!/bin/sh\nwhile :; do sleep 0.2; done\n";
 const EXEC: &str = "#!/bin/sh\nexec \"$@\"\n";
 
-struct Fixture {
-    launch: Launch,
+pub(crate) struct Fixture {
+    pub(crate) launch: Launch,
     record: Record,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut f = Launch::new();
         let meta = fs::metadata(&f.repo).unwrap();
 
@@ -80,7 +80,7 @@ impl Fixture {
 
     /// Runs the launcher for the job, which must print nothing on stdout, and returns its exit
     /// code and stderr.
-    fn run(&self) -> (Option<i32>, String) {
+    pub(crate) fn run(&self) -> (Option<i32>, String) {
         write_record(&self.launch.home, &self.record);
 
         let mut child = self
@@ -98,7 +98,16 @@ impl Fixture {
         (status.code(), self.launch.read("stderr"))
     }
 
-    fn assert_fails(&self, message: &str) {
+    fn set_root(&mut self, root: &Path) {
+        let meta = fs::metadata(root).unwrap();
+
+        self.record.root = root.to_str().unwrap().into();
+        self.record.cwd.clone_from(&self.record.root);
+        (self.record.dev, self.record.ino) = (meta.dev(), meta.ino());
+        self.record.git = false;
+    }
+
+    pub(crate) fn assert_fails(&self, message: &str) {
         assert_eq!(self.run(), (Some(1), format!("claude-jail: {message}\n")));
     }
 
@@ -455,23 +464,80 @@ fn refuses_before_the_unit_starts() {
 }
 
 #[test]
-fn refuses_a_root_in_a_state_directory_of_a_host_service() {
-    let mut f = Fixture::new();
-    let gh = f.launch.home.join(".local/state/claude-gh");
+fn refuses_a_root_that_overlaps_a_reserved_path() {
+    for (link, root, reserved) in [
+        (None, ".local/state/claude-gh", ".local/state/claude-gh"),
+        (None, ".local/state/nix/x", ".local/state/nix"),
+        (None, ".cache/x", ".cache"),
+        (None, ".claude", ".claude"),
+        (None, ".claude/skills", ".claude"),
+        (None, ".claude-mem", ".claude-mem"),
+        (None, ".claude-mem/logs", ".claude-mem"),
+        (None, ".config", ".config/git"),
+        (None, ".config/git", ".config/git"),
+        (None, ".config/git/hooks", ".config/git"),
+        (
+            Some((".config/git", Target::Dir("dots/git"))),
+            "dots",
+            ".config/git",
+        ),
+        (
+            Some((".config/git", Target::Dir("dots/git"))),
+            "dots/git",
+            ".config/git",
+        ),
+        (
+            Some((".claude", Target::Dir("dots/claude"))),
+            "dots",
+            ".claude",
+        ),
+        (
+            Some((".config/git/config", Target::File("dots/gitconfig"))),
+            "dots",
+            ".config/git/config",
+        ),
+        (
+            Some((".config/git/config", Target::Missing("dots/gitconfig"))),
+            "dots",
+            ".config/git/config",
+        ),
+        (
+            Some((".gitconfig", Target::File("dots/gitconfig"))),
+            "dots",
+            ".gitconfig",
+        ),
+        (
+            Some((".gitconfig", Target::RelativeFile("dots/gitconfig"))),
+            "dots",
+            ".gitconfig",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let root = f.launch.home.join(root);
 
-    fs::create_dir(&gh).unwrap();
+        fs::create_dir_all(&root).unwrap();
 
-    let meta = fs::metadata(&gh).unwrap();
+        if let Some((link, target)) = link {
+            f.launch.link(link, target);
+        }
 
-    f.record.root = gh.to_str().unwrap().into();
-    f.record.cwd.clone_from(&f.record.root);
-    (f.record.dev, f.record.ino) = (meta.dev(), meta.ino());
-    f.record.git = false;
-    f.assert_fails(&format!(
-        "refusing to launch from {gh:?}, since it is, contains or lies below {gh:?}, which the \
-         jail must not write."
-    ));
-    assert!(f.launch.run_argv().is_empty());
+        f.set_root(&root);
+        f.assert_fails(&format!(
+            "refusing to launch from {root:?}, since it is, contains or lies below {:?}.",
+            f.launch.home.join(reserved)
+        ));
+        assert!(f.launch.run_argv().is_empty());
+    }
+
+    for root in [".config/other", ".claude-memory"] {
+        let mut f = Fixture::new();
+        let root = f.launch.home.join(root);
+
+        fs::create_dir_all(&root).unwrap();
+        f.set_root(&root);
+
+        assert_eq!(f.run(), (Some(0), String::new()), "{root:?}");
+    }
 }
 
 #[test]

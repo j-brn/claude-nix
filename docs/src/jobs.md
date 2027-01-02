@@ -30,6 +30,8 @@ A name is 1 to 32 of `a-z`, `0-9` and `-`, not starting with `-`. The command is
 | `claude.jail.env` and `passEnv` | the gateway key |
 | the GPU, when the session has it | programs found only through `~/.nix-profile` |
 
+A job is refused when its repository is, contains or lies below `~/.config/git`, `~/.gitconfig` or `~/.claude-mem`. `~/.config`, for example, contains the first. Symlinks are followed, also one at `~/.config/git/config`, so a dotfiles repository that holds your git configuration is refused. The same holds for an extra path, except that an entry whose own path lies inside or contains `~/.claude-mem` is left out of the job and does not refuse it. What is refused [for a session](sessions.md#when-a-start-is-refused) is refused for a job too.
+
 A job also lacks `~/.local/state/claude-paste`, so the path of a [pasted image](sessions.md#pasting-images) does not work in a `jail-job` command. Copy the image into the repository first.
 
 An `LD_*` variable of `passEnv` is always empty in a job. Put such a value into the command itself, for example `LD_LIBRARY_PATH=… python train.py`.

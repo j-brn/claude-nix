@@ -12,6 +12,13 @@
 
 A session outlives its terminals and keeps its SSH agent filter, host command broker and network until Claude exits.
 
+## What the launch checks miss
+
+The launcher [refuses](../sessions.md#when-a-start-is-refused) a root or an extra path that overlaps the state of Claude or of the host services. `~/.claude-mem` is an exception for sessions, which may have it. The launcher does not notice:
+
+- a state directory that is bind-mounted at a second path
+- a symlink that is changed after the check
+
 ## The F9 shell
 
 The F9 shell has your rights and starts in a directory the jail can write, or in your home directory when that one was moved or replaced by a symlink. Your shell configuration runs there before you type anything:

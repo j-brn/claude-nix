@@ -61,6 +61,8 @@ A session or job is refused in these cases:
 - The root of the session, its repository or else the launch directory, is or contains your home directory or [`claude.projectsDir`](reference/home-manager.md#claudeprojectsdir).
 - That root is, contains or lies below the records of tasks, `~/.local/state/claude-task`. Only the meta orchestrator starts there, in the directory of its task.
 - That root is, contains or lies below the [records of jobs](jobs.md#records-and-logs), `~/.local/state/claude-job`.
-- That root is, contains or lies below a state directory of the host services, such as `~/.local/state/claude-gh` or `~/.local/state/claude-gateway`.
+- That root is, contains or lies below `~/.claude`, `~/.claude.json`, `~/.cache`, `~/.nix-profile`, `~/.local/state/nix` or a state directory of the host services, such as `~/.local/state/claude-gh` or `~/.local/state/claude-gateway`. Symlinks are followed, so a dotfiles repository that `~/.claude` links into is refused too.
+- That root lies below `~/.config/git`. For a job, [more is refused](jobs.md#what-a-job-gets). See [Your host git configuration](security/git.md#your-host-git-configuration).
+- An entry of `claude.jail.extraBindPaths` is, contains or lies below `claude.projectsDir`, the records of tasks or jobs, or one of the paths in the two cases above, or the target of a symlink at one of them. For a session, the target of `~/.config/git` is allowed.
 - Its jail could read the [phrase file](unlocking.md#typing-the-password-on-the-approval-screen) of `claude.jail.unlockPhraseFile`.
 - `~/.config/git` lies in the session root and is or passes through a symlink, as for a session started in `~/.config`.

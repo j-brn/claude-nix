@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::hold;
 use crate::jail::RUN_KEPT;
-use crate::mounts::{Mounts, reserved_paths};
+use crate::mounts::{GIT_CONFIG, Mounts, Purpose, reserved_paths};
 
 // The kernel follows no more in one path.
 const MAX_LINKS: u32 = 40;
@@ -91,7 +91,7 @@ pub(crate) fn git_root(
             ))
         });
 
-    refuse_root(config, role, &git_root, home, task_root);
+    refuse_root(config, Purpose::Session, role, &git_root, home, task_root);
 
     if role == "child" && git_root != cwd {
         fatal(&format!(
@@ -104,10 +104,11 @@ pub(crate) fn git_root(
 }
 
 /// Refuses a root that would give the jail the home directory, the projects directory, other tasks,
-/// the records of the jobs or a state directory that `reserved-paths` lists, or that holds a part of
-/// the way to one.
+/// the records of the jobs or a path that `reserved_paths` names, or that holds a part of the way to
+/// one. A session may start in `~/.config/git` and in a directory that holds it or a part of the way.
 pub(crate) fn refuse_root(
     config: &Config,
+    purpose: Purpose,
     role: &str,
     git_root: &Path,
     home: &Path,
@@ -147,20 +148,31 @@ pub(crate) fn refuse_root(
     }
 
     // The meta orchestrator starts in its task directory.
-    let state = reserved_paths()
-        .filter(|path| path.starts_with(".local/state/") && (role != "meta" || *path != task::ROOT))
-        .map(|path| home.join(path))
-        .find(|dir| {
-            git_root.starts_with(resolved(dir))
-                || way_to(dir).0.iter().any(|path| path.starts_with(git_root))
+    let reserved = reserved_paths(purpose)
+        .filter(|path| role != "meta" || *path != task::ROOT)
+        .find(|path| {
+            let dir = home.join(path);
+
+            if purpose == Purpose::Session && *path == GIT_CONFIG {
+                let dir = resolved(&dir);
+
+                git_root != dir && git_root.starts_with(dir)
+            } else {
+                overlaps(git_root, &dir)
+            }
         });
 
-    if let Some(dir) = state {
+    if let Some(path) = reserved {
         fatal(&format!(
-            "refusing to launch from {git_root:?}, since it is, contains or lies below {dir:?}, \
-             which the jail must not write."
+            "refusing to launch from {git_root:?}, since it is, contains or lies below {:?}.",
+            home.join(path)
         ));
     }
+}
+
+/// Whether the real path `path` is or lies below `dir`, or holds a part of the way to it.
+pub(crate) fn overlaps(path: &Path, dir: &Path) -> bool {
+    path.starts_with(resolved(dir)) || way_to(dir).0.iter().any(|part| part.starts_with(path))
 }
 
 /// Refuses a launch whose jail could read or replace the phrase that tells the real unlock screen

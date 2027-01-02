@@ -10,6 +10,10 @@ A job reaches the forwarded MCP ports, so it can read all the [GitLab token](git
 
 Containers a job starts survive `jail-job stop`.
 
+A job started below `~/.config`, outside `~/.config/git`, can write the configuration of other host programs there, such as systemd user units.
+
+The [launch checks](sessions.md#what-the-launch-checks-miss) of a job have the same limits as those of a session.
+
 A job can make a `.git` in a repository root that has none, also after its session has ended, as a session can.
 
 Stopping `claude-egress` removes the egress filter from running jobs too.

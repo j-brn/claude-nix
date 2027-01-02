@@ -2,7 +2,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use crate::fixture::{Launch, NOT_A_REPOSITORY, checked, numbers, property};
+use crate::fixture::{Launch, NOT_A_REPOSITORY, Target, checked, numbers, property};
+use crate::job;
 
 #[test]
 fn refuses_an_extra_path_through_a_symlink() {
@@ -155,6 +156,75 @@ fn refuses_an_extra_path_at_a_path_the_jail_binds() {
         "{:?}",
         f.run_argv()
     );
+}
+
+#[test]
+fn refuses_an_extra_path_that_overlaps_the_target_of_a_reserved_path() {
+    for (link, target, entry, in_session) in [
+        (
+            ".local/state/claude-gh",
+            Target::Dir("data/gh"),
+            "data/gh",
+            true,
+        ),
+        (
+            ".local/state/claude-gh",
+            Target::Dir("data/gh"),
+            "data/gh/x",
+            true,
+        ),
+        (
+            ".local/state/claude-gh",
+            Target::Dir("data/gh"),
+            "data",
+            true,
+        ),
+        (".nix-profile", Target::Dir("data/profile"), "data", true),
+        (".config/git", Target::Dir("data/git"), "data", false),
+        (".config/git", Target::Dir("data/git"), "data/git", false),
+        (
+            ".config/git/config",
+            Target::File("data/gitconfig"),
+            "data",
+            false,
+        ),
+        (
+            ".config/git/config",
+            Target::RelativeFile("../../data/gitconfig"),
+            "data",
+            false,
+        ),
+        (".gitconfig", Target::File("data/gitconfig"), "data", false),
+        (
+            ".gitconfig",
+            Target::Missing("data/gitconfig"),
+            "data",
+            false,
+        ),
+        (".claude-mem", Target::Dir("data/memory"), "data", false),
+    ] {
+        let refusal = |f: &Launch| bind_refusal(&f.home.join(entry), &f.home.join(link));
+        let mut f = Launch::new();
+
+        f.link(link, target);
+        f.config["extraBindPaths"] = serde_json::json!([entry]);
+
+        if in_session {
+            f.assert_refused(&refusal(&f));
+        } else {
+            assert_eq!(f.run(), (Some(7), String::new()), "{}", f.read("stderr"));
+        }
+
+        let mut job = job::Fixture::new();
+
+        job.launch.link(link, target);
+        job.launch.config["extraBindPaths"] = serde_json::json!([entry]);
+        job.assert_fails(
+            refusal(&job.launch)
+                .trim_start_matches("Fatal: ")
+                .trim_end(),
+        );
+    }
 }
 
 #[test]

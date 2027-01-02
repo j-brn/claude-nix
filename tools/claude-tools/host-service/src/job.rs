@@ -41,8 +41,8 @@ pub const SESSION_PREFIX: &str = "claude-jail-";
 /// The limit for [`states`] where the caller needs no shorter one.
 pub const STATES_TIMEOUT: Duration = Duration::from_secs(10);
 
-// The memory that later sessions read, relative to HOME.
-const CLAUDE_MEM: &str = ".claude-mem";
+/// The memory that later sessions read, relative to HOME.
+pub const CLAUDE_MEM: &str = ".claude-mem";
 const MAX_RECORD: u64 = 16 * 1024;
 const MAX_SHOW: usize = 1024 * 1024;
 

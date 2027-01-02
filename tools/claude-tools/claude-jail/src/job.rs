@@ -20,7 +20,7 @@ use crate::gpu::gpu_nodes;
 use crate::held::hold;
 use crate::jail::{Jail, TICK, main_pid};
 use crate::launch::{require_egress, runtime_dir};
-use crate::mounts::Mounts;
+use crate::mounts::{Mounts, Purpose};
 use crate::root::{refuse_bound_phrase, refuse_bound_runtime, refuse_root};
 
 // The payload itself gives up when it has no route after 10 seconds.
@@ -190,7 +190,7 @@ fn mounts(config: &Config, record: &Record, home: &Path) -> Mounts {
         ));
     };
 
-    refuse_root(config, "", root, home, task_root.as_deref());
+    refuse_root(config, Purpose::Job, "", root, home, task_root.as_deref());
 
     if !cwd.starts_with(root) || hold(cwd).is_none() {
         fail(&format!(

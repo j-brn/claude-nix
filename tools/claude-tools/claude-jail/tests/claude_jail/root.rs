@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use crate::fixture::{Launch, NOT_A_REPOSITORY, checked, property, without_projects_dir};
+use crate::fixture::{Launch, NOT_A_REPOSITORY, Target, checked, property, without_projects_dir};
 
 const HOME_FATAL: &str =
     "Fatal: refusing to launch from HOME, since this would expose everything.\n";
@@ -301,6 +301,60 @@ fn launches_from_another_state_directory() {
     }
 }
 
+#[test]
+fn refuses_a_root_that_overlaps_a_reserved_path_except_around_the_git_configuration() {
+    let git = Some((".config/git", Target::Dir("dots/git")));
+
+    for (link, root, reserved) in [
+        (None, ".claude", Some(".claude")),
+        (None, ".claude/skills", Some(".claude")),
+        (
+            Some((".claude", Target::Dir("dots/claude"))),
+            "dots",
+            Some(".claude"),
+        ),
+        (None, ".cache/x", Some(".cache")),
+        (None, ".local/state/nix", Some(".local/state/nix")),
+        (
+            Some((".nix-profile", Target::Dir("profile"))),
+            "profile",
+            Some(".nix-profile"),
+        ),
+        (None, ".config/git/hooks", Some(".config/git")),
+        (git, "dots/git/hooks", Some(".config/git")),
+        (git, "dots/git", None),
+        (git, "dots", None),
+        (
+            Some((".config/git/config", Target::File("dots/gitconfig"))),
+            "dots",
+            None,
+        ),
+        (
+            Some((".gitconfig", Target::File("dots/gitconfig"))),
+            "dots",
+            None,
+        ),
+        (None, ".config/git", None),
+        (None, ".config", None),
+        (None, ".config/other", None),
+        (None, ".claude-mem", None),
+    ] {
+        let mut f = Launch::new();
+
+        f.cwd = f.home.join(root);
+        fs::create_dir_all(&f.cwd).unwrap();
+
+        if let Some((link, target)) = link {
+            f.link(link, target);
+        }
+
+        match reserved {
+            Some(reserved) => f.assert_refused(&state_refusal(&f.cwd, &f.home.join(reserved))),
+            None => f.assert_root(&f.cwd, NOT_A_REPOSITORY),
+        }
+    }
+}
+
 fn move_behind_a_link(dir: &Path, to: &Path) {
     fs::rename(dir, to).unwrap();
     symlink(to, dir).unwrap();
@@ -309,7 +363,7 @@ fn move_behind_a_link(dir: &Path, to: &Path) {
 fn state_refusal(root: &Path, dir: &Path) -> String {
     format!(
         "{NOT_A_REPOSITORY}Fatal: refusing to launch from {root:?}, since it is, contains or lies \
-         below {dir:?}, which the jail must not write.\n"
+         below {dir:?}.\n"
     )
 }
 

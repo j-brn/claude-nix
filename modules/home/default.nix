@@ -401,7 +401,7 @@ in {
       extraBindPaths = mkOption {
         type = types.listOf (types.addCheck (types.strMatching "[A-Za-z0-9._/-]+") isNormalized);
         default = [ ];
-        description = "Directories relative to the home directory that the jail can write, created when missing; the launcher refuses an entry that passes through a symlink, is not a directory, or overlaps the projects directory, `~/.local/state/claude-task`, `~/.local/state/claude-job` or a path the jail binds itself, such as `~/.cache`, `~/.claude` or `~/.config/git`. A job gets them too, except `~/.claude-mem`.";
+        description = "Directories relative to the home directory that the jail can write, created when missing; the launcher refuses an entry that passes through a symlink, is not a directory, or overlaps the projects directory, `~/.local/state/claude-task`, `~/.local/state/claude-job` or a path the jail binds itself, such as `~/.cache`, `~/.claude` or `~/.config/git`. A job gets them too, except `~/.claude-mem`, and is refused when an entry overlaps the target of a symlink at `~/.claude-mem`, `~/.config/git`, `~/.config/git/config` or `~/.gitconfig`.";
       };
     };
 

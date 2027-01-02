@@ -19,9 +19,13 @@ A session can plant a guarded file that makes later launches in that repository 
 
 ## Your host git configuration
 
-When `~/.config/git` is a symlink to a directory a jail can write, such as one in a dotfiles repository you start a session in or in `claude.jail.extraBindPaths`, that session can change the configuration host git uses, although the jail's mount at `~/.config/git` is read-only. A session that can write `~/.config` or that repository can also point `~/.config/git` elsewhere, and the next jail then gets that target read-only. A launch is refused for such a symlink only when `~/.config/git` itself lies in the session root.
+When `~/.config/git` is a symlink to a directory a jail can write, such as one in a dotfiles repository you start a session in or in `claude.jail.extraBindPaths`, that session can change the configuration host git uses, although the jail's mount at `~/.config/git` is read-only. A session that can write `~/.config` or that repository can also point `~/.config/git` elsewhere, and the next jail then gets that target read-only. A launch is refused for such a symlink only when `~/.config/git` itself lies in the session root or the root lies below the target. A symlink at `~/.config/git/config` or `~/.gitconfig` carries the same risk: a session that can write its target can change the configuration, and no launch check refuses that.
 
-A session started in `~/.config` can write the other host configuration there. When `~/.config/git` does not exist, it can create it and so choose the configuration that host git uses. No launch check refuses that.
+A session started in `~/.config` can write the other host configuration there, including files that make host programs run commands, such as systemd user units and the configuration of your shell, window manager or direnv. When `~/.config/git` does not exist, it can create it and so choose the configuration that host git uses. No launch check refuses that.
+
+A session cannot start below `~/.config/git`, such as in `~/.config/git/hooks`. A job has no read-only mount of `~/.config/git`, so [more is refused for it](../jobs.md#what-a-job-gets).
+
+The launch checks do not look at what your git configuration names with `include.path` or `core.hooksPath`, nor at other symlinks inside `~/.config/git`, such as one at `hooks`.
 
 ## Commits and child sessions
 

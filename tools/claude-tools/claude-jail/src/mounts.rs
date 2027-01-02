@@ -13,16 +13,35 @@ use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::{Access, Kind, guard, hold, identify, open_path};
 use crate::repository::{git_entries, whole_git};
-use crate::root::job_root;
+use crate::root::{job_root, overlaps};
 use crate::task_binds::TaskBinds;
 
 const IMAGE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The paths below home that no jail may get, as `reserved-paths` lists them.
-pub(crate) fn reserved_paths() -> impl Iterator<Item = &'static str> {
+/// The directory below home with the configuration that git on the host reads.
+pub(crate) const GIT_CONFIG: &str = ".config/git";
+
+/// What a jail is for. A job lacks the read-only mounts that a session has below home, and has no use
+/// for the memory of the sessions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Session,
+    Job,
+}
+
+/// The paths below home that no jail may get, as `reserved-paths` lists them, and those that only a
+/// job may not get.
+pub(crate) fn reserved_paths(purpose: Purpose) -> impl Iterator<Item = &'static str> {
+    // Git on the host reads both files, and each alone may be a link, such as into a dotfiles repository.
+    let job: &[_] = match purpose {
+        Purpose::Session => &[],
+        Purpose::Job => &[job::CLAUDE_MEM, ".config/git/config", ".gitconfig"],
+    };
+
     include_str!("reserved-paths")
         .lines()
         .filter(|line| !line.is_empty())
+        .chain(job.iter().copied())
 }
 
 /// The paths the jail's unit binds, and the held file behind each checked one.
@@ -127,7 +146,7 @@ impl Mounts {
             .map(String::as_str)
             .filter(|entry| job::gets_extra(entry))
             .collect();
-        let extra = extra_binds(&entries, home, task_root, projects.as_deref());
+        let extra = extra_binds(Purpose::Job, &entries, home, task_root, projects.as_deref());
 
         Self {
             bind: [
@@ -192,7 +211,7 @@ fn mounts(home: &Path, git_root: &Path, warn: bool) -> (Vec<(PathBuf, PathBuf)>,
 // Each may be a symlink, and another jail may be able to write a directory on the way, as when
 // dotfiles are a repository. So the file it leads to is held.
 fn home_entries(home: &Path, git_root: &Path) -> Vec<(PathBuf, File)> {
-    [".nix-profile", ".config/git"]
+    [".nix-profile", GIT_CONFIG]
         .map(|name| home.join(name))
         .into_iter()
         .filter(|path| path.exists())
@@ -284,7 +303,7 @@ fn held_binds(
         .chain(claude_entries(home))
         .collect();
     let entries: Vec<&str> = config.extra_bind_paths.iter().map(String::as_str).collect();
-    let extra = extra_binds(&entries, home, task_root, projects);
+    let extra = extra_binds(Purpose::Session, &entries, home, task_root, projects);
     let tagged = |access| move |(path, file)| (path, file, access);
 
     guarded
@@ -324,6 +343,7 @@ fn claude_entries(home: &Path) -> Vec<(PathBuf, File, Access)> {
 }
 
 fn extra_binds(
+    purpose: Purpose,
     entries: &[&str],
     home: &Path,
     task_root: Option<&Path>,
@@ -338,7 +358,7 @@ fn extra_binds(
     let jobs = job_root(home);
 
     for entry in entries {
-        if let Some(reserved) = reserved_paths().find(|reserved| {
+        if let Some(reserved) = reserved_paths(purpose).find(|reserved| {
             Path::new(entry).starts_with(reserved) || Path::new(reserved).starts_with(entry)
         }) {
             refuse(&home.join(entry), &home.join(reserved));
@@ -367,6 +387,15 @@ fn extra_binds(
                 })
             {
                 refuse(&path, other);
+            }
+
+            // A session may get the directory that `~/.config/git` links to.
+            if let Some(reserved) = reserved_paths(purpose)
+                .filter(|reserved| purpose == Purpose::Job || *reserved != GIT_CONFIG)
+                .map(|reserved| home.join(reserved))
+                .find(|reserved| real.as_ref().is_none_or(|real| overlaps(real, reserved)))
+            {
+                refuse(&path, &reserved);
             }
 
             (path, file)
@@ -406,7 +435,10 @@ mod tests {
     #[test]
     fn the_task_root_and_the_job_root_are_reserved() {
         for root in [task::ROOT, job::ROOT] {
-            assert!(reserved_paths().any(|path| path == root), "{root}");
+            assert!(
+                reserved_paths(Purpose::Session).any(|path| path == root),
+                "{root}"
+            );
         }
     }
 
