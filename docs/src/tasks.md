@@ -18,6 +18,18 @@ For permission dialogs and restarts in a child session, see [Away runs](away.md#
 
 See [the security limits of cross-repository tasks](security/tasks.md).
 
+## The `view` state and nudges
+
+A nudge is the `continue` that the meta session types into an idle child session.
+
+A child shows `view` in the meta task's strip, panel and `task-status` while it displays an agent's transcript or Claude Code's agents screen (Left on an empty prompt) instead of its own session. The meta session does not type into it then, so a nudge is refused. Another state, such as `prompt` or `waiting`, may show instead of `view`.
+
+Nudges need [the profile](profile.md) (`homeModules.profile`), whose mod reports the view. Without it every nudge is refused.
+
+Once the agents screen was opened in a child, it is not nudged until its session restarts, and an agent's transcript opened there no longer shows `view`.
+
+A child session can influence this state, see [the security limits](security/tasks.md#the-view-file).
+
 ## Worktrees
 
 Child sessions of several tasks can work in one repository at once, each in a git worktree of its task, `.claude/worktrees/<task>`. The launch prompt names the other tasks that run there.

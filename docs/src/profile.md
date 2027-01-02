@@ -92,6 +92,7 @@ The sources of the third-party skills are pinned in the flake; [`profile/skills.
 | Away retry | Starts a stopped [away run](away.md) or child session again. |
 | Message time | Puts the time in front of each answer on the screen. Transcripts, `claude -p` output and your own messages get none. |
 | Graphify update | Rebuilds the code graph in the background at session start. |
+| Task session | At session start, also after resume, clear and compact, records which task a session belongs to, for the [usage statistics](usage-report.md#statistics). It writes an empty file `~/.claude/task-sessions/<task id>/<session id>`, and such files are deleted once older than 60 days. |
 | Agent state | Lists a task session's running subagents and background commands. |
 | Impeccable hook, on `editor` and `engineer` | Runs the impeccable design engine after an edit. |
 
@@ -112,6 +113,7 @@ The profile sets, among others:
 
 - The plugins `claude-mem` (memory across sessions) and `code-review`, both pinned by the flake. `~/.claude-mem` is writable in the jail.
 - The mod `claude-router`, which applies the model and effort of each agent.
+- The mod `claude-agent-view`, which tells the meta task's launcher whether a child shows its main session or an agent's transcript, see [The `view` state and nudges](tasks.md#the-view-state-and-nudges).
 - The Context7 MCP server, a remote service for library documentation, and a headless Playwright MCP server for the design agents.
 - Language servers for Rust, Nix, Java, Kotlin, TypeScript and JavaScript, Go, PHP, Python and Bash.
 - [`graphify`](commands.md#tools-in-the-jail), and `graphify-out/` in git's ignore list where `programs.git.enable` is on.

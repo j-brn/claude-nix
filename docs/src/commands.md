@@ -7,6 +7,7 @@
 | `claude` | Starts Claude Code in the jail. See [Sessions](sessions.md). |
 | `claude-meta` | Starts a task across several repositories, as `claude-meta [<task> [<repo>...]]`. `--from <handoff>` plans from a handoff, `--list` lists tasks and `--clear` deletes finished ones. Needs `claude.task.enable`, which the profile sets. See [Cross-repository tasks](tasks.md). |
 | `claude-attach` | Lists the running sessions and jobs, also over SSH, and attaches to the number you enter. Takes `[<word>]` or `<task> <session>`. See [below](#claude-attach). |
+| `claude-paste-image send <host>` | Run on the machine you sit at, for a session you reach over SSH. It stores the image of your clipboard on `<host>` and puts its path into your local clipboard. See [below](#claude-paste-image). |
 
 ### claude-attach
 
@@ -15,6 +16,19 @@ The list also holds the jobs of all repositories. A job's number follows its log
 `<word>` narrows the list. It is the start of a repository, task or job name, or a task id or socket pid. A single running session or job opens at once.
 
 `prompt` marks a session where a host prompt waits. `working` and `idle` are guesses.
+
+### claude-paste-image
+
+Run `claude-paste-image send <host>` by hand or from a hotkey on the machine you sit at, then paste the path as text into the session. [Pasting images](sessions.md#pasting-images) describes the stored images.
+
+It needs all of these:
+
+- claude-nix on both machines
+- a `claude` started once on `<host>`
+- an SSH login to `<host>` that asks for nothing (`BatchMode`)
+- Wayland on the machine you sit at, since it reads the clipboard with `wl-paste`
+
+`<host>` is a host name or an alias of `~/.ssh/config`. It cannot be `user@host`, a host with a port or an IPv6 address; put those into the SSH configuration. `send` [trusts that host with the image](security/sessions.md#pasting-images).
 
 ## Gateway
 

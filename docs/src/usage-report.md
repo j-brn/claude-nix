@@ -56,15 +56,19 @@ The limits come from an undocumented endpoint. After an HTTP 429 the timer and F
 claude-gateway stats [today|7d|30d|all] [--by account|model|project]
 ```
 
-This prints the token statistics, of 7 days by default. Without `--by` there is a table for each of the three, cut to the 25 lines with the most tokens; one more line sums up the rest.
+This prints the token statistics, of 7 days by default. Without `--by` there is a table for each of the three, over all machines. When the range has task sums, a fourth table, `Tasks of this machine`, follows. Without `--by`, each table is cut to the 25 lines with the most tokens; one more line sums up the rest.
 
-Only calls through the gateway count. Days are in UTC, and sums are by account, model and project. A project is named after the session's directory under `~/.claude/projects`, which spells out its path, and a session can influence it.
+Only calls through the gateway count. Days are in UTC. Sums are by account, model and project, and also per meta task, subagents included. A SessionStart hook of [the profile](profile.md#hooks) records which task a session belongs to. `stats.txt` lists the tasks of this machine. A task's name is kept after the task's directory is gone.
+
+A project is named after the session's directory under `~/.claude/projects`, which spells out its path, and a session can influence it.
 
 Costs are estimates at API prices:
 
-- Cache writes count at the 1-hour price, so an estimate is rather too high.
+- Claude models and those of the [Hetzner preset](gateway.md#hetzner-preset) have prices.
+- Cache writes of Claude models count at the 1-hour price, so their estimate is rather too high.
+- Hetzner's list prices in EUR (`lib/hetzner.nix`) count as dollars without conversion, and its cache writes cost the input price. The estimate is therefore too low in dollars whenever a euro is worth more than a dollar.
+- Days counted before the Hetzner models had prices may have no Hetzner cost.
 - Tokens of unknown kind count at the input price.
-- Only Claude models have prices.
 - `?` means no known price.
 - `>=` means a part has no known price and is not included.
 

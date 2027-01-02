@@ -16,6 +16,10 @@ A launch records only the path of the brief, so the brief can still change after
 
 The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, or under a push approval the git relay, which checks a push's host, path, branch and count and refuses other logins. The question about a push shows the remote's name, not its URL.
 
+## The `view` file
+
+A child session writes the `view` file that says whether an agent's transcript is open (see [the `view` state](../tasks.md#the-view-state-and-nudges)), and controls the screen on which the launcher looks for the agents screen. It can so get a nudge refused, or `continue` typed into another view of itself.
+
 ## Sessions that share a repository
 
 Child sessions of one repository, also of different tasks, can all write the whole repository and its `.git`, so each can change the branches, worktrees and files of the others. Only instructions and one [guard hook](guard-hooks.md) keep them apart.

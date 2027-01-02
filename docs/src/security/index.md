@@ -29,12 +29,12 @@ The pages of this chapter list, area by area, what the jail and the services aro
 | [Persistence and host tools](host-tools.md) | what stays after a session, host tools, `agent-sweep`, Nix daemon, GPU |
 | [Host prompts](host-prompts.md) | approved host commands, what a prompt shows and how it takes an answer |
 | [Away runs](away.md) | push and command approvals given ahead |
-| [Sessions and the host shell](sessions.md) | session lifetime and the F9 shell |
+| [Sessions and the host shell](sessions.md) | session lifetime, the F9 shell and pasting images |
 | [Jobs](jobs.md) | `jail-job` |
 | [Cross-repository tasks](tasks.md) | `claude-meta` and child sessions |
 | [Guard hooks](guard-hooks.md) | what the hooks do not catch |
 | [Gateway and model routing](gateway.md) | `claude-gateway`, logins, sandbox of its units |
-| [Usage report and service](usage.md) | the reports sessions can read, the reset offer, faked data, the usage service |
+| [Usage report and service](usage.md) | the reports sessions can read, the reset offer, faked data, links under `~/.claude`, the usage service |
 | [GitLab MCP server](gitlab.md) | the token's reach and the port |
 | [GitHub CLI](github.md) | `gh` in sessions |
 | [Memory sync](memory-sync.md) | synced memories and the hub |

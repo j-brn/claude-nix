@@ -19,6 +19,7 @@ To survive an SSH logout, logind's `KillUserProcesses` must be off, as it is by 
 | F10 | In `claude-meta`, shows or hides the task panel. |
 | F11 | In `claude-meta`, returns from a child session. |
 | F12 | In `claude-meta`, steps through the child sessions. |
+| Ctrl+V | In Claude's pane, attaches the image in this machine's clipboard. See [Pasting images](#pasting-images). |
 
 ## Host shell
 
@@ -27,6 +28,17 @@ F9 opens a host shell, which is not jailed, below Claude. F9 then switches betwe
 The shell starts in the launch directory with your shell configuration. Opening it can therefore already run code the jail left there, see [Sessions and the host shell](security/sessions.md#the-f9-shell). If that directory was moved or replaced by a symlink, the shell starts in your home directory and says so.
 
 Under 100 columns, one of Claude and the shell fills the window. A click selects a pane.
+
+## Pasting images
+
+Ctrl+V in Claude's pane attaches the image in this machine's Wayland clipboard, also in `claude-meta` and in a child session's view. The host stores the image and the session gets its path, so the clipboard stays out of the jail. Over SSH, use [`claude-paste-image send`](commands.md#claude-paste-image).
+
+- A clipboard without an image is pasted as usual. One that holds both text and an image gives the image.
+- If the clipboard takes longer than 0.7 s to hand over the image, nothing is pasted. Press Ctrl+V again.
+- Images can be PNG, JPEG, GIF or WebP, up to 16 MiB.
+- Images are in `~/.local/state/claude-paste`. The first new image or session launch after 24 hours deletes them.
+
+Every session's jail can read a stored image; see [the limits of pasting images](security/sessions.md#pasting-images).
 
 ## Host prompts
 
@@ -39,7 +51,7 @@ A `claude` or `claude-meta` gets no tmux of its own in these cases:
 - `CLAUDE_PROMPT=dialog` is set, or `claude.jail.promptMode = "dialog"`.
 - stdin, stdout or stderr is not a terminal.
 
-It then ends with its terminal, is not listed, has no F6, F7, F8 or F9 and does not show the notice of the reset offer. Child sessions always run in the task's tmux.
+It then ends with its terminal, is not listed, has no F6, F7, F8 or F9, takes no image with Ctrl+V and does not show the notice of the reset offer. Child sessions always run in the task's tmux.
 
 ## When a start is refused
 

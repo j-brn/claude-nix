@@ -30,6 +30,8 @@ A name is 1 to 32 of `a-z`, `0-9` and `-`, not starting with `-`. The command is
 | `claude.jail.env` and `passEnv` | the gateway key |
 | the GPU, when the session has it | programs found only through `~/.nix-profile` |
 
+A job also lacks `~/.local/state/claude-paste`, so the path of a [pasted image](sessions.md#pasting-images) does not work in a `jail-job` command. Copy the image into the repository first.
+
 An `LD_*` variable of `passEnv` is always empty in a job. Put such a value into the command itself, for example `LD_LIBRARY_PATH=… python train.py`.
 
 ## End

@@ -64,7 +64,9 @@ The limits of this confinement:
 
 Below `/run`, the gateway and the watch unit see only `/run/systemd/resolve`, the gateway also its Hetzner key file and the watch unit also the tmux socket directories.
 
-The push token, the review relay's token (`claude.review.tokenFile`) and the GitHub token (`claude.gh.tokenFile`) are also masked by path. A token file outside `/run` that is created or replaced while the gateway runs may become readable to it.
+The review relay's token (`claude.review.tokenFile`) and the GitHub token (`claude.gh.tokenFile`) are also masked by path in all three units, the push token in the gateway and watch units. A token file outside `/run` that is created or replaced while the gateway runs may become readable to it.
+
+The statistics unit sees `~/.claude/task-sessions` and all of `~/.local/state/claude-task` read-only, so the plans, briefs, reports and handoffs of every task are in the view of a unit that holds the push token. The program reads only names in the first and only the top-level symlinks in the second. The launcher sockets `<task>.sock` also lie in `~/.local/state/claude-task`. The statistics unit may not open unix sockets, so it cannot talk to a launcher. It can also be led elsewhere by [links under `~/.claude`](usage.md#links-under-claude).
 
 If `/etc/resolv.conf` links to another directory below `/run`, such as `/run/NetworkManager`, the gateway and the watch unit cannot resolve names. The statistics unit has the same limit; without name resolution it cannot push.
 

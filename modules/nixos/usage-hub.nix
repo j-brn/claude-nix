@@ -29,8 +29,9 @@ in {
       type = types.str;
       default = "127.0.0.1";
       description = ''
-        IP address of the Prometheus metrics, which need no token and show account emails and project
-        names, so only Prometheus should be able to reach it. Write an IPv6 address without brackets.
+        IP address of the Prometheus metrics, which need no token and show account emails, machine,
+        project and task names, and task ids, so only Prometheus should be able to reach it. Write an
+        IPv6 address without brackets.
       '';
     };
 

@@ -1,11 +1,12 @@
 # Sessions and the host shell
 
-[Sessions](../sessions.md) describes the terminal, the keys and the host shell.
+[Sessions](../sessions.md) describes the terminal, the keys, the host shell and [pasting images](../sessions.md#pasting-images).
 
 ## What to do
 
 - Trust a shell only after you pressed F9 and see both labels.
 - Run nothing in the F9 shell that must not be interrupted.
+- Use `claude-paste-image send <host>` only with a host you trust with the image.
 
 ## Session lifetime
 
@@ -31,3 +32,10 @@ While no shell is open, Claude's pane has no label, so Claude can draw a shell a
 ## Function keys on slow links
 
 The jail's tmux has `escape-time 0`, so on a slow link a function key that arrives in parts can be typed as text into the active pane, also the host shell. An outer tmux of yours with `escape-time 0` can cause the same.
+
+## Pasting images
+
+- Every session's jail can read an image that Ctrl+V or `claude-paste-image` stored, until the first new image or session launch after 24 hours deletes it. That includes an image, or part of one, that was read but not pasted because the 0.7 s ran out.
+- Whatever makes the terminal send Ctrl+V to Claude's pane triggers the read of the clipboard's image.
+- When a local and an SSH terminal are attached to the same meta session, Ctrl+V over SSH can read the clipboard of the local machine. The reason is that a child's view keeps the environment of the terminal that attached last, also after that terminal left and when the view is opened again, until another terminal attaches.
+- tmux holds the keys typed after Ctrl+V for up to about 0.7 s and then gives them to whatever the terminal shows. The limit is below the quiet second of a host prompt, so a held Enter does not approve one.

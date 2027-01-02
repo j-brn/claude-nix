@@ -13,6 +13,8 @@ This page covers [`gh` in sessions](../github.md), which is off unless you set `
 
 The jail never holds the token. The user service `claude-gh` on the host adds it to requests that arrive on a socket. Sessions see the directory of the socket read-only, and only your user can open it. Web pages in a jailed browser cannot reach a socket.
 
+With `claude.gateway.stats.enable`, a [link under `~/.claude`](usage.md#links-under-claude) can bring the token file into the view of the statistics unit; the token is exposed only when that unit is compromised as well.
+
 What it does with a request depends on the host the request names:
 
 - `api.github.com` and `uploads.github.com`: it passes on GET, HEAD, POST, PUT, PATCH and DELETE, and puts the token in place of whatever the session sent.

@@ -34,7 +34,7 @@ claude-nix.nixosModules.default
 ## Layout
 
 - `modules/`: the Home Manager and NixOS modules.
-- `profile/`: instructions, agents, skills, hooks, settings and model routing.
+- `profile/`: instructions, agents, skills, hooks, mods, settings and model routing.
 - `pkgs/`: the package derivations, among them the build of the book.
 - `lib/`: values the modules share: the network constants, the Hetzner models and their prices, the prompt timeout, the masked secret paths and the `tokenHashes` option of the services.
 - `tools/`: the Rust tools, shell scripts and tmux configurations.
