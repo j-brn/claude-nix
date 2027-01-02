@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process;
 use std::time::{Duration, Instant};
 
+use host_service::window_size;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::termios::{FlushArg, tcflush};
@@ -24,7 +25,6 @@ use super::field::Field;
 use super::input::{EscKey, QUIET, SETTLE_MS};
 use super::paint::paint;
 use super::program::{CLOSE_WAIT_MS, REPORTS_OFF, REPORTS_ON, TICK_MS, converse};
-use super::tty::window_size;
 use super::unlock_frames::{DENIED, ENDED, FIELD_ENDED};
 use super::wire::{DENY, EXPIRED, Question, STARTED, UNLOCK, UNLOCKED, remaining};
 use crate::unlock::{UnlockExit, UnlockRun};

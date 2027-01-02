@@ -115,7 +115,7 @@ pub(crate) fn pick(config: &Config, word: Option<&str>) -> Result<(), String> {
     }
 
     loop {
-        let (width, _) = host_prompt::window_size(io::stdout().as_fd());
+        let (width, _) = host_service::window_size(io::stdout().as_fd());
 
         print!("{}", found.text(width.into()));
 

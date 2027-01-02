@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{env, process, str};
 
+use host_service::window_size;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::termios::{FlushArg, SetArg, tcflush, tcgetattr, tcsetattr};
@@ -17,7 +18,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::input::{Act, Input, SETTLE_MS, View};
 use super::paint::paint;
-use super::tty::{raw_mode, window_size};
+use super::tty::raw_mode;
 use super::unlock_screen::ask_to_unlock;
 use super::wire::{EXPIRED, Question, parse, read_frame, remaining};
 

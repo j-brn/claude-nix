@@ -111,7 +111,7 @@ fn write(text: &str) -> io::Result<()> {
 
 // The columns a line can fill without the cursor leaving its row.
 fn width() -> usize {
-    let (columns, _) = host_prompt::window_size(io::stdout().as_fd());
+    let (columns, _) = host_service::window_size(io::stdout().as_fd());
 
     usize::from(columns).checked_sub(1).unwrap_or(usize::MAX)
 }

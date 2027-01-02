@@ -7,6 +7,15 @@ pub fn printable(text: &[u8]) -> bool {
     text.iter().all(|b| (b' '..=b'~').contains(b))
 }
 
+/// Whether `text` is a UUID in its usual form, in either case.
+pub fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 /// `text` in rows of at most `width` characters, broken at spaces and inside a word only when it
 /// is wider than a row.
 pub fn wrap_words(text: &str, width: usize) -> String {
@@ -61,6 +70,21 @@ pub fn json_string(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_uuid_takes_only_the_usual_form() {
+        assert!(is_uuid("01234567-89ab-cdef-0123-456789ABCDEF"));
+
+        for text in [
+            "",
+            "0123456789abcdef0123456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdeg",
+            "01234567-89ab-cdef-0123-456789abcdef0",
+            "0123456-789ab-cdef-0123-456789abcdef",
+        ] {
+            assert!(!is_uuid(text), "{text}");
+        }
+    }
 
     #[test]
     fn json_string_escapes_like_python_json_dumps() {

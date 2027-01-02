@@ -20,7 +20,18 @@ pub fn wait(
     deadline: Instant,
     limit: usize,
 ) -> Option<(ExitStatus, Vec<u8>)> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped());
+    wait_fed(command, Stdio::null(), deadline, limit)
+}
+
+/// Like [`wait`], with `stdin` for the command to read. Nothing writes to it meanwhile, so it has to
+/// be a file that holds the whole input.
+pub fn wait_fed(
+    command: &mut Command,
+    stdin: impl Into<Stdio>,
+    deadline: Instant,
+    limit: usize,
+) -> Option<(ExitStatus, Vec<u8>)> {
+    command.stdin(stdin).stdout(Stdio::piped());
     // SAFETY: the closure runs between fork and exec and only calls close_range.
     unsafe {
         command.pre_exec(|| {
@@ -150,7 +161,8 @@ pub fn close_inherited() {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, File};
+    use std::io::Write;
     use std::path::Path;
 
     use super::*;
@@ -203,6 +215,29 @@ mod tests {
 
         found.sort();
         assert_eq!(found, keeps.map(|(binary, _)| binary));
+    }
+
+    #[test]
+    fn wait_fed_gives_the_command_its_input() {
+        let (mut input, path) = {
+            let path = env::temp_dir().join(test_support::unique("host-service-input"));
+
+            (File::create_new(&path).unwrap(), path)
+        };
+
+        input.write_all(&[b'x'; 200_000]).unwrap();
+
+        let (status, out) = wait_fed(
+            Command::new(test_support::bash()).args(["-c", "wc -c"]),
+            File::open(&path).unwrap(),
+            Instant::now() + Duration::from_secs(30),
+            100,
+        )
+        .unwrap();
+
+        fs::remove_file(&path).unwrap();
+        assert!(status.success());
+        assert_eq!(out, b"200000\n");
     }
 
     #[test]

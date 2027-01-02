@@ -15,5 +15,5 @@ pub use locks::{pane_lock, pane_wait_lock, prompt_dir, session_wait_lock};
 pub use phrase::read_phrase;
 pub use prompt::{Prompt, UNLOCK_TITLE};
 pub use silence::{Silence, Snapshot};
-pub use terminal::{MARK, prompt_subcommand, window_size};
+pub use terminal::{MARK, prompt_subcommand};
 pub use unlock::{UnlockExit, try_unlock};

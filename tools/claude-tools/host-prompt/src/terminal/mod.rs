@@ -20,5 +20,4 @@ pub(crate) use display::Terminal;
 pub use program::prompt_subcommand;
 pub use render::MARK;
 pub(crate) use session::Asked;
-pub use tty::window_size;
 pub(crate) use wire::{DENY, STARTED, UNLOCK, UNLOCKED, option};
