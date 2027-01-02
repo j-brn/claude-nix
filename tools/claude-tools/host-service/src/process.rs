@@ -179,6 +179,10 @@ mod tests {
             ("claude-task/src/bin/task-status.rs", "runs in the jail"),
             ("design-review-server/src/main.rs", "runs in a container"),
             ("gateway-stats/src/main.rs", "starts no program"),
+            (
+                "github-mcp-filter/src/bin/claude-github.rs",
+                "runs in the jail",
+            ),
             ("host-exec/src/bin/host-run.rs", "runs in the jail"),
             ("host-exec/src/bin/jail-job.rs", "runs in the jail"),
             ("human-review-proxy/src/main.rs", "runs in a container"),

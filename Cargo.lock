@@ -553,6 +553,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "github-mcp-filter"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "host-service",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "test-support",
+ "tokio",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

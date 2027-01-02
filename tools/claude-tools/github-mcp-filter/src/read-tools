@@ -1,0 +1,9 @@
+issue_read
+list_issues
+search_issues
+pull_request_read
+list_pull_requests
+search_pull_requests
+actions_list
+actions_get
+get_job_logs
