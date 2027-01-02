@@ -1,6 +1,6 @@
 //! What the host services of the claude-tools share: sockets, child processes, the reply format,
 //! text checks, the boot clock, the private tmux session, paths a jail can swap, arguments, jobs,
-//! prompt files, task names and the size of a terminal.
+//! prompt files and task names.
 
 mod arguments;
 mod ascii;
