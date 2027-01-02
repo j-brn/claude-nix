@@ -61,5 +61,6 @@ A session or job is refused in these cases:
 - The root of the session, its repository or else the launch directory, is or contains your home directory or [`claude.projectsDir`](reference/home-manager.md#claudeprojectsdir).
 - That root is, contains or lies below the records of tasks, `~/.local/state/claude-task`. Only the meta orchestrator starts there, in the directory of its task.
 - That root is, contains or lies below the [records of jobs](jobs.md#records-and-logs), `~/.local/state/claude-job`.
+- That root is, contains or lies below a state directory of the host services, such as `~/.local/state/claude-gh` or `~/.local/state/claude-gateway`.
 - Its jail could read the [phrase file](unlocking.md#typing-the-password-on-the-approval-screen) of `claude.jail.unlockPhraseFile`.
 - `~/.config/git` lies in the session root and is or passes through a symlink, as for a session started in `~/.config`.

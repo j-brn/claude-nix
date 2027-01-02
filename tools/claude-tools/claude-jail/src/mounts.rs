@@ -18,7 +18,8 @@ use crate::task_binds::TaskBinds;
 
 const IMAGE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-fn reserved_paths() -> impl Iterator<Item = &'static str> {
+/// The paths below home that no jail may get, as `reserved-paths` lists them.
+pub(crate) fn reserved_paths() -> impl Iterator<Item = &'static str> {
     include_str!("reserved-paths")
         .lines()
         .filter(|line| !line.is_empty())

@@ -455,6 +455,26 @@ fn refuses_before_the_unit_starts() {
 }
 
 #[test]
+fn refuses_a_root_in_a_state_directory_of_a_host_service() {
+    let mut f = Fixture::new();
+    let gh = f.launch.home.join(".local/state/claude-gh");
+
+    fs::create_dir(&gh).unwrap();
+
+    let meta = fs::metadata(&gh).unwrap();
+
+    f.record.root = gh.to_str().unwrap().into();
+    f.record.cwd.clone_from(&f.record.root);
+    (f.record.dev, f.record.ino) = (meta.dev(), meta.ino());
+    f.record.git = false;
+    f.assert_fails(&format!(
+        "refusing to launch from {gh:?}, since it is, contains or lies below {gh:?}, which the \
+         jail must not write."
+    ));
+    assert!(f.launch.run_argv().is_empty());
+}
+
+#[test]
 fn refuses_a_root_that_holds_the_phrase_file() {
     let mut f = Fixture::new();
     let file = f.launch.repo.join("phrase");

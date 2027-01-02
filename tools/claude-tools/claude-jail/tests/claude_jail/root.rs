@@ -209,6 +209,111 @@ fn refuses_a_root_that_overlaps_the_job_root() {
 }
 
 #[test]
+fn refuses_a_root_in_a_state_directory_of_a_host_service() {
+    for link in [None, Some(".local/state"), Some(".local/state/claude-gh")] {
+        for below in ["", "deep"] {
+            let mut f = Launch::new();
+            let gh = f.home.join(".local/state/claude-gh");
+
+            fs::create_dir_all(gh.join("deep")).unwrap();
+
+            if let Some(link) = link {
+                move_behind_a_link(&f.home.join(link), &f.base.join("disk"));
+            }
+
+            f.cwd = fs::canonicalize(gh.join(below)).unwrap();
+            f.assert_refused(&state_refusal(&f.cwd, &gh));
+        }
+    }
+}
+
+#[test]
+fn refuses_a_root_that_holds_a_part_of_the_way_to_a_state_directory() {
+    let mut f = Launch::new();
+    let local = f.home.join(".local");
+
+    move_behind_a_link(&local.join("state"), &f.base.join("disk"));
+    f.cwd.clone_from(&local);
+    f.assert_refused(&state_refusal(&local, &local.join("state/claude-task")));
+
+    let mut f = Launch::new();
+    let gh = f.home.join(".local/state/claude-gh");
+    let disk = f.base.join("disk");
+
+    fs::create_dir(&gh).unwrap();
+    fs::create_dir(&disk).unwrap();
+    move_behind_a_link(&gh, &disk.join("gh"));
+    f.cwd.clone_from(&disk);
+    f.assert_refused(&state_refusal(&disk, &gh));
+}
+
+#[test]
+fn a_state_link_that_does_not_resolve_refuses_only_a_root_that_holds_its_target() {
+    for (link, state) in [
+        (".local/state", ".local/state/claude-task"),
+        (".local/state/claude-gh", ".local/state/claude-gh"),
+    ] {
+        let mut f = Launch::new();
+        let (link, disk) = (f.home.join(link), f.base.join("disk"));
+
+        // The fixture creates only the first of the two.
+        let _ = fs::remove_dir_all(&link);
+        fs::create_dir(&disk).unwrap();
+        symlink(disk.join("missing"), &link).unwrap();
+        f.cwd.clone_from(&disk);
+        f.assert_refused(&state_refusal(&disk, &f.home.join(state)));
+
+        f.cwd.clone_from(&f.repo);
+        f.assert_root(&f.repo, "");
+    }
+}
+
+#[test]
+fn refuses_a_meta_root_that_holds_another_state_directory() {
+    let mut f = Launch::new();
+    let gh = f.home.join(".local/state/claude-gh");
+    let task = f.task.join("t");
+
+    fs::create_dir(task.join("gh")).unwrap();
+    symlink(task.join("gh"), &gh).unwrap();
+    f.cwd.clone_from(&task);
+    f.set("CLAUDE_HOST_EXEC", Some("off"));
+    f.set("CLAUDE_TASK_ROLE", Some("meta"));
+    f.assert_refused(
+        state_refusal(&task, &gh)
+            .strip_prefix(NOT_A_REPOSITORY)
+            .unwrap(),
+    );
+}
+
+#[test]
+fn launches_from_another_state_directory() {
+    for dir in [
+        ".local/state/claude-gh-notes",
+        ".local/state/other",
+        ".config/git",
+    ] {
+        let mut f = Launch::new();
+
+        f.cwd = f.home.join(dir);
+        fs::create_dir_all(&f.cwd).unwrap();
+        f.assert_root(&f.cwd, NOT_A_REPOSITORY);
+    }
+}
+
+fn move_behind_a_link(dir: &Path, to: &Path) {
+    fs::rename(dir, to).unwrap();
+    symlink(to, dir).unwrap();
+}
+
+fn state_refusal(root: &Path, dir: &Path) -> String {
+    format!(
+        "{NOT_A_REPOSITORY}Fatal: refusing to launch from {root:?}, since it is, contains or lies \
+         below {dir:?}, which the jail must not write.\n"
+    )
+}
+
+#[test]
 fn refuses_a_root_that_holds_the_projects_dir() {
     let fatal = |root: &Path, projects_dir: &Path| {
         format!(

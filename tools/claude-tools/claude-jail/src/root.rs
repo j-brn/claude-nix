@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::exit::fatal;
 use crate::held::hold;
 use crate::jail::RUN_KEPT;
-use crate::mounts::Mounts;
+use crate::mounts::{Mounts, reserved_paths};
 
 // The kernel follows no more in one path.
 const MAX_LINKS: u32 = 40;
@@ -103,8 +103,9 @@ pub(crate) fn git_root(
     (git_root, root)
 }
 
-/// Refuses a root that would give the jail the home directory, the projects directory, other tasks
-/// or the records of the jobs.
+/// Refuses a root that would give the jail the home directory, the projects directory, other tasks,
+/// the records of the jobs or a state directory that `reserved-paths` lists, or that holds a part of
+/// the way to one.
 pub(crate) fn refuse_root(
     config: &Config,
     role: &str,
@@ -144,6 +145,22 @@ pub(crate) fn refuse_root(
              root {jobs:?}."
         ));
     }
+
+    // The meta orchestrator starts in its task directory.
+    let state = reserved_paths()
+        .filter(|path| path.starts_with(".local/state/") && (role != "meta" || *path != task::ROOT))
+        .map(|path| home.join(path))
+        .find(|dir| {
+            git_root.starts_with(resolved(dir))
+                || way_to(dir).0.iter().any(|path| path.starts_with(git_root))
+        });
+
+    if let Some(dir) = state {
+        fatal(&format!(
+            "refusing to launch from {git_root:?}, since it is, contains or lies below {dir:?}, \
+             which the jail must not write."
+        ));
+    }
 }
 
 /// Refuses a launch whose jail could read or replace the phrase that tells the real unlock screen
@@ -157,12 +174,15 @@ pub(crate) fn refuse_bound_phrase(
     let Some(file) = config.unlock_phrase_file.as_deref().map(Path::new) else {
         return;
     };
-    let way = way_to(file).unwrap_or_else(|link| {
+    let (way, unresolved) = way_to(file);
+
+    if let Some(link) = unresolved {
         fatal(&format!(
             "refusing to launch, since the symlink {link:?} on the way to the phrase file \
              {file:?} does not resolve."
-        ))
-    });
+        ));
+    }
+
     let mut bound = bind
         .iter()
         .flat_map(|(source, target)| [source.as_path(), target])
@@ -222,15 +242,16 @@ fn overlapping(runtime: &Path, mounts: &Mounts) -> Option<PathBuf> {
 }
 
 /// The real place of each directory and symlink on the way to `file` and of the file itself, since a
-/// jail that can write one could lead the way elsewhere, or the symlink that does not resolve.
-fn way_to(file: &Path) -> Result<Vec<PathBuf>, PathBuf> {
+/// jail that can write one could lead the way elsewhere, and the first symlink that does not resolve.
+/// The way goes on through such a symlink, since a jail could create what it names.
+fn way_to(file: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
     let (mut at, mut rest) = (PathBuf::from("/"), file.to_path_buf());
-    let (mut way, mut links) = (Vec::new(), 0);
+    let (mut way, mut links, mut unresolved) = (Vec::new(), 0, None);
 
     loop {
         let mut parts = rest.components();
         let Some(part) = parts.next() else {
-            return Ok(way);
+            return (way, unresolved);
         };
         let mut after = parts.as_path().to_path_buf();
 
@@ -242,8 +263,12 @@ fn way_to(file: &Path) -> Result<Vec<PathBuf>, PathBuf> {
                 if let Ok(target) = fs::read_link(&at) {
                     links += 1;
 
-                    if links > MAX_LINKS || fs::metadata(&at).is_err() {
-                        return Err(at);
+                    if unresolved.is_none() && (links > MAX_LINKS || fs::metadata(&at).is_err()) {
+                        unresolved = Some(at.clone());
+                    }
+
+                    if links > MAX_LINKS {
+                        return (way, unresolved);
                     }
 
                     at.pop();
