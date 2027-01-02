@@ -61,7 +61,10 @@ fn a_table_sums_its_window_by_name() {
         line(&today, "total"),
         ["total", "1,234,577", "2", "3", "4", "5", "2", ">=4.94"]
     );
-    assert!(today.contains("upper bound"));
+    assert!(today.contains(
+        "Cache writes of Claude models are priced at the 1-hour price, so their estimate is an \
+         upper bound.\n"
+    ));
     assert!(!today.contains("one@example.com"));
 
     for (window, calls) in [("today", "2"), ("7d", "3"), ("30d", "4"), ("all", "5")] {

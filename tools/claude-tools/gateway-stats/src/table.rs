@@ -234,7 +234,8 @@ pub fn text(usage: &UsageDir, window: Window, by: Option<Group>, now: Int53) -> 
     }
 
     text.push_str(
-        "Cache writes are priced at the 1-hour price, so the estimate is an upper bound.\n",
+        "Cache writes of Claude models are priced at the 1-hour price, so their estimate is an upper \
+         bound.\n",
     );
     text.push_str("?: no known price. >=: a part has no known price and is not included.\n\n");
     text.push_str(&freshness(usage)?);
