@@ -299,9 +299,13 @@ fn serve_upstream(listener: UnixListener, keys: Arc<AtomicU32>) {
     });
 }
 
-// The text of a grant for the next ten minutes, with one entry.
+// The text of an away grant for the next ten minutes, with one entry.
 pub(crate) fn granting(entry: &str) -> String {
-    format!("{}\n{entry}\n", boottime().as_secs() + 600)
+    granting_in("away", entry)
+}
+
+pub(crate) fn granting_in(mode: &str, entries: &str) -> String {
+    format!("{} {mode}\n{entries}\n", boottime().as_secs() + 600)
 }
 
 pub(crate) fn write_grant(file: &Path, grant: &str) {

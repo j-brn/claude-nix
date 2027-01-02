@@ -107,7 +107,7 @@ fn locked_agent_answers_at_once_and_starts_no_unlock_under_a_push_grant() {
         });
 
         f.set_keys(&[0]);
-        fs::write(file.unwrap(), "1\n").unwrap();
+        fs::write(file.unwrap(), "1 away\n").unwrap();
 
         let mut conn = f.send_listing();
 
@@ -135,7 +135,7 @@ fn push_grant_ends_a_running_wait_before_its_screen_opens() {
 
             file = Some(with_push_grant(command, sockets));
         });
-        let grant = || fs::write(file.as_ref().unwrap(), "1\n").unwrap();
+        let grant = || fs::write(file.as_ref().unwrap(), "1 away\n").unwrap();
         let mut conn = if screen {
             list_during_a_question(&f, grant)
         } else {
@@ -171,7 +171,7 @@ fn push_grant_takes_down_the_screen_of_a_running_wait() {
     let mut conn = f.send_listing();
     let (mut screen, _) = f.tmux.question();
 
-    fs::write(file.unwrap(), "1\n").unwrap();
+    fs::write(file.unwrap(), "1 away\n").unwrap();
     request_ended(&mut screen);
     assert!(is_answered(&conn, Duration::from_secs(5)));
     assert_eq!(read_reply(&mut conn), listing(0));

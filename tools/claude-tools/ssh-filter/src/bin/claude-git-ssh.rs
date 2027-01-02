@@ -3,10 +3,16 @@
 //! ssh the relay ran. When the relay declines or cannot be reached it runs `ssh` from `PATH` with
 //! the same arguments.
 //!
-//! `claude-git-ssh --push-grant request <minutes> (<host> <path> <branch> <pushes>)...` asks the
-//! user to approve pushes in advance, and `--push-grant revoke` ends that. Exit status: 0 approved
-//! or revoked, 1 denied, 2 malformed or not possible from this session, 3 undecided. 1 also stands
-//! for a grant that exists already, was revoked meanwhile or cannot be written or revoked.
+//! `claude-git-ssh --push-grant attended|away <minutes> (<host> <path> <branch> <pushes>|new)...`
+//! asks the user to approve pushes in advance, where `new` stands for one push that creates the
+//! branch, and `--push-grant revoke` ends that. With `away` every other push is refused. With
+//! `attended` a push to a repository that is not listed or has no push left prompts. A push to a
+//! repository with a push left that no such entry covers, such as one to another branch, a used-up
+//! branch or a tag, is refused with the way to ask.
+//!
+//! Exit status: 0 approved or revoked, 1 denied, 2 malformed or not possible from this session, 3
+//! undecided. 1 also stands for an `away` grant that exists already, and for a grant that was
+//! revoked meanwhile or cannot be written or revoked.
 
 use std::env;
 use std::ffi::OsString;

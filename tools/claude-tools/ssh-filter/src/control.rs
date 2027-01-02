@@ -7,7 +7,7 @@ use std::time::Instant;
 use host_prompt::Answer;
 
 use crate::filter::{Decision, NO_WRAP};
-use crate::grant::{Grants, Request};
+use crate::grant::{Grants, Mode, Request};
 use crate::relay::{Relay, left};
 
 const DENIED: i32 = 1;
@@ -31,15 +31,20 @@ impl Relay {
             return self.revoke(grants);
         }
 
-        match Request::parse(args, &self.filter.hosts) {
+        match Request::parse(
+            args,
+            &self.filter.hosts,
+            grants.is_of_jail(&self.filter.unit),
+        ) {
             Some(request) => self.grant(conn, grants, request),
             None => {
                 self.filter.note("grant", "-", "-", Decision::Refused);
 
                 (
                     MALFORMED,
-                    "expected request <minutes> (<host> <path> <branch> <pushes>)... or revoke, \
-                     with 1 to 1440 minutes, known hosts, at most 8 branches and 1 to 9 pushes each"
+                    "expected attended|away <minutes> (<host> <path> <branch> <pushes>|new)... or \
+                     revoke, with 1 to 1440 minutes, known hosts, at most 8 entries, 1 to 9 pushes \
+                     each, and new only outside a task"
                         .into(),
                 )
             }
@@ -82,8 +87,8 @@ impl Relay {
         let before = *self.revokes();
         let detail = request.to_string();
 
-        // The user may be away then, so no question may come up.
-        if grants.is_present() {
+        // No question may come up while the user is away.
+        if self.filter.is_away() {
             self.filter.note("grant", &detail, "-", Decision::Refused);
 
             return (DENIED, EXISTS.into());
@@ -134,9 +139,9 @@ impl Relay {
     }
 }
 
-// Under the lock of the revokes, so only one of two requests at once can find no grant.
+// Under the lock of the revokes, so no other request can grant for a user who is away in between.
 fn write(conn: &UnixStream, grants: &Grants, request: Request) -> (Decision, i32, String) {
-    if grants.is_present() {
+    if grants.mode() == Some(Mode::Away) {
         return (Decision::Refused, DENIED, EXISTS.into());
     }
 

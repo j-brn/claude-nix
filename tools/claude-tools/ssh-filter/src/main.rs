@@ -95,8 +95,11 @@ struct Cli {
     /// The jail's ssh config, which the relay passes to ssh as `-F`.
     #[arg(long, requires = "relay", value_parser = PathBufValueParser::new().try_map(absolute))]
     ssh_config: Option<PathBuf>,
-    /// The file with the pushes approved in advance. While it exists, the relay serves those, and
-    /// every other push and login is refused without a prompt.
+    /// The file with the pushes approved in advance, which the relay serves. When it says that the
+    /// user is away, or cannot be read, every other push and login is refused without a prompt.
+    /// Otherwise those prompt, except that a push to a repository with a push left that no entry
+    /// covers, such as one to another branch, a used-up branch or a tag, is refused with the way to
+    /// ask.
     #[arg(long, value_parser = PathBufValueParser::new().try_map(absolute))]
     push_grant: Option<PathBuf>,
     /// The session may ask for that approval and revoke it. The file goes at start and at the end.

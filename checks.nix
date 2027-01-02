@@ -386,7 +386,8 @@ in
       fail() { echo "$1" >&2; cat granted-log relayed prompted >&2; exit 1; }
       left() { tail -n 1 "$grant"; }
       branch=$(git -C src symbolic-ref --short HEAD)
-      grant=$base/grants/task-1230-0547
+      # Named after the unit, since the sessions of a task may create no branch.
+      grant=$base/grants/claude-jail-granted
       # Its yes comes from a zenity, which needs a display.
       export DISPLAY=:0
       ${rust.claude-tools}/bin/ssh-filter --relay "$sockets/granted" --ssh "$base/ssh" --ssh-config "$base/ssh_config" \
@@ -403,7 +404,7 @@ in
       export CLAUDE_SSH_FETCH_SOCK=$sockets/granted
       : >relayed
       : >prompted
-      "$GIT_SSH_COMMAND" --push-grant request 10 git.example.com r.git "$branch" 2 || fail "the request was not approved"
+      "$GIT_SSH_COMMAND" --push-grant away 10 git.example.com r.git "$branch" 2 || fail "the request was not approved"
       [[ $(left) == "git.example.com r.git $branch 2" ]] || fail "the grant differs from the request"
 
       git -C copy -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m two
@@ -426,6 +427,22 @@ in
       "$GIT_SSH_COMMAND" --push-grant revoke || fail "the revoke failed"
       if git -C copy push -q origin HEAD:refs/heads/other; then fail "the push after the revoke succeeded"; fi
       [[ $(<prompted) == "git@git.example.com git-receive-pack 'r.git'" ]] || fail "the push after the revoke did not take the ssh on PATH"
+
+      : >prompted
+      "$GIT_SSH_COMMAND" --push-grant attended 10 git.example.com r.git fresh new || fail "the attended request was not approved"
+      git -C copy push -q origin HEAD:refs/heads/fresh || fail "the push that creates a branch failed"
+      [[ $(git -C r.git rev-parse fresh) == $(git -C copy rev-parse HEAD) ]] || fail "the created branch did not arrive"
+      [[ $(left) == "git.example.com r.git fresh 0" ]] || fail "the push that creates a branch was not counted"
+
+      "$GIT_SSH_COMMAND" --push-grant attended 10 git.example.com r.git other new || fail "the attended grant was not replaced"
+      if git -C copy push -q origin HEAD:refs/heads/other 2>said; then fail "a new entry approved the push to an existing branch"; fi
+      grep -q "^not approved ahead: .*; repeat with CLAUDE_SSH_FETCH_SOCK= to ask the user$" said \
+        || fail "the push to an existing branch says: $(<said)"
+      [[ $(git -C r.git rev-parse other) == "$head" && $(left) == *" new" ]] || fail "the push to an existing branch arrived or counted"
+      [[ ! -s prompted ]] || fail "a push to a listed repository took the ssh on PATH"
+
+      if CLAUDE_SSH_FETCH_SOCK="" git -C copy push -q origin HEAD:refs/heads/other; then fail "the repeated push succeeded"; fi
+      [[ $(<prompted) == "git@git.example.com git-receive-pack 'r.git'" ]] || fail "the repeated push did not take the ssh on PATH"
 
       kill "$filter" "$granted" "$agent"
       touch -- "$out"

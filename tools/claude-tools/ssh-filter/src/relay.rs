@@ -23,6 +23,7 @@ use nix::sys::socket::{MsgFlags, recv};
 use nix::unistd::{getpid, getppid};
 
 use crate::filter::{Decision, Filter, REQUEST_IDENTITIES, clean};
+use crate::grant::Mode;
 
 const MAX_REQUEST: usize = 16 << 10;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -325,19 +326,25 @@ impl Server for Relay {
         let answered = match remote.service {
             Service::Read => self
                 .read(&conn, &remote, stdio.map(Stdio::from))
-                .map(|status| (status, "")),
+                .map(|status| (status, String::new())),
             Service::Push => {
-                let Some(grants) = self.filter.grants.as_ref().filter(|g| g.is_present()) else {
+                let grant = self.filter.grants.as_ref().and_then(|grants| {
+                    let mode = grants.mode()?;
+
+                    (mode == Mode::Away || grants.has_push(&remote.known, remote.path))
+                        .then_some((grants, mode))
+                });
+                let Some((grants, mode)) = grant else {
                     self.refuse(&conn, args);
                     return;
                 };
 
-                self.push(&conn, &remote, grants, stdio)
+                self.push(&conn, &remote, grants, mode, stdio)
             }
         };
 
         if let Some((status, said)) = answered {
-            answer(&conn, status, said);
+            answer(&conn, status, &said);
         }
     }
 

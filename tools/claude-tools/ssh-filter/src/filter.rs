@@ -14,7 +14,7 @@ use host_service::{Server, boottime, gone};
 use sha2::{Digest, Sha256};
 
 use crate::agent::{Kind, announces_forwarding, classify, login_name, sign_request};
-use crate::grant::Grants;
+use crate::grant::{Grants, Mode};
 use crate::peer;
 use crate::unlock::Screen;
 use crate::unlocking::Unlocking;
@@ -100,9 +100,9 @@ impl Filter {
         );
     }
 
-    /// Whether pushes were approved in advance, for a user who is away and answers no prompt.
+    /// Whether the user is away and answers no prompt.
     pub(crate) fn is_away(&self) -> bool {
-        self.grants.as_ref().is_some_and(Grants::is_present)
+        self.grants.as_ref().and_then(Grants::mode) == Some(Mode::Away)
     }
 
     fn refuse(&self, mut conn: &UnixStream, kind: &str, detail: &str) {

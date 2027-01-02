@@ -19,24 +19,88 @@ const MAX_PUSHES: u64 = 9;
 const MAX_MINUTES: u64 = 24 * 60;
 const INDENT: &str = "\n  ";
 
+/// What happens to a push or login that is not approved in advance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// The user is at the machine and is asked.
+    Attended,
+    /// The user answers no prompt, so it is refused.
+    Away,
+}
+
+impl Mode {
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "attended" => Some(Self::Attended),
+            "away" => Some(Self::Away),
+            _ => None,
+        }
+    }
+}
+
+impl Display for Mode {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Attended => "attended",
+            Self::Away => "away",
+        })
+    }
+}
+
+/// The pushes an entry still approves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// One push that creates the branch.
+    New,
+    /// This many pushes to the existing branch. A used [`Left::New`] leaves 0.
+    Updates(u64),
+}
+
+impl Left {
+    fn parse(text: &str) -> Option<Self> {
+        if text == "new" {
+            return Some(Self::New);
+        }
+
+        number(text).filter(|&n| n <= MAX_PUSHES).map(Self::Updates)
+    }
+
+    fn after_push(self, creates: bool) -> Option<Self> {
+        match self {
+            Self::New => creates.then_some(Self::Updates(0)),
+            Self::Updates(n) if !creates => n.checked_sub(1).map(Self::Updates),
+            Self::Updates(_) => None,
+        }
+    }
+}
+
+impl Display for Left {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Self::New => f.write_str("new"),
+            Self::Updates(n) => write!(f, "{n}"),
+        }
+    }
+}
+
 /// The pushes to one branch of a repository, whose host is named as in the known hosts.
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
     host: String,
     path: String,
     branch: String,
-    pushes: u64,
+    left: Left,
 }
 
 impl Entry {
-    fn parse([host, path, branch, pushes]: [&str; 4]) -> Option<Self> {
-        let pushes = number(pushes).filter(|&n| n <= MAX_PUSHES)?;
+    fn parse([host, path, branch, left]: [&str; 4]) -> Option<Self> {
+        let left = Left::parse(left)?;
 
         (is_path(path) && is_branch(branch)).then(|| Self {
             host: host.into(),
             path: path.into(),
             branch: branch.into(),
-            pushes,
+            left,
         })
     }
 
@@ -50,10 +114,14 @@ impl Entry {
             host,
             path,
             branch,
-            pushes,
+            left,
         } = self;
-        let es = if *pushes == 1 { "" } else { "es" };
-        let entry = format!("{pushes} push{es}: {host} {path} {branch}");
+        let pushes = match left {
+            Left::New => "1 push that creates the branch".into(),
+            Left::Updates(1) => "1 push".into(),
+            Left::Updates(n) => format!("{n} pushes"),
+        };
+        let entry = format!("{pushes}: {host} {path} {branch}");
 
         wrap_words(&entry, ROW + 1 - INDENT.len()).replace('\n', INDENT)
     }
@@ -65,27 +133,34 @@ impl Display for Entry {
             host,
             path,
             branch,
-            pushes,
+            left,
         } = self;
 
-        write!(f, "{host} {path} {branch} {pushes}")
+        write!(f, "{host} {path} {branch} {left}")
     }
 }
 
 /// What a session asks the user to approve.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Request {
+    mode: Mode,
     minutes: u64,
     entries: Vec<Entry>,
 }
 
 impl Request {
-    /// The request in `args`, `request <minutes> (<host> <path> <branch> <pushes>)...`, or `None`
-    /// when it breaks a limit, repeats a branch or names a host that is not in `hosts`.
-    pub(crate) fn parse(args: &[&str], hosts: &[(Vec<u8>, String)]) -> Option<Self> {
-        let ["request", minutes, fields @ ..] = args else {
+    /// The request in `args`, `attended|away <minutes> (<host> <path> <branch> <pushes>|new)...`,
+    /// or `None` when it breaks a limit, repeats a branch with two numbers or two `new`, names a
+    /// host that is not in `hosts` or has a `new` without `allows_new`.
+    pub(crate) fn parse(
+        args: &[&str],
+        hosts: &[(Vec<u8>, String)],
+        allows_new: bool,
+    ) -> Option<Self> {
+        let [mode, minutes, fields @ ..] = args else {
             return None;
         };
+        let mode = Mode::parse(mode)?;
         let minutes = number(minutes).filter(|n| (1..=MAX_MINUTES).contains(n))?;
         let (fields, []) = fields.as_chunks() else {
             return None;
@@ -100,14 +175,22 @@ impl Request {
             .map(|&fields| Entry::parse(fields))
             .collect::<Option<_>>()?;
         let valid = entries.iter().enumerate().all(|(i, entry)| {
-            entry.pushes > 0
+            let is_new = entry.left == Left::New;
+
+            entry.left != Left::Updates(0)
+                && (allows_new || !is_new)
                 && hosts.iter().any(|(_, name)| *name == entry.host)
-                && !entries[..i]
-                    .iter()
-                    .any(|other| other.is_for(&entry.host, &entry.path, &entry.branch))
+                && !entries[..i].iter().any(|other| {
+                    other.is_for(&entry.host, &entry.path, &entry.branch)
+                        && (other.left == Left::New) == is_new
+                })
         });
 
-        valid.then_some(Self { minutes, entries })
+        valid.then_some(Self {
+            mode,
+            minutes,
+            entries,
+        })
     }
 
     /// Whether it asks for no push, so there is nothing to ask the user.
@@ -118,7 +201,7 @@ impl Request {
 
 impl Display for Request {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        write!(f, "{}min", self.minutes)?;
+        write!(f, "{} {}min", self.mode, self.minutes)?;
 
         for entry in &self.entries {
             write!(f, " {entry}")?;
@@ -128,16 +211,19 @@ impl Display for Request {
     }
 }
 
-/// What the file holds: the deadline in seconds since boot, then the entries, one per line.
+/// What the file holds: the deadline in seconds since boot and the mode, then the entries, one per
+/// line.
 struct Grant {
     deadline: u64,
+    mode: Mode,
     entries: Vec<Entry>,
 }
 
 impl Grant {
     fn parse(text: &str) -> Option<Self> {
         let mut lines = text.lines();
-        let deadline = number(lines.next()?)?;
+        let (deadline, mode) = lines.next()?.split_once(' ')?;
+        let (deadline, mode) = (number(deadline)?, Mode::parse(mode)?);
         let entries = lines
             .map(|line| {
                 let fields: Vec<&str> = line.split(' ').collect();
@@ -146,13 +232,17 @@ impl Grant {
             })
             .collect::<Option<_>>()?;
 
-        Some(Self { deadline, entries })
+        Some(Self {
+            deadline,
+            mode,
+            entries,
+        })
     }
 }
 
 impl Display for Grant {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        writeln!(f, "{}", self.deadline)?;
+        writeln!(f, "{} {}", self.deadline, self.mode)?;
 
         for entry in &self.entries {
             writeln!(f, "{entry}")?;
@@ -173,9 +263,31 @@ impl Grants {
         Self { file }
     }
 
-    /// Whether there is a grant in any state: expired, used up and unreadable ones count.
-    pub(crate) fn is_present(&self) -> bool {
-        !matches!(fs::symlink_metadata(&self.file), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    /// The mode of the grant, also of one that is expired or used up, or `None` without a grant.
+    /// One that is unreadable or malformed counts as [`Mode::Away`].
+    pub(crate) fn mode(&self) -> Option<Mode> {
+        if let Ok(text) = fs::read_to_string(&self.file) {
+            return Some(Grant::parse(&text).map_or(Mode::Away, |grant| grant.mode));
+        }
+
+        match fs::symlink_metadata(&self.file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            _ => Some(Mode::Away),
+        }
+    }
+
+    /// Whether the grant is that of the jail `unit` alone, not of a task.
+    pub(crate) fn is_of_jail(&self, unit: &str) -> bool {
+        self.file.file_name().is_some_and(|name| name == unit)
+    }
+
+    /// Whether the grant has a push left to any branch of the repository `path` on `host`.
+    pub(crate) fn has_push(&self, host: &str, path: &str) -> bool {
+        self.current().is_ok_and(|grant| {
+            grant.entries.iter().any(|entry| {
+                entry.host == host && entry.path == path && entry.left != Left::Updates(0)
+            })
+        })
     }
 
     /// Checks that the grant names a branch of the repository `path` on `host`, with or without a
@@ -193,22 +305,39 @@ impl Grants {
             .ok_or_else(|| io::Error::other("the grant does not name the repository"))
     }
 
-    /// Counts one push to `branch` of the repository `path` on `host`. The push is approved only
-    /// when this succeeds, and the lower count is in the file by then.
+    /// Counts one push to `branch` of the repository `path` on `host`, which `creates` the branch or
+    /// updates it. The push is approved only when this succeeds, and the lower count is in the file
+    /// by then.
     ///
     /// # Errors
     ///
     /// Fails when the grant has no such push left or the count cannot be written.
-    pub(crate) fn use_push(&self, host: &str, path: &str, branch: &str) -> io::Result<()> {
+    pub(crate) fn use_push(
+        &self,
+        host: &str,
+        path: &str,
+        branch: &str,
+        creates: bool,
+    ) -> io::Result<()> {
         let _lock = self.lock()?;
         let mut grant = self.current()?;
-        let entry = grant
+
+        grant
             .entries
             .iter_mut()
-            .find(|entry| entry.is_for(host, path, branch) && entry.pushes > 0)
-            .ok_or_else(|| io::Error::other("no push left for this branch"))?;
+            .filter(|entry| entry.is_for(host, path, branch))
+            .find_map(|entry| {
+                entry.left = entry.left.after_push(creates)?;
 
-        entry.pushes -= 1;
+                Some(())
+            })
+            .ok_or_else(|| {
+                io::Error::other(if creates {
+                    "no push left that creates this branch"
+                } else {
+                    "no push left for this branch"
+                })
+            })?;
 
         self.replace(&grant)
     }
@@ -216,11 +345,12 @@ impl Grants {
     /// The question whether to approve `request`, for the scope or, when that is the jail `unit`,
     /// for the jail in `git_root`.
     pub(crate) fn question(&self, request: &Request, unit: &str, git_root: &str) -> String {
-        let scope = self.file.file_name().unwrap_or_default().to_string_lossy();
-        let who = if scope == unit {
+        let who = if self.is_of_jail(unit) {
             format!("Claude jail {unit} in {git_root} asks")
         } else {
-            format!("Claude task {scope} and its child sessions ask")
+            let task = self.file.file_name().unwrap_or_default().to_string_lossy();
+
+            format!("Claude task {task} and its child sessions ask")
         };
         let sentence = format!(
             "{who} to push for {} min without another prompt:",
@@ -230,6 +360,13 @@ impl Grants {
 
         rows.extend(request.entries.iter().map(Entry::rows));
         rows.push("The host cannot tell a force push from a fast-forward.".into());
+        rows.push(
+            match request.mode {
+                Mode::Attended => "Everything else still asks.",
+                Mode::Away => "Everything else is refused until /back.",
+            }
+            .into(),
+        );
 
         rows.join("\n")
     }
@@ -244,6 +381,7 @@ impl Grants {
 
         self.replace(&Grant {
             deadline: boottime().as_secs() + request.minutes * 60,
+            mode: request.mode,
             entries: request.entries,
         })
     }
@@ -357,9 +495,12 @@ mod tests {
         }
 
         fn approves_nothing(&self) -> bool {
-            self.grants.is_present()
+            !self.grants.has_push(HOST, "o/r.git")
                 && self.grants.covers(HOST, "o/r.git").is_err()
-                && self.grants.use_push(HOST, "o/r.git", "main").is_err()
+                && self
+                    .grants
+                    .use_push(HOST, "o/r.git", "main", false)
+                    .is_err()
         }
     }
 
@@ -374,11 +515,11 @@ mod tests {
         let hosts = [HOST, "git.example.com", &"h".repeat(ROW), &"h".repeat(75)]
             .map(|name| (Vec::new(), name.to_owned()));
 
-        Request::parse(args, &hosts)
+        Request::parse(args, &hosts, true)
     }
 
     fn request(entries: &[&str]) -> Option<Request> {
-        parse(&[&["request", "1440"], entries].concat())
+        parse(&[&["away", "1440"], entries].concat())
     }
 
     #[test]
@@ -390,24 +531,62 @@ mod tests {
             (HOST, "/o/r.git", "main"),
             (HOST, "o/r.git", "next"),
         ] {
-            assert!(f.grants.use_push(host, path, branch).is_err());
+            assert!(f.grants.use_push(host, path, branch, false).is_err());
         }
         assert!(f.grants.covers("git.example.com", "o/r.git").is_err());
         assert!(f.grants.covers(HOST, "/o/r.git").is_err());
 
         for left in [1, 0] {
-            f.grants.use_push(HOST, "o/r.git", "main").unwrap();
+            f.grants.use_push(HOST, "o/r.git", "main", false).unwrap();
             assert!(
                 f.text()
                     .ends_with(&format!("\n{HOST} o/r.git main {left}\n"))
             );
         }
 
-        let e = f.grants.use_push(HOST, "o/r.git", "main").unwrap_err();
+        let e = f
+            .grants
+            .use_push(HOST, "o/r.git", "main", false)
+            .unwrap_err();
 
         assert_eq!(e.to_string(), "no push left for this branch");
         // A dry run still passes.
         assert!(f.grants.covers(HOST, "o/r.git").is_ok());
+        assert!(!f.grants.has_push(HOST, "o/r.git"));
+    }
+
+    #[test]
+    fn a_new_entry_approves_one_creation_and_a_number_only_updates() {
+        let f = Fixture::new();
+        let main = [HOST, "o/r.git", "main"];
+        let use_push = |creates| f.grants.use_push(HOST, "o/r.git", "main", creates);
+
+        f.grants
+            .write(request(&[&main[..], &["new"], &main, &["1"]].concat()).unwrap())
+            .unwrap();
+
+        use_push(true).unwrap();
+        assert!(
+            f.text()
+                .ends_with(&format!("\n{HOST} o/r.git main 0\n{HOST} o/r.git main 1\n"))
+        );
+        assert_eq!(
+            use_push(true).unwrap_err().to_string(),
+            "no push left that creates this branch"
+        );
+        assert!(f.grants.has_push(HOST, "o/r.git"));
+        use_push(false).unwrap();
+        assert!(use_push(false).is_err());
+        assert!(!f.grants.has_push(HOST, "o/r.git"));
+        // The push that used the last one goes on.
+        assert!(f.grants.covers(HOST, "o/r.git").is_ok());
+
+        for (left, creates) in [("new", false), ("1", true)] {
+            let f = Fixture::granted(left);
+
+            assert!(f.grants.use_push(HOST, "o/r.git", "main", creates).is_err());
+            assert!(f.grants.has_push(HOST, "o/r.git"));
+        }
     }
 
     #[test]
@@ -419,7 +598,7 @@ mod tests {
                 let grants = Grants::new(f.grants.file.clone());
 
                 start.wait();
-                grants.use_push(HOST, "o/r.git", "main").is_ok()
+                grants.use_push(HOST, "o/r.git", "main", false).is_ok()
             };
             let approved = thread::scope(|scope| {
                 let other = scope.spawn(push);
@@ -438,41 +617,62 @@ mod tests {
 
         fs::create_dir(f.dir.join(".unfinished")).unwrap();
 
-        assert!(f.grants.use_push(HOST, "o/r.git", "main").is_err());
+        assert!(f.grants.use_push(HOST, "o/r.git", "main", false).is_err());
         assert_eq!(f.text(), before);
     }
 
     #[test]
-    fn an_expired_or_malformed_grant_is_present_and_approves_nothing() {
+    fn an_expired_or_malformed_grant_approves_nothing_and_a_malformed_one_is_away() {
         let later = boottime().as_secs() + 600;
         let entry = format!("{HOST} o/r.git main 1");
 
-        assert!(!Fixture::holding(format!("{later}\n{entry}\n")).approves_nothing());
+        assert!(!Fixture::holding(format!("{later} away\n{entry}\n")).approves_nothing());
+
+        for (content, mode) in [
+            (format!("1 away\n{entry}\n"), Mode::Away),
+            (format!("1 attended\n{entry}\n"), Mode::Attended),
+            (format!("{later} away\n"), Mode::Away),
+            (format!("{later} attended\n"), Mode::Attended),
+        ] {
+            let f = Fixture::holding(&content);
+
+            assert!(f.approves_nothing(), "{content}");
+            assert_eq!(f.grants.mode(), Some(mode), "{content}");
+        }
 
         for content in [
             String::new(),
-            format!("{}\n{entry}\n", boottime().as_secs()),
-            format!("{later}\n"),
+            format!("{later}\n{entry}\n"),
             format!("{entry}\n"),
-            format!("x\n{entry}\n"),
-            format!("{later}\n\n{entry}\n"),
-            format!("{later}\n{entry}\n{HOST} o/r.git next\n"),
-            format!("{later}\n{entry} 1\n"),
-            format!("{later}\n{entry}0\n"),
-            format!("+{later}\n{entry}\n"),
-            format!("{later}\n{entry}\n{HOST} o/r.git a..b 1\n"),
-        ] {
-            assert!(Fixture::holding(&content).approves_nothing(), "{content}");
+            format!("x attended\n{entry}\n"),
+            format!("{later} \n{entry}\n"),
+            format!("{later} Attended\n{entry}\n"),
+            format!("{later}  attended\n{entry}\n"),
+            format!("{later} attended away\n{entry}\n"),
+            format!("{later} attended\n\n{entry}\n"),
+            format!("{later} attended\n{entry}\n{HOST} o/r.git next\n"),
+            format!("{later} attended\n{entry} 1\n"),
+            format!("{later} attended\n{entry}0\n"),
+            format!("+{later} attended\n{entry}\n"),
+            format!("{later} attended\n{entry}\n{HOST} o/r.git a..b 1\n"),
+        ]
+        .map(String::into_bytes)
+        .into_iter()
+        .chain([b"\xff".to_vec()])
+        {
+            let f = Fixture::holding(&content);
+
+            assert!(f.approves_nothing(), "{content:?}");
+            assert_eq!(f.grants.mode(), Some(Mode::Away), "{content:?}");
         }
-        assert!(Fixture::holding(b"\xff").approves_nothing());
 
         for (content, reason) in [
-            (format!("1\n{entry}\n"), "the grant has expired"),
+            (format!("1 away\n{entry}\n"), "the grant has expired"),
             ("x\n".into(), "the grant is malformed"),
         ] {
             let e = Fixture::holding(content)
                 .grants
-                .use_push(HOST, "o/r.git", "main")
+                .use_push(HOST, "o/r.git", "main", false)
                 .unwrap_err();
 
             assert_eq!(e.to_string(), reason);
@@ -483,20 +683,24 @@ mod tests {
         fs::remove_file(&unreadable.grants.file).unwrap();
         fs::create_dir(&unreadable.grants.file).unwrap();
         assert!(unreadable.approves_nothing());
+        assert_eq!(unreadable.grants.mode(), Some(Mode::Away));
     }
 
     #[test]
     fn a_grant_is_private_and_goes_when_removed() {
         let f = Fixture::new();
 
-        assert!(!f.grants.is_present());
-        assert!(f.grants.use_push(HOST, "o/r.git", "main").is_err());
+        assert_eq!(f.grants.mode(), None);
+        assert!(f.grants.use_push(HOST, "o/r.git", "main", false).is_err());
         f.grants.remove().unwrap();
 
         let earliest = boottime().as_secs() + 1440 * 60;
 
         f.grants.write(request(&[]).unwrap()).unwrap();
-        assert!((earliest..earliest + 60).contains(&f.text().trim().parse().unwrap()));
+
+        let deadline = f.text().strip_suffix(" away\n").unwrap().parse().unwrap();
+
+        assert!((earliest..earliest + 60).contains(&deadline));
         assert!(f.approves_nothing());
 
         for (path, mode) in [
@@ -511,7 +715,7 @@ mod tests {
         }
 
         f.grants.remove().unwrap();
-        assert!(!f.grants.is_present());
+        assert_eq!(f.grants.mode(), None);
         assert!(f.dir.join(".lock").exists());
     }
 
@@ -521,7 +725,7 @@ mod tests {
 
         fs::set_permissions(&f.dir, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(f.grants.use_push(HOST, "o/r.git", "main").is_err());
+        assert!(f.grants.use_push(HOST, "o/r.git", "main", false).is_err());
         assert!(f.grants.write(request(&[]).unwrap()).is_err());
     }
 
@@ -541,12 +745,21 @@ mod tests {
         assert_eq!(request(&entry[..3]), None);
         assert_eq!(request(&[entry, entry].concat()), None);
 
-        for minutes in ["0", "1441", "-1", "+5", "", "x", "1.5"] {
-            assert_eq!(parse(&["request", minutes]), None, "{minutes}");
-        }
-        assert!(parse(&["request", "1"]).is_some());
+        let new = [HOST, "o/r.git", "main", "new"];
+        let args = [&["attended", "1"], &new[..]].concat();
+        let hosts = [(Vec::new(), HOST.to_owned())];
 
-        for args in [&[][..], &["request"], &["revoke"], &["grant", "1"]] {
+        assert!(request(&[entry, new].concat()).is_some());
+        assert_eq!(request(&[new, entry, new].concat()), None);
+        assert!(Request::parse(&args, &hosts, true).is_some());
+        assert_eq!(Request::parse(&args, &hosts, false), None);
+
+        for minutes in ["0", "1441", "-1", "+5", "", "x", "1.5"] {
+            assert_eq!(parse(&["attended", minutes]), None, "{minutes}");
+        }
+        assert!(parse(&["attended", "1"]).is_some());
+
+        for args in [&[][..], &["away"], &["revoke"], &["request", "1"], &["1"]] {
             assert_eq!(parse(args), None, "{args:?}");
         }
 
@@ -568,6 +781,7 @@ mod tests {
             (3, "-1"),
             (3, "+1"),
             (3, "x"),
+            (3, "New"),
         ] {
             let mut entry = entry;
 
@@ -578,7 +792,7 @@ mod tests {
 
     #[test]
     fn the_question_names_the_scope_the_time_and_every_entry() {
-        let request = request(&[
+        let entries = [
             HOST,
             "o/r.git",
             "main",
@@ -587,27 +801,37 @@ mod tests {
             "/p",
             "a/b",
             "3",
-        ])
-        .unwrap();
+            HOST,
+            "o/r.git",
+            "x",
+            "new",
+        ];
         let rows = "1 push: [git.example.com]:222 o/r.git main\n\
                     3 pushes: git.example.com /p a/b\n\
+                    1 push that creates the branch: [git.example.com]:222 o/r.git x\n\
                     The host cannot tell a force push from a fast-forward.";
 
-        for (scope, sentence) in [
+        for (scope, mode, last, sentence) in [
             (
                 "task-1230-0547",
+                "away",
+                "Everything else is refused until /back.",
                 "Claude task task-1230-0547 and its child sessions ask to push for 1440 min\n\
                  without another prompt:",
             ),
             (
                 UNIT,
+                "attended",
+                "Everything else still asks.",
                 "Claude jail claude-jail-4194304 in /r asks to push for 1440 min without\n\
                  another prompt:",
             ),
         ] {
+            let request = parse(&[&[mode, "1440"], &entries[..]].concat()).unwrap();
+
             assert_eq!(
                 Grants::new(Path::new("/g").join(scope)).question(&request, UNIT, "/r"),
-                format!("{sentence}\n{rows}")
+                format!("{sentence}\n{rows}\n{last}")
             );
         }
     }
@@ -622,7 +846,8 @@ mod tests {
             .iter()
             .flat_map(|branch| [&*host, &*path, &**branch, "9"])
             .collect();
-        let request = Request::parse(&[&["request", "1440"], &*fields].concat(), &hosts).unwrap();
+        let request =
+            Request::parse(&[&["away", "1440"], &*fields].concat(), &hosts, false).unwrap();
         let text = Grants::new("/g/task-1230-0547".into()).question(&request, UNIT, "/r");
         let entries = text
             .split_once("prompt:\n")

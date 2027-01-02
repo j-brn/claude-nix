@@ -14,7 +14,7 @@ use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 use crate::filter::{Decision, clean};
-use crate::grant::Grants;
+use crate::grant::{Grants, Mode};
 use crate::relay::{NOT_APPROVED, Relay, Remote, end, wait};
 
 const FLUSH: &[u8] = b"0000";
@@ -23,7 +23,7 @@ const MAX_LINE: usize = 1024;
 // In milliseconds. A push without traffic outlives its grant by at most this.
 const GRANT_POLL: u16 = 500;
 
-/// The move of `branch` from commit `old` to commit `new`.
+/// The move of `branch` from commit `old`, all zeros when the push creates it, to commit `new`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Update {
     pub(crate) old: String,
@@ -40,7 +40,7 @@ impl Update {
         };
         let branch = name.strip_prefix("refs/heads/")?;
 
-        (is_commit(old)
+        (is_id(old)
             && is_commit(new)
             && is_branch(branch)
             && capabilities.split(' ').all(is_capability))
@@ -49,6 +49,10 @@ impl Update {
             new: new.into(),
             branch: branch.into(),
         })
+    }
+
+    fn creates(&self) -> bool {
+        !is_commit(&self.old)
     }
 }
 
@@ -65,8 +69,8 @@ impl Commands {
     ///
     /// # Errors
     ///
-    /// Fails when `client` ends early or sends anything but the update of one existing branch,
-    /// with capabilities that change nothing about what the server does with it.
+    /// Fails when `client` ends early or sends anything but the creation or update of one
+    /// branch, with capabilities that change nothing about what the server does with it.
     pub(crate) fn read(mut client: impl Read) -> io::Result<Self> {
         let mut raw = vec![0; FLUSH.len()];
 
@@ -232,19 +236,20 @@ impl Relay {
         conn: &UnixStream,
         remote: &Remote,
         grants: &Grants,
+        mode: Mode,
         [stdin, stdout, stderr]: [OwnedFd; 3],
-    ) -> Option<(i32, &'static str)> {
+    ) -> Option<(i32, String)> {
         // Read from the file each time, since the filter of another session may have revoked.
         let granted = || grants.covers(&remote.known, remote.path);
         // No key listing in between: a wait for the vault could outlast the grant.
         let client = match granted().and_then(|()| reopened(stdin)) {
             Ok(client) => client,
-            Err(e) => return Some(self.refuse_push(remote, &e)),
+            Err(e) => return Some(self.refuse_push(remote, grants, mode, &e)),
         };
 
         let mut child = match self.start(remote, [Stdio::piped(), stdout.into(), stderr.into()]) {
             Ok(child) => child,
-            Err(status) => return Some((status, "")),
+            Err(status) => return Some((status, String::new())),
         };
         let ssh = child.stdin.take().expect("stdin is piped");
         let approved = Pipes::new(conn, client, ssh, &granted)
@@ -267,14 +272,14 @@ impl Relay {
             Err(e) => {
                 end(child);
 
-                return Some(self.refuse_push(remote, &e));
+                return Some(self.refuse_push(remote, grants, mode, &e));
             }
         }
 
         match wait(conn, child, granted) {
-            Ok(status) => Some((status, "")),
+            Ok(status) => Some((status, String::new())),
             Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => None,
-            Err(e) => Some(self.refuse_push(remote, &e)),
+            Err(e) => Some(self.refuse_push(remote, grants, mode, &e)),
         }
     }
 
@@ -286,7 +291,7 @@ impl Relay {
             let detail = format!("{} {} {}", update.branch, update.old, update.new);
 
             grants
-                .use_push(&remote.known, remote.path, &update.branch)
+                .use_push(&remote.known, remote.path, &update.branch, update.creates())
                 .map_err(|e| io::Error::other(format!("{detail}: {e}")))?;
             self.filter.note(
                 "push",
@@ -299,15 +304,33 @@ impl Relay {
         Ok(commands)
     }
 
-    fn refuse_push(&self, remote: &Remote, reason: &io::Error) -> (i32, &'static str) {
+    // `mode` is that at the start of the push, for when the grant is gone. Another one may have
+    // replaced it since.
+    fn refuse_push(
+        &self,
+        remote: &Remote,
+        grants: &Grants,
+        mode: Mode,
+        reason: &io::Error,
+    ) -> (i32, String) {
+        let (decision, said) = match grants.mode().unwrap_or(mode) {
+            Mode::Attended => (
+                Decision::Refused,
+                format!(
+                    "not approved ahead: {reason}; repeat with CLAUDE_SSH_FETCH_SOCK= to ask the user"
+                ),
+            ),
+            Mode::Away => (Decision::Away, NOT_APPROVED.into()),
+        };
+
         self.filter.note(
             "push",
             &remote.address(),
             &format!("{} {reason}", clean(remote.path.as_bytes())),
-            Decision::Away,
+            decision,
         );
 
-        (1, NOT_APPROVED)
+        (1, said)
     }
 }
 
@@ -332,9 +355,13 @@ fn line_length(head: &[u8]) -> Option<usize> {
         .filter(|length| (FLUSH.len()..=MAX_LINE).contains(length))
 }
 
+fn is_id(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 // All zeros stand for a branch that does not exist: the push would create or delete it.
 fn is_commit(id: &str) -> bool {
-    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
+    is_id(id) && id.bytes().any(|b| b != b'0')
 }
 
 fn is_capability(capability: &str) -> bool {
@@ -402,6 +429,15 @@ mod tests {
     }
 
     #[test]
+    fn only_an_all_zero_old_id_creates_the_branch() {
+        for (old, creates) in [(ZERO, true), (OLD, false)] {
+            let line = format!("{old} {NEW} refs/heads/main{SENT}");
+
+            assert_eq!(update(&line).unwrap().update.unwrap().creates(), creates);
+        }
+    }
+
+    #[test]
     fn a_dry_run_has_no_update() {
         let mut client = &b"0000rest"[..];
         let commands = Commands::read(&mut client).unwrap();
@@ -450,7 +486,7 @@ mod tests {
             assert_refused(&format!("{OLD} {NEW} {name}{SENT}"));
         }
         for (old, new) in [
-            (ZERO, NEW),
+            (ZERO, ZERO),
             (OLD, ZERO),
             (&OLD[1..], NEW),
             (OLD, &format!("{NEW}0")),

@@ -7,7 +7,7 @@ use std::{fs, thread};
 use test_support::{bash, install_executable, wait_until};
 
 use crate::fixture::{
-    GRANT, READ, Relay, UNIT, V2, alive, granting, host_argv, open_fds, write_grant,
+    GRANT, READ, Relay, UNIT, V2, alive, granting, granting_in, host_argv, open_fds, write_grant,
 };
 
 const OLD: &str = "1f0c3a5b7d9e1f0c3a5b7d9e1f0c3a5b7d9e1f0c";
@@ -49,6 +49,10 @@ fn granted(left: u32) -> Relay {
     with_push_ssh(Relay::owner_with_grant(&granting(&format!(
         "git.example.com o/r.git main {left}"
     ))))
+}
+
+fn attended(entries: &str) -> Relay {
+    with_push_ssh(Relay::owner_with_grant(&granting_in("attended", entries)))
 }
 
 fn packet(line: &str) -> String {
@@ -218,8 +222,9 @@ fn whatever_the_relay_would_decline_is_refused_without_ssh_under_a_grant() {
     let entry = "git.example.com o/r.git main 1";
 
     for grant in [
-        format!("1\n{entry}\n"),
-        format!("x\n{entry}\n"),
+        format!("1 away\n{entry}\n"),
+        granting(entry).replace(" away", ""),
+        format!("x attended\n{entry}\n"),
         String::new(),
     ] {
         write_grant(&f.base.join(GRANT), &grant);
@@ -241,6 +246,87 @@ fn without_a_grant_file_a_push_takes_the_ssh_on_path() {
         "{UNIT} relay {HOST} git-receive-pack_'o/r.git' refused"
     )));
     assert!(f.ssh_args().is_empty());
+}
+
+#[test]
+fn attended_grant_without_a_push_left_for_the_repository_takes_the_ssh_on_path() {
+    let live = granting_in("attended", "git.example.com o/r.git main 1");
+
+    for (grant, args) in [
+        (live.clone(), [HOST, "git-receive-pack 'o/x.git'"]),
+        (live.clone(), ["root@git.example.com", "id"]),
+        (live.replace("main 1", "main 0"), [HOST, PUSH]),
+        (
+            "1 attended\ngit.example.com o/r.git main 1\n".into(),
+            [HOST, PUSH],
+        ),
+    ] {
+        let f = with_push_ssh(Relay::owner_with_grant(&grant));
+
+        assert_eq!(push(&f, &args, b"").status.code(), Some(7), "{grant}");
+        assert_eq!(f.file("fallback-args"), args);
+        assert!(f.ssh_args().is_empty());
+        assert_eq!(f.grant().unwrap(), grant);
+    }
+}
+
+#[test]
+fn attended_push_that_was_not_approved_says_how_to_ask_and_is_not_counted() {
+    let f = attended("git.example.com o/r.git main 1\ngit.example.com o/r.git x new");
+    let grant = f.grant();
+    let none = "no push left for this branch";
+    let not_plain = "not a plain update of a branch";
+
+    for (old, new, name, reason) in [
+        (OLD, NEW, "refs/heads/next", none),
+        (OLD, NEW, "refs/heads/x", none),
+        (
+            ZERO,
+            NEW,
+            "refs/heads/main",
+            "no push left that creates this branch",
+        ),
+        (ZERO, NEW, "refs/tags/v1", not_plain),
+        (OLD, ZERO, "refs/heads/x", not_plain),
+    ] {
+        let sent = command(old, new, name) + "0000";
+        let out = push(&f, &[HOST, PUSH], sent.as_bytes());
+        let said = String::from_utf8(out.stderr).unwrap();
+
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(
+            said.starts_with("not approved ahead: ")
+                && said.ends_with(&format!(
+                    "{reason}; repeat with CLAUDE_SSH_FETCH_SOCK= to ask the user\n"
+                )),
+            "{said}"
+        );
+        assert_eq!(f.grant(), grant);
+        assert!(
+            fs::read(f.base.join("input"))
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
+    assert!(f.file("fallback-args").is_empty());
+    assert!(f.log.last_log(&format!(
+        "{UNIT} push git.example.com:22 o/r.git {not_plain} refused"
+    )));
+}
+
+#[test]
+fn push_with_an_empty_relay_variable_takes_the_ssh_on_path_although_it_is_approved() {
+    let f = attended("git.example.com o/r.git main 1");
+    let out = f
+        .client(&[HOST, PUSH], None)
+        .env("CLAUDE_SSH_FETCH_SOCK", "")
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(7));
+    assert_eq!(f.file("fallback-args"), [HOST, PUSH]);
+    assert_eq!(left(&f), "1");
 }
 
 #[test]
@@ -319,7 +405,7 @@ fn push_in_flight_ends_with_its_grant_at_every_stage() {
                 // Renamed into place, so that the relay never reads half of it.
                 let expired = f.base.join("grants/expired");
 
-                write_grant(&expired, "1\ngit.example.com o/r.git main 1\n");
+                write_grant(&expired, "1 away\ngit.example.com o/r.git main 1\n");
                 fs::rename(expired, f.base.join(GRANT)).unwrap();
             } else {
                 assert_eq!(f.control(&["revoke"]).status.code(), Some(0));
@@ -340,7 +426,7 @@ fn push_in_flight_ends_with_its_grant_at_every_stage() {
                 GONE
             };
 
-            assert!(f.log.last_log(&format!(
+            assert!(f.log.logged(&format!(
                 "{UNIT} push git.example.com:22 o/r.git {reason} away"
             )));
             drop(stdin);
@@ -349,23 +435,69 @@ fn push_in_flight_ends_with_its_grant_at_every_stage() {
 }
 
 #[test]
+fn attended_push_in_flight_ends_with_the_message_of_the_mode_that_holds_then() {
+    let not_ahead =
+        format!("not approved ahead: {GONE}; repeat with CLAUDE_SSH_FETCH_SOCK= to ask the user\n");
+
+    for (request, said, logged) in [
+        (
+            &["revoke"][..],
+            not_ahead.as_bytes(),
+            format!("{GONE} refused"),
+        ),
+        (
+            &["away", "30"],
+            REFUSED,
+            "the grant does not name the repository away".into(),
+        ),
+    ] {
+        let f = attended("git.example.com o/r.git main 1");
+        let mut child = start(&f);
+        let mut stdin = child.stdin.take().unwrap();
+        let ssh = f.ssh_pid();
+
+        stdin.write_all(update().as_bytes()).unwrap();
+        assert!(wait_until(|| left(&f) == "0", 10));
+        assert_eq!(f.control(request).status.code(), Some(0));
+
+        let out = child.wait_with_output().unwrap();
+
+        assert_eq!(out.status.code(), Some(1), "{request:?}");
+        assert_eq!(out.stderr, said, "{request:?}");
+        assert!(!alive(ssh));
+        assert!(
+            f.log
+                .logged(&format!("{UNIT} push git.example.com:22 o/r.git {logged}"))
+        );
+    }
+}
+
+#[test]
 fn push_that_stalls_goes_on_after_it_spent_the_last_one() {
-    let f = granted(1);
-    let mut child = start(&f);
-    let mut stdin = child.stdin.take().unwrap();
+    for (mode, pushes, old) in [
+        ("away", "1", OLD),
+        ("attended", "1", OLD),
+        ("attended", "new", ZERO),
+    ] {
+        let entry = format!("git.example.com o/r.git main {pushes}");
+        let f = with_push_ssh(Relay::owner_with_grant(&granting_in(mode, &entry)));
+        let commands = command(old, NEW, "refs/heads/main") + "0000";
+        let mut child = start(&f);
+        let mut stdin = child.stdin.take().unwrap();
 
-    stdin.write_all(update().as_bytes()).unwrap();
-    assert!(wait_until(|| left(&f) == "0", 10));
-    // Longer than the relay goes without a look at the grant.
-    thread::sleep(Duration::from_secs(1));
-    stdin.write_all(b"PACK").unwrap();
-    drop(stdin);
+        stdin.write_all(commands.as_bytes()).unwrap();
+        assert!(wait_until(|| left(&f) == "0", 10));
+        // Longer than the relay goes without a look at the grant.
+        thread::sleep(Duration::from_secs(1));
+        stdin.write_all(b"PACK").unwrap();
+        drop(stdin);
 
-    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(3));
-    assert_eq!(
-        fs::read(f.base.join("input")).unwrap(),
-        (update() + "PACK").as_bytes()
-    );
+        assert_eq!(child.wait_with_output().unwrap().status.code(), Some(3));
+        assert_eq!(
+            fs::read(f.base.join("input")).unwrap(),
+            (commands + "PACK").as_bytes()
+        );
+    }
 }
 
 #[test]

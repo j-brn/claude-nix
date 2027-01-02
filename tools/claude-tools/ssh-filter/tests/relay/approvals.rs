@@ -10,7 +10,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use test_support::wait_until;
 
-use crate::fixture::{GRANT, Relay, SSH_FILTER, UNIT, granting, write_grant};
+use crate::fixture::{GRANT, Relay, SSH_FILTER, UNIT, granting, granting_in, write_grant};
 
 const ENTRY: [&str; 4] = ["git.example.com", "o/r.git", "main", "2"];
 
@@ -18,7 +18,7 @@ const ENTRY: [&str; 4] = ["git.example.com", "o/r.git", "main", "2"];
 fn approved_request_writes_the_grant_and_a_revoke_removes_it() {
     let f = Relay::with_grant(true, "");
     let deadline = boottime().as_secs() + 30 * 60;
-    let out = f.control(&[&["request", "30"], &ENTRY[..]].concat());
+    let out = f.control(&[&["away", "30"], &ENTRY[..]].concat());
 
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(out.stderr.is_empty());
@@ -28,7 +28,8 @@ fn approved_request_writes_the_grant_and_a_revoke_removes_it() {
             "Claude task task-1230-0547 and its child sessions ask to push for 30 min\n\
              without another prompt:\n\
              2 pushes: git.example.com o/r.git main\n\
-             The host cannot tell a force push from a fast-forward."
+             The host cannot tell a force push from a fast-forward.\n\
+             Everything else is refused until /back."
         ]
     );
     assert!(f.zenity.args().contains(&"--no-wrap".to_owned()));
@@ -36,10 +37,12 @@ fn approved_request_writes_the_grant_and_a_revoke_removes_it() {
     let grant = f.grant().unwrap();
     let (until, entries) = grant.split_once('\n').unwrap();
 
+    let until = until.strip_suffix(" away").unwrap();
+
     assert!((deadline..deadline + 60).contains(&until.parse().unwrap()));
     assert_eq!(entries, "git.example.com o/r.git main 2\n");
     assert!(f.log.last_log(&format!(
-        "{UNIT} grant 30min git.example.com o/r.git main 2 - allowed"
+        "{UNIT} grant away 30min git.example.com o/r.git main 2 - allowed"
     )));
 
     assert_eq!(f.control(&["revoke"]).status.code(), Some(0));
@@ -56,19 +59,19 @@ fn request_that_is_not_approved_writes_nothing() {
 
     f.zenity.set("answer", "1");
 
-    let denied = f.control(&[&["request", "30"], &ENTRY[..]].concat());
+    let denied = f.control(&[&["away", "30"], &ENTRY[..]].concat());
 
     assert_eq!(denied.status.code(), Some(1));
     assert_eq!(denied.stderr, b"denied\n");
     assert_eq!(f.grant(), None);
     assert!(f.log.last_log(&format!(
-        "{UNIT} grant 30min git.example.com o/r.git main 2 - denied"
+        "{UNIT} grant away 30min git.example.com o/r.git main 2 - denied"
     )));
 
     f.zenity.set("answer", "0");
 
     // Too long for a dialog, and there is no terminal.
-    let undecided = f.control(&["request", "30", "git.example.com", &long, "main", "1"]);
+    let undecided = f.control(&["away", "30", "git.example.com", &long, "main", "1"]);
 
     assert_eq!(undecided.status.code(), Some(3));
     assert_eq!(f.zenity.prompts().len(), 1);
@@ -86,7 +89,7 @@ fn request_without_a_terminal_and_a_display_is_undecided() {
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY");
     });
-    let out = f.control(&[&["request", "30"], &ENTRY[..]].concat());
+    let out = f.control(&[&["away", "30"], &ENTRY[..]].concat());
 
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(
@@ -103,7 +106,7 @@ fn client_that_left_during_the_prompt_gets_no_grant() {
 
     f.zenity.hold_prompt();
 
-    let args = [&["--push-grant", "request", "30"], &ENTRY[..]].concat();
+    let args = [&["--push-grant", "away", "30"], &ENTRY[..]].concat();
     let mut client = f.client(&args, None).spawn().unwrap();
 
     assert!(f.zenity.entered());
@@ -112,7 +115,7 @@ fn client_that_left_during_the_prompt_gets_no_grant() {
     f.zenity.set("release", "");
 
     assert!(f.log.last_log(&format!(
-        "{UNIT} grant 30min git.example.com o/r.git main 2 - refused"
+        "{UNIT} grant away 30min git.example.com o/r.git main 2 - refused"
     )));
     assert_eq!(f.grant(), None);
 }
@@ -129,14 +132,18 @@ fn request_outside_the_limits_is_refused_without_a_prompt() {
     for args in [
         &[][..],
         &["revoke", "now"],
-        &["request"],
-        &["request", "0"],
-        &["request", "1441"],
-        &["request", "30", "unlisted.example.com", "r", "main", "1"],
-        &["request", "30", "git.example.com", "r", "a..b", "1"],
-        &["request", "30", "git.example.com", "r", "main", "0"],
-        &[&["request", "30"], &nine[..]].concat(),
-        &[&["request", "30"], &ENTRY[..], &ENTRY[..]].concat(),
+        &["away"],
+        &["away", "0"],
+        &["away", "1441"],
+        &["30"],
+        &[&["request", "30"], &ENTRY[..]].concat(),
+        // The scope is a task.
+        &["away", "30", "git.example.com", "r", "main", "new"],
+        &["away", "30", "unlisted.example.com", "r", "main", "1"],
+        &["away", "30", "git.example.com", "r", "a..b", "1"],
+        &["away", "30", "git.example.com", "r", "main", "0"],
+        &[&["away", "30"], &nine[..]].concat(),
+        &[&["away", "30"], &ENTRY[..], &ENTRY[..]].concat(),
     ] {
         let out = f.control(args);
 
@@ -153,29 +160,136 @@ fn request_outside_the_limits_is_refused_without_a_prompt() {
 fn request_without_entries_needs_no_prompt() {
     let f = Relay::with_grant(true, "");
 
-    assert_eq!(f.control(&["request", "30"]).status.code(), Some(0));
+    assert_eq!(f.control(&["away", "30"]).status.code(), Some(0));
     assert!(f.zenity.prompts().is_empty());
     assert_eq!(f.grant().unwrap().lines().count(), 1);
-    assert!(f.log.last_log(&format!("{UNIT} grant 30min - empty")));
+    assert!(f.log.last_log(&format!("{UNIT} grant away 30min - empty")));
 }
 
 #[test]
-fn request_while_a_grant_exists_is_refused_without_a_prompt() {
-    // Also one that expired.
-    for grant in [granting("git.example.com o/r.git main 1"), "1\n".to_owned()] {
+fn request_while_an_away_grant_exists_is_refused_without_a_prompt() {
+    // Also one that expired or has no mode.
+    for grant in [
+        granting("git.example.com o/r.git main 1"),
+        "1 away\n".to_owned(),
+        "1\n".to_owned(),
+    ] {
         let f = Relay::owner_with_grant(&grant);
 
-        for entry in [&ENTRY[..], &[]] {
-            let out = f.control(&[&["request", "30"], entry].concat());
+        for (mode, entry) in [
+            ("attended", &ENTRY[..]),
+            ("attended", &[]),
+            ("away", &ENTRY),
+            ("away", &[]),
+        ] {
+            let out = f.control(&[&[mode, "30"], entry].concat());
 
             assert_eq!(out.status.code(), Some(1));
             assert_eq!(out.stderr, b"a grant exists, revoke it first\n");
         }
 
-        assert!(f.log.last_log(&format!("{UNIT} grant 30min - refused")));
+        assert!(
+            f.log
+                .last_log(&format!("{UNIT} grant away 30min - refused"))
+        );
         assert!(f.zenity.prompts().is_empty());
         assert_eq!(f.grant().unwrap(), grant);
     }
+}
+
+#[test]
+fn request_over_an_attended_grant_replaces_it_after_a_yes() {
+    let grant = granting_in("attended", "git.example.com o/r.git next 1");
+
+    for mode in ["attended", "away"] {
+        let f = Relay::owner_with_grant(&grant);
+        let args = [&[mode, "30"], &ENTRY[..]].concat();
+
+        f.zenity.set("answer", "1");
+        assert_eq!(f.control(&args).status.code(), Some(1));
+        assert_eq!(f.grant().unwrap(), grant);
+
+        f.zenity.set("answer", "0");
+        assert_eq!(f.control(&args).status.code(), Some(0));
+        assert_eq!(f.zenity.prompts().len(), 2);
+        assert!(
+            f.grant()
+                .unwrap()
+                .ends_with(&format!(" {mode}\n{}\n", ENTRY.join(" ")))
+        );
+    }
+}
+
+#[test]
+fn empty_away_request_over_an_attended_grant_needs_no_prompt() {
+    let f = Relay::owner_with_grant(&granting_in("attended", "git.example.com o/r.git main 1"));
+
+    assert_eq!(f.control(&["away", "30"]).status.code(), Some(0));
+    assert!(f.zenity.prompts().is_empty());
+
+    let grant = f.grant().unwrap();
+
+    assert!(
+        grant.ends_with(" away\n") && grant.lines().count() == 1,
+        "{grant}"
+    );
+}
+
+#[test]
+fn yes_after_an_away_grant_came_up_writes_nothing() {
+    let f = Relay::with_grant(true, "");
+
+    f.zenity.hold_prompt();
+
+    let args = [&["--push-grant", "attended", "30"], &ENTRY[..]].concat();
+    let client = f.client(&args, None).spawn().unwrap();
+
+    assert!(f.zenity.entered());
+    assert_eq!(f.control(&["away", "30"]).status.code(), Some(0));
+
+    let grant = f.grant();
+
+    f.zenity.set("release", "");
+
+    let out = client.wait_with_output().unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stderr, b"a grant exists, revoke it first\n");
+    assert_eq!(f.grant(), grant);
+}
+
+#[test]
+fn jail_outside_a_task_may_ask_to_create_a_branch() {
+    let f = Relay::spawn(true, false, |command, base| {
+        let file = base.join("grants").join(UNIT);
+
+        write_grant(&file, "");
+        command
+            .arg("--push-grant")
+            .arg(file)
+            .arg("--push-grant-owner")
+            .env("DISPLAY", ":test");
+    });
+    let out = f.control(&["attended", "30", "git.example.com", "o/r.git", "x", "new"]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+
+    let prompts = f.zenity.prompts();
+
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].ends_with(
+            "\n1 push that creates the branch: git.example.com o/r.git x\n\
+             The host cannot tell a force push from a fast-forward.\n\
+             Everything else still asks."
+        ),
+        "{prompts:?}"
+    );
+    assert!(
+        fs::read_to_string(f.base.join("grants").join(UNIT))
+            .unwrap()
+            .ends_with(" attended\ngit.example.com o/r.git x new\n")
+    );
 }
 
 #[test]
@@ -184,7 +298,7 @@ fn revoke_cancels_a_request_that_is_at_its_prompt() {
 
     f.zenity.hold_prompt();
 
-    let args = [&["--push-grant", "request", "30"], &ENTRY[..]].concat();
+    let args = [&["--push-grant", "away", "30"], &ENTRY[..]].concat();
     let client = f.client(&args, None).spawn().unwrap();
 
     assert!(f.zenity.entered());
@@ -197,7 +311,7 @@ fn revoke_cancels_a_request_that_is_at_its_prompt() {
     assert_eq!(out.stderr, b"revoked meanwhile\n");
     assert_eq!(f.grant(), None);
     assert!(f.log.last_log(&format!(
-        "{UNIT} grant 30min git.example.com o/r.git main 2 - refused"
+        "{UNIT} grant away 30min git.example.com o/r.git main 2 - refused"
     )));
 }
 
@@ -208,7 +322,7 @@ fn only_the_owner_requests_and_revokes() {
     let without = Relay::start();
 
     for f in [&child, &without] {
-        for args in [&["revoke"][..], &[&["request", "30"], &ENTRY[..]].concat()] {
+        for args in [&["revoke"][..], &[&["away", "30"], &ENTRY[..]].concat()] {
             assert_eq!(f.control(args).status.code(), Some(2), "{args:?}");
             assert!(f.log.last_log(&format!("{UNIT} grant - - refused")));
         }

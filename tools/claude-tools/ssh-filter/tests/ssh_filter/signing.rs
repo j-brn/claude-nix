@@ -378,7 +378,7 @@ fn malformed_input_refused() {
 }
 
 #[test]
-fn logins_are_refused_without_a_prompt_while_a_grant_file_exists() {
+fn logins_are_refused_without_a_prompt_under_any_grant_but_an_attended_one() {
     let mut file = None;
     let f = Filter::spawn("confirm", "/repo", None, |command, _, sockets| {
         file = Some(with_push_grant(command, sockets));
@@ -389,12 +389,19 @@ fn logins_are_refused_without_a_prompt_while_a_grant_file_exists() {
     assert_eq!(f.zenity.prompts().len(), 1);
 
     let live = format!(
-        "{}\ngit.example.com o/r.git main 1\n",
+        "{} away\ngit.example.com o/r.git main 1\n",
         boottime().as_secs() + 600
     );
 
-    // Expired, empty, malformed and unreadable ones count too.
-    for grant in [Some(&*live), Some("1\n"), Some(""), Some("\u{e9}"), None] {
+    // Expired, empty, malformed and unreadable ones and those without a mode count too.
+    for grant in [
+        Some(&*live),
+        Some("1 away\n"),
+        Some("1\n"),
+        Some(""),
+        Some("\u{e9}"),
+        None,
+    ] {
         match grant {
             Some(text) => fs::write(&file, text).unwrap(),
             None => {
@@ -417,4 +424,12 @@ fn logins_are_refused_without_a_prompt_while_a_grant_file_exists() {
 
     fs::remove_dir(&file).unwrap();
     f.assert_passes(&sign(&git_login(), b""));
+    assert_eq!(f.zenity.prompts().len(), 3);
+
+    // An expired one still asks.
+    for (grant, prompts) in [(&*live.replace("away", "attended"), 4), ("1 attended\n", 5)] {
+        fs::write(&file, grant).unwrap();
+        f.assert_passes(&sign(&git_login(), b""));
+        assert_eq!(f.zenity.prompts().len(), prompts);
+    }
 }
