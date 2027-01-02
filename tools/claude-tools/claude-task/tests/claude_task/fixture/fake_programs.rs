@@ -81,6 +81,8 @@ fi
 printf '%s\0' "$@" > '@base@/systemctl-argv'
 if [[ -e '@base@/systemctl-fail' ]]; then exit 1; fi
 if [[ -e '@base@/units' ]]; then printf '%s\n' "$(< '@base@/units')"; fi
+# The units that the next call shows.
+if [[ -e '@base@/units.next' ]]; then mv '@base@/units.next' '@base@/units'; fi
 exit 0
 "#;
 

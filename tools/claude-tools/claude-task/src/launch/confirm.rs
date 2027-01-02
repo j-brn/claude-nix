@@ -16,7 +16,10 @@ use crate::record::Inherited;
 use crate::resolve::Repo;
 use crate::trust::{folder_trust, record_trust};
 
-const OPTIONS: [&str; 2] = ["--title=Claude meta orchestrator", "--width=760"];
+pub(super) const OPTIONS: [&str; 2] = ["--title=Claude meta orchestrator", "--width=760"];
+pub(super) const SHARED: &str = "Sessions of one repository share its checkout and git data, so each\n\
+     can change the work of the others.\n";
+pub(super) const REVOKED: &str = "cancelled by a revoke";
 const NO_TERMINAL: &str = "undecided, no terminal could answer the prompt in time";
 
 impl Launcher {
@@ -24,9 +27,10 @@ impl Launcher {
         &self,
         conn: &UnixStream,
         launches: &[Launch],
+        revokes: u64,
     ) -> Vec<Result<(), &'static str>> {
         let n = launches.len();
-        let picked = match self.pick(conn, launches) {
+        let picked = match self.pick(conn, launches, revokes) {
             Ok(picked) => picked,
             Err(reason) => {
                 let all: Vec<&Launch> = launches.iter().collect();
@@ -44,7 +48,7 @@ impl Launcher {
             return vec![Err("deselected"); n];
         }
 
-        let decision = self.decided(&checked, self.ask(conn, &checked));
+        let decision = self.decided(&checked, self.ask(conn, &checked, revokes));
 
         picked
             .into_iter()
@@ -53,7 +57,12 @@ impl Launcher {
     }
 
     /// Asks which of `launches` to start.
-    fn pick(&self, conn: &UnixStream, launches: &[Launch]) -> Result<Vec<bool>, &'static str> {
+    fn pick(
+        &self,
+        conn: &UnixStream,
+        launches: &[Launch],
+        revokes: u64,
+    ) -> Result<Vec<bool>, &'static str> {
         let members = self.members().clone();
         let sessions = self.sessions();
         let name = self.given_name();
@@ -84,13 +93,25 @@ impl Launcher {
             })
             .collect();
 
-        self.prompt
-            .pick(&OPTIONS, &text, &rows, &|| !gone(conn))
-            .map_err(|answer| refusal(conn, answer))
+        let picked = self
+            .prompt
+            .pick(&OPTIONS, &text, &rows, &|| self.waits(conn, revokes))
+            .map_err(|answer| self.refusal(conn, revokes, answer))?;
+
+        if self.is_revoked(revokes) {
+            return Err(REVOKED);
+        }
+
+        Ok(picked)
     }
 
     /// Asks whether to start the `checked` launches, shown with their briefs.
-    fn ask(&self, conn: &UnixStream, checked: &[&Launch]) -> Result<(), &'static str> {
+    fn ask(
+        &self,
+        conn: &UnixStream,
+        checked: &[&Launch],
+        revokes: u64,
+    ) -> Result<(), &'static str> {
         let k = checked.len();
         let list: String = checked
             .iter()
@@ -106,9 +127,29 @@ impl Launcher {
             s = if k == 1 { "" } else { "s" },
         );
 
-        match self.prompt.ask(&OPTIONS, &text, &|| !gone(conn)) {
-            Answer::Allowed if !gone(conn) => Ok(()),
-            answer => Err(refusal(conn, answer)),
+        match self
+            .prompt
+            .ask(&OPTIONS, &text, &|| self.waits(conn, revokes))
+        {
+            Answer::Allowed if self.waits(conn, revokes) => Ok(()),
+            answer => Err(self.refusal(conn, revokes, answer)),
+        }
+    }
+
+    /// Whether an answer still counts: the client has not left, and no revoke came after the first
+    /// `revokes`.
+    pub(super) fn waits(&self, conn: &UnixStream, revokes: u64) -> bool {
+        !gone(conn) && !self.is_revoked(revokes)
+    }
+
+    /// Why `answer` starts or approves nothing; a yes does not once nobody [waits](Self::waits).
+    pub(super) fn refusal(&self, conn: &UnixStream, revokes: u64, answer: Answer) -> &'static str {
+        match answer {
+            _ if self.is_revoked(revokes) => REVOKED,
+            Answer::Allowed | Answer::Refused if gone(conn) => "client left during the prompt",
+            Answer::Refused => "busy",
+            Answer::NoTerminal => NO_TERMINAL,
+            Answer::Allowed | Answer::Denied | Answer::Extra => "denied",
         }
     }
 
@@ -202,16 +243,6 @@ impl Launcher {
     }
 }
 
-/// Why `answer` starts nothing; an approval does not when its client has left.
-fn refusal(conn: &UnixStream, answer: Answer) -> &'static str {
-    match answer {
-        Answer::Allowed | Answer::Refused if gone(conn) => "client left during the prompt",
-        Answer::Refused => "busy",
-        Answer::NoTerminal => NO_TERMINAL,
-        Answer::Allowed | Answer::Denied | Answer::Extra => "denied",
-    }
-}
-
 /// `brief` with the preset, and so the provider, the session of `launch` gets.
 fn with_preset(brief: &str, launch: &Launch, inherited: &Inherited) -> String {
     format!("{brief} (preset {})", inherited.preset(launch.preset))
@@ -227,15 +258,6 @@ fn launch_text(
     gpu: bool,
 ) -> String {
     let n = launches.len();
-    let mut named: String = members
-        .iter()
-        .map(|repo| format!("  {}\n", repo.path))
-        .collect();
-
-    if named.is_empty() {
-        named = "  none yet\n".into();
-    }
-
     let mut repos: Vec<&Launch> = Vec::new();
 
     for launch in launches {
@@ -247,35 +269,69 @@ fn launch_text(
         }
     }
 
-    let new = match repos.iter().filter(|launch| launch.new).count() {
-        0 => String::new(),
-        k => format!(
-            "{k} of {m} repositories are new to the task. Starting one records folder\n\
-             trust for it in ~/.claude.json and lets every later child of the task\n\
-             read it, untracked files included.\n\
-             \n",
-            m = repos.len(),
-        ),
-    };
+    let new = new_text(
+        repos.iter().filter(|launch| launch.new).count(),
+        repos.len(),
+    );
     let shared = shared_text(launches, &repos, sessions, root);
     let jobs = jobs_text(&repos);
 
     format!(
         "Meta orchestrator {label} asks to start {n} child session{s}.\n\
-         Each runs unattended in auto mode with {gpu}no host-run. Unless the\n\
-         SSH agent is off, your key signs commits unasked; a push or login asks.\n\
-         \n\
+         {rights}\
          {new}\
          {shared}\
          {jobs}\
-         Each child can read every other repository of the task, untracked\n\
+         {readable}",
+        label = label(task, name),
+        rights = rights_text(gpu),
+        readable = readable_text(
+            members.iter().map(|repo| repo.path.clone()),
+            name.unwrap_or(task)
+        ),
+        s = if n == 1 { "" } else { "s" },
+    )
+}
+
+/// The paragraph on what each child may do.
+pub(super) fn rights_text(gpu: bool) -> String {
+    format!(
+        "Each runs unattended in auto mode with {gpu}no host-run. Unless the\n\
+         SSH agent is off, your key signs commits unasked. A push or login that is\n\
+         not approved ahead asks, or is refused under /away.\n\
+         \n",
+        gpu = if gpu { "the GPU and " } else { "" },
+    )
+}
+
+/// The paragraph on the `new` ones of `count` repositories, empty without any.
+pub(super) fn new_text(new: usize, count: usize) -> String {
+    if new == 0 {
+        return String::new();
+    }
+
+    format!(
+        "{new} of {count} repositories are new to the task. Starting one records folder\n\
+         trust for it in ~/.claude.json and lets every later child of the task\n\
+         read it, untracked files included.\n\
+         \n"
+    )
+}
+
+/// The paragraphs on what each child of `task` can read, with the `paths` of its members, and how
+/// to look at one.
+pub(super) fn readable_text(paths: impl Iterator<Item = String>, task: &str) -> String {
+    let mut named: String = paths.map(|path| format!("  {path}\n")).collect();
+
+    if named.is_empty() {
+        named = "  none yet\n".into();
+    }
+
+    format!(
+        "Each child can read every other repository of the task, untracked\n\
          files included:\n\
          {named}\n\
-         Look at one with claude-attach {task} <slug>.",
-        label = label(task, name),
-        task = name.unwrap_or(task),
-        gpu = if gpu { "the GPU and " } else { "" },
-        s = if n == 1 { "" } else { "s" },
+         Look at one with claude-attach {task} <slug>."
     )
 }
 
@@ -315,12 +371,7 @@ fn shared_text(launches: &[Launch], repos: &[&Launch], sessions: &[String], root
         return String::new();
     }
 
-    format!(
-        "Sessions of one repository share its checkout and git data, so each\n\
-         can change the work of the others.\n\
-         {others}\
-         \n"
-    )
+    format!("{SHARED}{others}\n")
 }
 
 fn jobs_text(repos: &[&Launch]) -> String {
@@ -346,7 +397,7 @@ fn jobs_text(repos: &[&Launch]) -> String {
     )
 }
 
-fn label(task: &str, name: Option<&str>) -> String {
+pub(super) fn label(task: &str, name: Option<&str>) -> String {
     match name {
         Some(name) => format!("\"{name}\" ({task})"),
         None => format!("\"{task}\""),

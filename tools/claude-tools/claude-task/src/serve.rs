@@ -165,6 +165,7 @@ impl Launcher {
             strip: None,
             screens: Mutex::default(),
             nudges: Mutex::default(),
+            grants: Mutex::default(),
         })
     }
 }
@@ -291,6 +292,11 @@ impl Launcher {
             return Some(status_line(rows, self.given_name()));
         }
 
+        // At any time, since it also cancels the prompt an open request waits for.
+        if let Ok(Request::Revoke(_)) = request {
+            return Some(self.revoke().line());
+        }
+
         let Some(_busy) = Busy::take() else {
             self.note("refused", "reason=\"busy\"");
             return Some(Reply::unattributed("busy").line());
@@ -301,7 +307,10 @@ impl Launcher {
                 Ok(Request::Launch(entries)) => self.report(self.launch(conn, &entries)),
                 Ok(Request::Name(name)) => self.name(&name),
                 Ok(Request::Nudge(session)) => self.nudge(&session),
-                Ok(Request::Status(_)) => unreachable!("a status request is answered above"),
+                Ok(Request::Grant(request)) => self.grant(conn, request),
+                Ok(Request::Status(_) | Request::Revoke(_)) => {
+                    unreachable!("a status request and a revoke are answered above")
+                }
                 Err(reason) => self.invalid(reason, &line),
             }
             .line(),
@@ -347,10 +356,7 @@ impl Launcher {
 
         self.note("named", &format!("name={}", json_string(name)));
 
-        Reply {
-            started: vec![name.into()],
-            refused: Vec::new(),
-        }
+        Reply::started(name)
     }
 }
 

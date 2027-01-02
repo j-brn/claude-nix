@@ -11,6 +11,7 @@ use std::{fs, io};
 use host_prompt::Prompt;
 use host_service::task;
 
+use crate::launch::Grants;
 use crate::record::Inherited;
 use crate::request::Row;
 use crate::resolve::Repo;
@@ -41,6 +42,7 @@ pub(crate) struct Launcher {
     pub(crate) strip: Option<Mutex<Vec<Row>>>,
     pub(crate) screens: Mutex<HashMap<String, (u64, Instant)>>,
     pub(crate) nudges: Mutex<HashMap<String, Instant>>,
+    pub(crate) grants: Mutex<Grants>,
 }
 
 impl Launcher {

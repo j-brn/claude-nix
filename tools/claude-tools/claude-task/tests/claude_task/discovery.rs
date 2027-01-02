@@ -45,7 +45,8 @@ fn discovery_admits_a_new_repository_after_the_prompt() {
         l.fx.zenity.prompts()[0],
         "Meta orchestrator \"demo\" asks to start 2 child sessions.\n\
          Each runs unattended in auto mode with no host-run. Unless the\n\
-         SSH agent is off, your key signs commits unasked; a push or login asks.\n\
+         SSH agent is off, your key signs commits unasked. A push or login that is\n\
+         not approved ahead asks, or is refused under /away.\n\
          \n\
          2 of 2 repositories are new to the task. Starting one records folder\n\
          trust for it in ~/.claude.json and lets every later child of the task\n\

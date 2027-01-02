@@ -5,7 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::bind_entries::binds;
-use super::checks::Launch;
+use super::checks::{Launch, Running};
+use super::grant::{Approval, NOT_APPROVED};
 use crate::files::private_dir;
 use crate::launcher::Launcher;
 use crate::request::{Entry, Refused, Reply};
@@ -16,7 +17,16 @@ impl Launcher {
             Ok(launches) => launches,
             Err(reply) => return reply,
         };
-        let verdicts = self.confirm(conn, &launches);
+        let revokes = match self.spend_approval(&launches) {
+            Approval::Approved => return self.start_all(&launches, since_match),
+            Approval::Ask { revokes } => revokes,
+            Approval::Refused => {
+                let names: Vec<String> = launches.iter().map(Launch::name).collect();
+
+                return Reply::refusing(names.iter().map(String::as_str), NOT_APPROVED);
+            }
+        };
+        let verdicts = self.confirm(conn, &launches, revokes);
         let mut chosen = Vec::new();
         let mut refused = Vec::new();
 
@@ -33,36 +43,36 @@ impl Launcher {
         let mut reply = if chosen.is_empty() {
             Reply::default()
         } else {
-            self.start_all(&chosen)
+            self.start_all(&chosen, since_prompt)
         };
 
         reply.refused.extend(refused);
         reply
     }
 
-    fn start_all(&self, launches: &[Launch]) -> Reply {
+    /// Starts `launches`, unless `newcomer` names something that now runs in one of their
+    /// repositories and that the decision to start them did not take into account.
+    fn start_all(
+        &self,
+        launches: &[Launch],
+        newcomer: fn(&Launch, &Running) -> Option<&'static str>,
+    ) -> Reply {
         let names: Vec<String> = launches.iter().map(Launch::name).collect();
         let names = || names.iter().map(String::as_str);
 
-        // A jail or job may have started in a repository while the prompt was open.
+        // A jail or job may have started in a repository since the first check.
         let running = match self.check_jails(launches) {
             Ok(running) => running,
             Err(reply) => return reply,
         };
-        let unnamed: Vec<Option<&'static str>> = launches
+        let newcomers: Vec<Option<&'static str>> = launches
             .iter()
             .zip(&running)
-            .map(|(launch, running)| {
-                running
-                    .jobs
-                    .iter()
-                    .any(|job| !launch.running.jobs.contains(job))
-                    .then_some("a job started in the repository during the prompt")
-            })
+            .map(|(launch, running)| newcomer(launch, running))
             .collect();
 
-        if unnamed.iter().any(Option::is_some) {
-            return Reply::refusing_each(names().zip(unnamed));
+        if newcomers.iter().any(Option::is_some) {
+            return Reply::refusing_each(names().zip(newcomers));
         }
 
         if let Err(e) = private_dir(&self.run) {
@@ -120,5 +130,25 @@ impl Launcher {
             }));
 
         reply
+    }
+}
+
+/// A job that the prompt for `launch` did not name.
+fn since_prompt(launch: &Launch, running: &Running) -> Option<&'static str> {
+    running
+        .jobs
+        .iter()
+        .any(|job| !launch.running.jobs.contains(job))
+        .then_some("a job started in the repository during the prompt")
+}
+
+/// A job or a session of another task, neither of which a launch approved ahead may run beside.
+fn since_match(_: &Launch, running: &Running) -> Option<&'static str> {
+    if !running.jobs.is_empty() {
+        Some("a job started in the repository")
+    } else if !running.tasks.is_empty() {
+        Some("a session of another task started in the repository")
+    } else {
+        None
     }
 }

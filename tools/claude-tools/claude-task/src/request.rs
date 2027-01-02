@@ -16,6 +16,9 @@ pub(crate) enum Request {
     Name(String),
     /// The session slug of the child to nudge.
     Nudge(String),
+    Grant(GrantRequest),
+    /// A map for the same reason as `Status`.
+    Revoke(Map<String, Value>),
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -36,6 +39,43 @@ impl Entry {
     }
 }
 
+/// Launches to approve ahead, for a number of minutes.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantRequest {
+    pub(crate) mode: Mode,
+    pub(crate) minutes: u32,
+    pub(crate) launches: Vec<GrantEntry>,
+}
+
+/// What becomes of a launch that is not approved ahead: attended it asks the user, away it is
+/// refused.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    Attended,
+    Away,
+}
+
+/// A child session to approve ahead and how often it may start.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantEntry {
+    pub(crate) repo: String,
+    #[serde(default)]
+    pub(crate) line: Option<String>,
+    #[serde(default)]
+    pub(crate) preset: Option<String>,
+    pub(crate) count: u32,
+}
+
+impl GrantEntry {
+    /// The name a reply gives the entry, as [`Entry::name`].
+    pub(crate) fn name(&self) -> String {
+        with_line(&self.repo, self.line.as_deref())
+    }
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Reply {
     pub(crate) started: Vec<String>,
@@ -49,6 +89,14 @@ pub(crate) struct Refused {
 }
 
 impl Reply {
+    /// The reply to a request that did the one thing `name` stands for.
+    pub(crate) fn started(name: &str) -> Self {
+        Self {
+            started: vec![name.into()],
+            refused: Vec::new(),
+        }
+    }
+
     /// A reply to a request that names no repository it could be attributed to.
     pub(crate) fn unattributed(reason: &'static str) -> Self {
         Self::refusing([""], reason)
@@ -136,22 +184,32 @@ pub(crate) fn parse(line: &[u8]) -> Result<Request, &'static str> {
         // JSON escapes can still smuggle control characters past the line check.
         Request::Launch(entries)
             if !entries.iter().all(|e| {
-                printable(e.repo.as_bytes())
-                    && printable(e.brief.as_bytes())
-                    && e.line
-                        .as_ref()
-                        .is_none_or(|line| printable(line.as_bytes()))
+                printable(e.brief.as_bytes()) && printable_session(&e.repo, e.line.as_deref())
             }) =>
         {
             Err("malformed request")
         }
+        Request::Grant(request)
+            if !request
+                .launches
+                .iter()
+                .all(|e| printable_session(&e.repo, e.line.as_deref())) =>
+        {
+            Err("malformed request")
+        }
         Request::Launch(entries) if entries.is_empty() => Err("empty request"),
-        Request::Status(body) if !body.is_empty() => Err("malformed request"),
+        Request::Status(body) | Request::Revoke(body) if !body.is_empty() => {
+            Err("malformed request")
+        }
         Request::Nudge(session) if !task::is_session(session.as_bytes()) => {
             Err("malformed request")
         }
         request => Ok(request),
     }
+}
+
+fn printable_session(repo: &str, line: Option<&str>) -> bool {
+    printable(repo.as_bytes()) && line.is_none_or(|line| printable(line.as_bytes()))
 }
 
 /// Whether `name` matches `[A-Za-z0-9][A-Za-z0-9<punct>]{0,31}`.
@@ -264,6 +322,73 @@ mod tests {
                 ..entry("/a", "b.md")
             }]))
         );
+    }
+
+    #[test]
+    fn parse_accepts_a_grant_with_or_without_line_and_preset() {
+        assert_eq!(
+            parse(br#"{"grant":{"mode":"away","minutes":90,"launches":[{"repo":"/a","count":2},{"repo":"/b","line":"api","preset":"hetzner","count":1}]}}"#),
+            Ok(Request::Grant(GrantRequest {
+                mode: Mode::Away,
+                minutes: 90,
+                launches: vec![
+                    GrantEntry {
+                        repo: "/a".into(),
+                        line: None,
+                        preset: None,
+                        count: 2,
+                    },
+                    GrantEntry {
+                        repo: "/b".into(),
+                        line: Some("api".into()),
+                        preset: Some("hetzner".into()),
+                        count: 1,
+                    },
+                ],
+            }))
+        );
+        assert!(matches!(
+            parse(br#"{"grant":{"mode":"attended","minutes":1,"launches":[]}}"#),
+            Ok(Request::Grant(GrantRequest {
+                mode: Mode::Attended,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse(b"{\"revoke\":{}}\n"),
+            Ok(Request::Revoke(body)) if body.is_empty()
+        ));
+    }
+
+    #[test]
+    fn parse_refuses_a_grant_or_revoke_of_another_form() {
+        for line in [
+            &br#"{"grant":{"minutes":1,"launches":[]}}"#[..],
+            br#"{"grant":{"mode":"Away","minutes":1,"launches":[]}}"#,
+            br#"{"grant":{"mode":"none","minutes":1,"launches":[]}}"#,
+            br#"{"grant":{"mode":null,"minutes":1,"launches":[]}}"#,
+            br#"{"grant":{"mode":"away","launches":[]}}"#,
+            br#"{"grant":{"mode":"away","minutes":-1,"launches":[]}}"#,
+            br#"{"grant":{"mode":"away","minutes":1}}"#,
+            br#"{"grant":{"mode":"away","minutes":1,"launches":[],"reason":"x"}}"#,
+            br#"{"grant":{"mode":"away","minutes":1,"launches":[{"repo":"/a"}]}}"#,
+            br#"{"grant":{"mode":"away","minutes":1,"launches":[{"count":1}]}}"#,
+            br#"{"grant":{"mode":"away","minutes":1,"launches":[{"repo":"/a","count":1,"brief":"b.md"}]}}"#,
+            br#"{"grant":{"mode":"away","minutes":1,"launches":[{"repo":"/a\u0007","count":1}]}}"#,
+            br#"{"grant":{"mode":"away","minutes":1,"launches":[{"repo":"/a","line":"a\n","count":1}]}}"#,
+            br#"{"grant":{"mode":"away","minutes":1,"launches":[]},"revoke":{}}"#,
+            br#"{"grant":{}}"#,
+            br#"{"revoke":[]}"#,
+            br#"{"revoke":null}"#,
+            br#"{"revoke":{"x":1}}"#,
+        ] {
+            assert_eq!(
+                parse(line),
+                Err("malformed request"),
+                "{}",
+                String::from_utf8_lossy(line)
+            );
+        }
     }
 
     #[test]

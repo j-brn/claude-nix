@@ -24,7 +24,8 @@ fn prompt_lists_every_task_repository() {
     let text = format!(
         "Meta orchestrator \"demo\" asks to start 2 child sessions.\n\
          Each runs unattended in auto mode with no host-run. Unless the\n\
-         SSH agent is off, your key signs commits unasked; a push or login asks.\n\
+         SSH agent is off, your key signs commits unasked. A push or login that is\n\
+         not approved ahead asks, or is refused under /away.\n\
          \n\
          Each child can read every other repository of the task, untracked\n\
          files included:\n  {app}\n  {lib}\n  {spare}\n\n\
@@ -300,9 +301,9 @@ fn the_prompts_name_the_preset_of_each_child_session() {
     }
 }
 
-// At 80 by 24 the prompt of two repositories with two children has no row and no column to spare.
+// A terminal 80 wide has no column to spare for these rows.
 #[test]
-fn the_prompt_names_an_inherited_gpu_in_the_same_two_rows() {
+fn the_prompt_names_an_inherited_gpu_in_the_same_rows() {
     for (gpu, access) in [
         (None, "no host-run"),
         (Some("0"), "no host-run"),
@@ -320,13 +321,14 @@ fn the_prompt_names_an_inherited_gpu_in_the_same_two_rows() {
         l.exchange(&line(&[(&app, "brief-1.md")]));
 
         let prompts = l.fx.zenity.prompts();
-        let rows: Vec<&str> = prompts[0].lines().skip(1).take(3).collect();
+        let rows: Vec<&str> = prompts[0].lines().skip(1).take(4).collect();
 
         assert_eq!(
             rows,
             [
                 &format!("Each runs unattended in auto mode with {access}. Unless the"),
-                "SSH agent is off, your key signs commits unasked; a push or login asks.",
+                "SSH agent is off, your key signs commits unasked. A push or login that is",
+                "not approved ahead asks, or is refused under /away.",
                 "",
             ]
         );

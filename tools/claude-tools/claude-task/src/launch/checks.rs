@@ -9,7 +9,7 @@ use host_service::{job, task};
 
 use super::bind_entries::{Units, bind_entries, bind_source, binds, self_binds};
 use crate::launcher::Launcher;
-use crate::request::{Entry, Reply, brief_name, is_name, with_line};
+use crate::request::{Entry, GrantEntry, Reply, brief_name, is_name, with_line};
 use crate::resolve::{Clash, Repo, candidate, check_repo};
 
 /// A checked entry of a launch request.
@@ -58,6 +58,14 @@ struct Known {
     used: io::Result<String>,
 }
 
+impl Known {
+    fn remember(&mut self, repo: &Repo) {
+        if !self.repos.iter().any(|other| other.path == repo.path) {
+            self.repos.push(repo.clone());
+        }
+    }
+}
+
 impl Launcher {
     pub(super) fn validate<'a>(&self, entries: &'a [Entry]) -> Result<Vec<Launch<'a>>, Reply> {
         let used = match fs::read_to_string(self.task_path(".state/used")) {
@@ -76,9 +84,7 @@ impl Launcher {
             .map(|(i, entry)| {
                 let launch = self.check_entry(entry, &entries[..i], &known)?;
 
-                if launch.new && !known.repos.iter().any(|repo| repo.path == launch.repo.path) {
-                    known.repos.push(launch.repo.clone());
-                }
+                known.remember(&launch.repo);
 
                 Ok(launch)
             })
@@ -115,27 +121,55 @@ impl Launcher {
         Ok(launches)
     }
 
+    /// Checks what `entries` name, and returns for each whether its repository is new to the task.
+    pub(super) fn validate_grant(&self, entries: &[GrantEntry]) -> Result<Vec<bool>, Reply> {
+        let members = self.members().clone();
+        let mut known = Known {
+            repos: members.clone(),
+            members,
+            used: Ok(String::new()),
+        };
+        let checked: Vec<Result<bool, &'static str>> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                check_names(entry.line.as_deref(), entry.preset.as_deref())?;
+
+                if entries[..i].iter().any(|other| {
+                    other.repo == entry.repo
+                        && other.line == entry.line
+                        && other.preset == entry.preset
+                }) {
+                    return Err("named twice");
+                }
+
+                let (repo, new) = self.entry_repo(&entry.repo, &known)?;
+
+                check_repo(&self.projects, &repo)?;
+                known.remember(&repo);
+
+                Ok(new)
+            })
+            .collect();
+
+        if !checked.iter().all(Result::is_ok) {
+            let names: Vec<String> = entries.iter().map(GrantEntry::name).collect();
+
+            return Err(Reply::refusing_each(names.iter().zip(&checked).map(
+                |(name, checked)| (name.as_str(), checked.as_ref().err().copied()),
+            )));
+        }
+
+        Ok(checked.into_iter().flatten().collect())
+    }
+
     fn check_entry<'a>(
         &self,
         entry: &'a Entry,
         earlier: &[Entry],
         known: &Known,
     ) -> Result<Launch<'a>, &'static str> {
-        if entry
-            .line
-            .as_ref()
-            .is_some_and(|line| !task::is_line(line.as_bytes()))
-        {
-            return Err("invalid line");
-        }
-
-        if entry
-            .preset
-            .as_ref()
-            .is_some_and(|preset| !is_name(preset.as_bytes(), b"._-"))
-        {
-            return Err("invalid preset");
-        }
+        check_names(entry.line.as_deref(), entry.preset.as_deref())?;
 
         if earlier
             .iter()
@@ -324,6 +358,18 @@ impl Launcher {
 
         bind_entries(&String::from_utf8_lossy(&output.stdout))
     }
+}
+
+fn check_names(line: Option<&str>, preset: Option<&str>) -> Result<(), &'static str> {
+    if line.is_some_and(|line| !task::is_line(line.as_bytes())) {
+        return Err("invalid line");
+    }
+
+    if preset.is_some_and(|preset| !is_name(preset.as_bytes(), b"._-")) {
+        return Err("invalid preset");
+    }
+
+    Ok(())
 }
 
 /// Whether a unit binds `repo`, a directory above it or one inside it.

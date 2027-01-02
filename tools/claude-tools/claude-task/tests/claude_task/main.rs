@@ -12,6 +12,7 @@ mod child;
 mod clear;
 mod discovery;
 mod fixture;
+mod grant;
 mod launch;
 mod launch_beside_job;
 mod line;

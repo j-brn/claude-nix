@@ -306,7 +306,8 @@ fn a_repository_with_a_line_session_is_named_as_shared() {
         format!(
             "Meta orchestrator \"demo\" asks to start 1 child session.\n\
              Each runs unattended in auto mode with no host-run. Unless the\n\
-             SSH agent is off, your key signs commits unasked; a push or login asks.\n\
+             SSH agent is off, your key signs commits unasked. A push or login that is\n\
+             not approved ahead asks, or is refused under /away.\n\
              \n\
              Each child can read every other repository of the task, untracked\n\
              files included:\n  {app}\n  {lib}\n\n\

@@ -1,7 +1,7 @@
-//! The launcher's client inside the meta orchestrator's jail: sends one launch, name or
-//! nudge request and prints the reply line. Exits 0 when every repository started, the
-//! name was registered or the child was nudged, 1 when anything was refused, and 125 when
-//! no reply came.
+//! The launcher's client inside the meta orchestrator's jail: sends one launch, name, nudge,
+//! grant or revoke request and prints the reply line. Exits 0 when every repository started, the
+//! name was registered, the child was nudged, the launches were approved ahead or that approval
+//! was revoked, 1 when anything was refused, and 125 when no reply came.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -15,7 +15,9 @@ use serde::Deserialize;
 #[derive(Parser)]
 struct Cli {
     /// The request, such as `{"launch":[{"repo":"/abs/path","brief":"brief-1.md"}]}`,
-    /// `{"name":"<name>"}` or `{"nudge":"<session>"}`.
+    /// `{"name":"<name>"}`, `{"nudge":"<session>"}`,
+    /// `{"grant":{"mode":"attended","minutes":720,"launches":[{"repo":"/abs/path","count":1}]}}`
+    /// or `{"revoke":{}}`.
     #[arg(allow_hyphen_values = true)]
     request: String,
 }

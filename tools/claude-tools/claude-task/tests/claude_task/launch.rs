@@ -74,7 +74,8 @@ fn two_child_prompts(l: &Launcher, app: &str, lib: &str, brief: &str) -> [String
         format!(
             "Meta orchestrator \"demo\" asks to start 2 child sessions.\n\
              Each runs unattended in auto mode with no host-run. Unless the\n\
-             SSH agent is off, your key signs commits unasked; a push or login asks.\n\
+             SSH agent is off, your key signs commits unasked. A push or login that is\n\
+             not approved ahead asks, or is refused under /away.\n\
              \n\
              Each child can read every other repository of the task, untracked\n\
              files included:\n  {app}\n  {lib}\n\n\

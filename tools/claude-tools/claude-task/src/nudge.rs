@@ -25,10 +25,7 @@ impl Launcher {
         match self.try_nudge(session) {
             Ok(()) => {
                 self.note("nudged", &format!("session={}", json_string(session)));
-                Reply {
-                    started: vec![session.into()],
-                    refused: Vec::new(),
-                }
+                Reply::started(session)
             }
             Err(reason) => {
                 self.note(
