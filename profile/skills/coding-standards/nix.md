@@ -202,7 +202,7 @@ Reach for `runCommand` (which can be substituted from a binary cache or built re
 
 ### Testing
 
-`nix flake check` evaluates the flake's outputs, each `nixosConfigurations` entry among them, and builds `checks`; it does not evaluate Home Manager configurations unless a check does. Run it after any change to `flake.nix`, a module, or a derivation. Prefer `nix build --no-link` for validating that a derivation actually builds, since `--no-link` avoids leaving a `result` symlink as a GC root the working tree doesn't need.
+`nix flake check` evaluates the flake's outputs, each `nixosConfigurations` entry among them, and builds `checks`; it does not evaluate Home Manager configurations unless a check does. It is the full check for a change to `flake.nix`, a module, or a derivation. For the short check of the outputs a change affects, prefer `nix build --no-link`, since `--no-link` avoids leaving a `result` symlink as a GC root the working tree doesn't need.
 
 For NixOS modules with meaningful runtime behavior, a `nixosTest` (a full VM-based integration test) is the standard way to verify a service actually starts and behaves correctly, not just that its module evaluates without error.
 

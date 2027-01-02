@@ -57,7 +57,7 @@ The Google Rust style guide is adopted for its general rules. The API design rul
 - Configure Clippy in `[workspace.lints.clippy]`, or in `[lints.clippy]` for a crate outside a workspace, not with scattered `#![warn]` attributes.
 - Commit `Cargo.lock` by default, for libraries as well as binaries.
 - Generate code in `build.rs` into `OUT_DIR` and include it with `include!(concat!(env!("OUT_DIR"), "/name.rs"))`, with a `cargo::rerun-if-changed` line per input; never write generated code under `src/`.
-- Run the checks the task names. When it names none, run `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test`, or `nix flake check` where the flake's checks cover them.
+- Run the checks the task names. When it names none, run `cargo fmt`, and `cargo clippy --all-targets -- -D warnings` and `cargo test` for the crate you changed.
 
 **Style**
 - Prefer unique ownership and borrowing over `Rc` and `Arc`. Call `.clone()` only for a real deep copy, never to satisfy the borrow checker; restructure ownership instead. Cloning an `Rc` or `Arc` is fine.
