@@ -209,20 +209,20 @@ impl Broker {
         command: &HostCommand,
         unlock_until: Duration,
     ) -> Option<(Child, Option<Pipe>)> {
-        let (dir, real) = self.check(client, &command.cmd, &command.cwd, &command.reason)?;
+        let dir = self.check(client, &command.cmd, &command.cwd, &command.reason)?;
 
-        if !self.confirm(client, command, &real) {
+        if !self.confirm(client, command) {
             return None;
         }
 
-        let pipe = self.unlock_pipe(command, &real, unlock_until);
+        let pipe = self.unlock_pipe(command, unlock_until);
         let path = pipe.as_ref().map(Pipe::path);
         let child = self.run_bash(client, &command.cmd, &dir, unlock_until, path)?;
 
         Some((child, pipe))
     }
 
-    fn confirm(&self, client: Client, command: &HostCommand, real: &str) -> bool {
+    fn confirm(&self, client: Client, command: &HostCommand) -> bool {
         // The jail's values are printable ASCII, so only the broker writes a line break or MARK,
         // and --no-wrap keeps zenity from adding a row of their text without it.
         let sentence = format!(
@@ -234,7 +234,7 @@ impl Broker {
             "{}\n\n{}\n\ncwd:\n{}\n\nUnchecked reason from the session:\n{}\n\n{}",
             wrap_words(&sentence, WRAP),
             wrap(&command.cmd),
-            wrap(real),
+            wrap(&command.cwd),
             wrap(&command.reason),
             self.list_writable()
         );
@@ -245,7 +245,6 @@ impl Broker {
             &text,
             &self.meta_subject(),
             command,
-            real,
         )
     }
 
@@ -277,7 +276,7 @@ impl Broker {
         }
     }
 
-    /// Asks the user `text`, logs the answer to `command` in `real` after `subject`, and tells the
+    /// Asks the user `text`, logs the answer to `command` after `subject`, and tells the
     /// client when it is not a yes.
     pub(crate) fn decide(
         &self,
@@ -286,7 +285,6 @@ impl Broker {
         text: &str,
         subject: &str,
         command: &HostCommand,
-        real: &str,
     ) -> bool {
         let answer = self.prompt.ask(
             &[&format!("--title={title}"), "--width=760", "--no-wrap"],
@@ -299,7 +297,7 @@ impl Broker {
             self.outcome(decision),
             &format!(
                 "{subject}cwd={} cmd={} reason={}",
-                json_string(real),
+                json_string(&command.cwd),
                 json_string(&command.cmd),
                 json_string(&command.reason)
             ),

@@ -20,11 +20,7 @@ fn cwd_in_a_listed_root_outside_the_root_refused() {
 
     assert_eq!(
         b.exchange(&request("true", &extra.display().to_string())),
-        reply(
-            125,
-            "",
-            &format!("host-run: cwd not shared with host; cd into {}\n", b.root())
-        )
+        b.unshared("host-run")
     );
     assert!(b.zenity.prompts().is_empty());
 }
@@ -122,8 +118,8 @@ fn bad_request_refused_without_prompt() {
         (request("true", "relative"), "cwd-outside"),
         (request("true", &b.path("missing")), "cwd-missing"),
         (request("true", "/"), "cwd-outside"),
-        (request("true", &b.path("up")), "cwd-outside"),
-        (request("true", &b.path("nl")), "control-char"),
+        (request("true", &b.path("up")), "cwd-missing"),
+        (request("true", &b.path("nl")), "cwd-missing"),
         (request("true", &long), "cwd-length"),
         (
             line(serde_json::json!({ "cmd": "true", "cwd": root, "reason": REASON, "x": 1 })),
@@ -165,7 +161,7 @@ fn bad_request_refused_without_prompt() {
         );
     }
     assert!(b.zenity.prompts().is_empty());
-    let outside = format!("host-run: cwd not shared with host; cd into {root}\n");
+    let outside = b.unshared("host-run").2;
 
     assert_eq!(b.exchange(&request("true", "/")).2, outside);
     assert_eq!(b.exchange(&request("true", "/missing")).2, outside);

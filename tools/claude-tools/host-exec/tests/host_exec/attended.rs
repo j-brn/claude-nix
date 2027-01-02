@@ -10,7 +10,7 @@ use test_support::wait_until;
 use crate::fixture::{Broker, DENIED, REASON, UNIT, line, reply, request, run};
 use crate::grant::{GRANTED, NOT_GRANTED, entry, grant, revoke};
 
-const OPEN: &str = "host-run: refused, another host prompt is open\n";
+pub(crate) const OPEN: &str = "host-run: refused, another host prompt is open\n";
 
 pub(crate) fn attended(commands: &[Value]) -> Value {
     let mut request = grant(commands);

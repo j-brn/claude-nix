@@ -1,84 +1,75 @@
 //! The check of the directory that a request names.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Component, Path};
 
-use host_service::{json_string, printable};
-use nix::fcntl::OFlag;
+use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
 
 use crate::broker::{Broker, Client};
 use crate::request::{Refusal, validate};
 
-const MAX_CWD: usize = 300;
-
 impl Broker {
-    /// The directory `cwd` that `cmd` is to run in and its real path, or `None` when the command is
-    /// refused.
-    pub(crate) fn check(
-        &self,
-        client: Client,
-        cmd: &str,
-        cwd: &str,
-        reason: &str,
-    ) -> Option<(File, String)> {
-        if let Err(refusal) = validate(cmd, cwd, reason) {
-            self.invalid(client, refusal, cmd);
-            return None;
-        }
-
-        let Ok(dir) = open_dir(cwd) else {
-            self.invalid(client, Refusal::CwdMissing, cmd);
-            return None;
-        };
-        let real = self.check_cwd(client, cmd, &dir)?;
-
-        Some((dir, real))
+    /// The directory `cwd` that `cmd` is to run in, or `None` when the command is refused. `cwd` has to
+    /// be the real path: one reached through a symlink is refused like one outside, since the jail can
+    /// lead it past any host path. The clients name their directory by the real path.
+    pub(crate) fn check(&self, client: Client, cmd: &str, cwd: &str, reason: &str) -> Option<File> {
+        validate(cmd, cwd, reason)
+            .and_then(|()| self.open_shared(cwd))
+            .map_err(|refusal| self.invalid(client, refusal, cmd))
+            .ok()
     }
 
-    fn check_cwd(&self, client: Client, cmd: &str, dir: &File) -> Option<String> {
-        let real = match opened_path(dir) {
-            Ok(real) => real,
-            Err(e) => {
-                self.note(
-                    "error",
-                    &format!("cwd unreadable: {e} cmd={}", json_string(cmd)),
-                );
-                self.reply(client, &format!("could not start: {e}"));
-                return None;
-            }
-        };
+    fn open_shared(&self, cwd: &str) -> Result<File, Refusal> {
+        let path = Path::new(cwd);
 
-        if !real.starts_with(&self.root) {
-            self.invalid(client, Refusal::CwdOutside, cmd);
-            return None;
+        // Before the kernel walks the path, since the time of that tells whether a host path exists.
+        if !path.starts_with(&self.root)
+            || path.components().any(|part| part == Component::ParentDir)
+        {
+            return Err(Refusal::CwdOutside);
         }
 
-        // The jail can name a directory with control characters and reach it through an ASCII symlink.
-        let Some(real) = real.to_str().filter(|real| printable(real.as_bytes())) else {
-            self.invalid(client, Refusal::ControlChar, cmd);
-            return None;
-        };
-
-        if real.len() > MAX_CWD {
-            self.invalid(client, Refusal::CwdLength, cmd);
-            return None;
-        }
-
-        Some(real.to_owned())
+        open_dir(cwd).map_err(|_| Refusal::CwdMissing)
     }
 }
 
+/// Opens the directory whose real path is `path`. Following a symlink and comparing the real path
+/// afterwards would not do, since the jail can rename the directory to `path` in between.
 pub(crate) fn open_dir(path: &str) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlag::O_PATH | OFlag::O_DIRECTORY).bits())
-        .open(path)
+    let how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+        .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS);
+    let dir = File::from(openat2(AT_FDCWD, path, how)?);
+    let real = fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
+
+    // As text, since paths also compare equal when one ends in `/` or `/.`.
+    if real.as_os_str() != path {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+
+    Ok(dir)
 }
 
-/// Where the open `dir` is now.
-pub(crate) fn opened_path(dir: &File) -> io::Result<PathBuf> {
-    fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+#[cfg(test)]
+mod tests {
+    use nix::errno::Errno;
+
+    use super::*;
+
+    #[test]
+    fn a_directory_is_opened_by_its_real_path_only() {
+        assert!(open_dir("/proc").is_ok());
+
+        for path in ["/proc/", "/proc/.", "//proc", "/proc/../proc"] {
+            assert!(open_dir(path).is_err(), "{path}");
+        }
+
+        for path in ["/proc/self", "/proc/self/fd"] {
+            let error = open_dir(path).unwrap_err();
+
+            assert_eq!(error.raw_os_error(), Some(Errno::ELOOP as i32), "{path}");
+        }
+    }
 }

@@ -110,16 +110,9 @@ impl Jobs {
         self.root.join(".git").symlink_metadata().is_ok()
     }
 
-    /// The question whether `unit`'s session may start the job `name` in the directory `real`; `git`
+    /// The question whether `unit`'s session may start the job `name` with `command`; `git`
     /// is whether the repository has a `.git`.
-    fn question(
-        &self,
-        unit: &str,
-        name: &str,
-        real: &str,
-        git: bool,
-        command: &HostCommand,
-    ) -> String {
+    fn question(&self, unit: &str, name: &str, git: bool, command: &HostCommand) -> String {
         let (warning, rights) = self.rights(git);
         let sentence =
             format!("Claude jail {unit} asks to start a job that outlives the session.{warning}");
@@ -128,7 +121,7 @@ impl Jobs {
             "{}\n\n{}\n\n{}\n\nUnchecked reason from the session:\n{}\n\n{rights}",
             wrap_words(&sentence, WRAP),
             wrap(&command.cmd),
-            self.place(name, real),
+            self.place(name, &command.cwd),
             wrap(&command.reason)
         )
     }
@@ -153,9 +146,9 @@ impl Jobs {
         (warning, self.writable.list_after(rights))
     }
 
-    /// Where the job `name` in the directory `real` runs, and whether it gets the GPU.
-    pub(crate) fn place(&self, name: &str, real: &str) -> String {
-        let dir = Path::new(real)
+    /// Where the job `name` in the directory `cwd` runs, and whether it gets the GPU.
+    pub(crate) fn place(&self, name: &str, cwd: &str) -> String {
+        let dir = Path::new(cwd)
             .strip_prefix(&self.root)
             .ok()
             .and_then(Path::to_str)
@@ -176,7 +169,6 @@ impl Jobs {
         &self,
         client: Client,
         name: &str,
-        real: String,
         git: bool,
         command: HostCommand,
     ) -> Result<String, String> {
@@ -192,7 +184,7 @@ impl Jobs {
         self.check_free(name)?;
 
         let id = self
-            .record(name, real, git, command)
+            .record(name, git, command)
             .map_err(|e| format!("the job's record cannot be written: {e}"))?;
 
         self.launch(&id)
@@ -202,13 +194,7 @@ impl Jobs {
     }
 
     /// Creates the directory of a new job with its record and an empty log, and returns its id.
-    fn record(
-        &self,
-        name: &str,
-        real: String,
-        git: bool,
-        command: HostCommand,
-    ) -> io::Result<String> {
+    fn record(&self, name: &str, git: bool, command: HostCommand) -> io::Result<String> {
         let (started, id, dir) = loop {
             let started = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -237,7 +223,7 @@ impl Jobs {
                 dev: held.dev(),
                 ino: held.ino(),
                 git,
-                cwd: real,
+                cwd: command.cwd,
                 cmd: command.cmd,
                 reason: command.reason,
                 gpu: self.gpu,
@@ -443,10 +429,11 @@ impl Broker {
     }
 
     fn start_job(&self, client: Client, name: &str, command: HostCommand) {
-        let Some((_, real)) = self.check(client, &command.cmd, &command.cwd, &command.reason)
-        else {
+        let HostCommand { cmd, cwd, reason } = &command;
+
+        if self.check(client, cmd, cwd, reason).is_none() {
             return;
-        };
+        }
 
         if let Err(message) = self.jobs.check_free(name) {
             return self.fail_job(client, name, &message);
@@ -454,26 +441,19 @@ impl Broker {
 
         // One look for the question and the record, since the session can change it meanwhile.
         let git = self.jobs.has_git();
-        let question = self.jobs.question(&self.unit, name, &real, git, &command);
+        let question = self.jobs.question(&self.unit, name, git, &command);
         let subject = format!("job={name} ");
 
-        if !self.decide(client, "Claude job", &question, &subject, &command, &real) {
+        if !self.decide(client, "Claude job", &question, &subject, &command) {
             return;
         }
 
-        self.launch_job(client, name, real, git, command);
+        self.launch_job(client, name, git, command);
     }
 
-    /// Starts the approved job `name` in the directory `real` and tells the client what became of it.
-    pub(crate) fn launch_job(
-        &self,
-        client: Client,
-        name: &str,
-        real: String,
-        git: bool,
-        command: HostCommand,
-    ) {
-        match self.jobs.start(client, name, real, git, command) {
+    /// Starts the approved job `name` and tells the client what became of it.
+    pub(crate) fn launch_job(&self, client: Client, name: &str, git: bool, command: HostCommand) {
+        match self.jobs.start(client, name, git, command) {
             Ok(id) => {
                 self.note("job-start", &format!("job={name} id={id}"));
                 self.succeed(client, &format!("started {name}\n"));

@@ -1,4 +1,4 @@
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::{fs, thread};
 
@@ -103,15 +103,14 @@ fn denied_does_not_run() {
 }
 
 #[test]
-fn prompt_shows_resolved_cwd_and_runs_there() {
+fn prompt_shows_the_cwd_and_runs_there() {
     let b = Broker::start();
     let real = b.path("sub");
 
     fs::create_dir(&real).unwrap();
-    symlink(&real, b.path("link")).unwrap();
 
     assert_eq!(
-        b.exchange(&request("pwd -P", &b.path("link"))),
+        b.exchange(&request("pwd -P", &real)),
         reply(0, &format!("{real}\n"), "")
     );
     let prompts = b.zenity.prompts();

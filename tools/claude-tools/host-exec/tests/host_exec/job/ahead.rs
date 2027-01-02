@@ -27,11 +27,18 @@ fn with_jobs(mut request: Value, jobs: &[Value]) -> Value {
     request
 }
 
-/// What an unlisted start gets in each mode when the user says no to every prompt.
-fn modes() -> [(Value, String); 2] {
+type Answer = fn(&Broker) -> String;
+
+/// What an unlisted start gets in each mode when the user says no to every prompt, and what one gets
+/// whose directory is not named by its real path.
+fn modes() -> [(Value, String, Answer); 2] {
+    fn refused() -> String {
+        NOT_GRANTED.replace("host-run", "jail-job")
+    }
+
     [
-        (attended(&[]), DENIED.into()),
-        (grant(&[]), NOT_GRANTED.replace("host-run", "jail-job")),
+        (attended(&[]), DENIED.into(), |b| b.unshared("jail-job").2),
+        (grant(&[]), refused(), |_| refused()),
     ]
 }
 
@@ -73,7 +80,7 @@ impl Broker {
 
 #[test]
 fn a_listed_job_starts_without_a_prompt_until_its_starts_are_spent() {
-    for (request, unlisted) in modes() {
+    for (request, unlisted, _) in modes() {
         let b = approved(request, &[job("train", CMD, "ROOT", 2)], |_| {});
 
         for left in [1, 0] {
@@ -100,22 +107,23 @@ fn a_listed_job_starts_without_a_prompt_until_its_starts_are_spent() {
 
 #[test]
 fn only_the_exact_name_command_and_directory_match() {
-    for (request, unlisted) in modes() {
+    for (request, unlisted, misnamed) in modes() {
         let b = approved(request, &[job("train", CMD, "ROOT", 1)], |b| {
             fs::create_dir(b.root.join("sub")).unwrap();
         });
         let root = b.root();
+        let misnamed = misnamed(&b);
 
-        for (name, cmd, cwd) in [
-            ("train2", CMD, &*root),
-            ("train", "python train.pz", &root),
-            ("train", "python train.py ", &root),
-            ("train", CMD, &b.path("sub")),
-            ("train", CMD, &format!("{root}/")),
+        for (name, cmd, cwd, answer) in [
+            ("train2", CMD, &*root, &unlisted),
+            ("train", "python train.pz", &root, &unlisted),
+            ("train", "python train.py ", &root, &unlisted),
+            ("train", CMD, &b.path("sub"), &unlisted),
+            ("train", CMD, &format!("{root}/"), &misnamed),
         ] {
             let (code, _, err) = b.exchange(&job_line(start(name, cmd, cwd, REASON)));
 
-            assert_eq!((code, &err), (Some(125), &unlisted), "{name} {cmd} {cwd}");
+            assert_eq!((code, &err), (Some(125), answer), "{name} {cmd} {cwd}");
         }
 
         assert!(!b.launched());
@@ -125,7 +133,7 @@ fn only_the_exact_name_command_and_directory_match() {
 
 #[test]
 fn a_taken_name_spends_no_start() {
-    for (request, _) in modes() {
+    for (request, ..) in modes() {
         let b = approved(request, &[job("train", CMD, "ROOT", 1)], |_| {});
         let id = b.add("train", &b.root(), RUNNING, b"", Duration::ZERO);
 
@@ -219,22 +227,9 @@ fn a_listed_directory_led_elsewhere_does_not_tell_whether_a_host_path_exists() {
     assert_eq!(b.zenity.prompts().len(), 1);
 
     let b = approved(attended(&[]), &jobs, setup);
-    let outside = reply(
-        125,
-        "",
-        &format!("jail-job: cwd not shared with host; cd into {}\n", b.root()),
-    );
 
     // Without an open prompt a start is answered as without an approval.
-    assert_eq!(
-        probes(&b),
-        [
-            outside.clone(),
-            reply(125, "", DENIED),
-            outside.clone(),
-            outside
-        ]
-    );
+    assert_eq!(probes(&b), vec![b.unshared("jail-job"); 4]);
 
     b.zenity.hold_prompt();
     thread::scope(|s| {
@@ -253,7 +248,7 @@ fn a_listed_directory_led_elsewhere_does_not_tell_whether_a_host_path_exists() {
 
 #[test]
 fn a_changed_git_or_directory_is_not_what_was_approved() {
-    for (request, unlisted) in modes() {
+    for (request, unlisted, misnamed) in modes() {
         for git in [true, false] {
             let b = approved(request.clone(), &[job("train", CMD, "ROOT", 1)], |b| {
                 if git {
@@ -288,7 +283,7 @@ fn a_changed_git_or_directory_is_not_what_was_approved() {
 
         fs::remove_dir(&sub).unwrap();
         symlink(&b.root, &sub).unwrap();
-        assert_eq!(b.exchange(&raw), reply(125, "", &unlisted));
+        assert_eq!(b.exchange(&raw), reply(125, "", &misnamed(&b)));
         assert!(!b.launched());
         fs::remove_file(&sub).unwrap();
         fs::create_dir(&sub).unwrap();
@@ -336,7 +331,7 @@ fn a_grant_that_ends_or_changes_during_the_check_of_the_name_starts_nothing() {
         b.zenity.set("answer", "1");
     };
 
-    for (request, unlisted) in modes() {
+    for (request, unlisted, _) in modes() {
         let b = approved(request.clone(), &jobs, |_| {});
         let revoked = || assert_eq!(b.exchange(&line(revoke())), reply(0, "revoked\n", ""));
 
@@ -361,7 +356,7 @@ fn a_grant_that_ends_or_changes_during_the_check_of_the_name_starts_nothing() {
 
 #[test]
 fn a_new_grant_with_another_git_does_not_allow_a_start_that_was_matched_before() {
-    for (request, unlisted) in modes() {
+    for (request, unlisted, _) in modes() {
         let jobs = [job("train", CMD, "ROOT", 1)];
         let git = |b: &Broker| b.root.join(".git");
         let b = approved(attended(&[]), &jobs, |b| fs::create_dir(git(b)).unwrap());
@@ -425,7 +420,7 @@ fn job_entries_beyond_the_limits_are_refused_without_a_prompt() {
         (vec![job("Train", CMD, &root, 1)], "bad-name"),
         (vec![job("train", "", &root, 1)], "length"),
         (vec![job("train", CMD, "/", 1)], "cwd-outside"),
-        (vec![job("train", CMD, "/missing", 1)], "cwd-missing"),
+        (vec![job("train", CMD, "/missing", 1)], "cwd-outside"),
         (vec![extra], "json"),
     ] {
         let request = with_jobs(attended(&[]), &jobs);

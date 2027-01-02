@@ -3,6 +3,7 @@
 //! `terminal` show its prompts on a real tmux server of their own.
 
 mod attended;
+mod cwd;
 mod exec;
 mod fixture;
 mod grant;

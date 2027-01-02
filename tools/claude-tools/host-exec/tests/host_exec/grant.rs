@@ -505,7 +505,7 @@ fn a_request_beyond_the_limits_is_refused_without_a_prompt() {
         (grant(&[one(), one()]), "bad-grant"),
         (
             grant(&[one(), entry("true", &b.path("link"), 2)]),
-            "cwd-outside",
+            "cwd-missing",
         ),
         (grant(&[entry("", &root, 1)]), "length"),
         (grant(&[entry(&"x".repeat(1001), &root, 1)]), "length"),
@@ -513,7 +513,7 @@ fn a_request_beyond_the_limits_is_refused_without_a_prompt() {
         (grant(&[entry("\u{430}", &root, 1)]), "control-char"),
         (grant(&[entry("true", "relative", 1)]), "cwd-outside"),
         (grant(&[one(), entry("true", "/", 1)]), "cwd-outside"),
-        (grant(&[entry("true", &b.path("up"), 1)]), "cwd-outside"),
+        (grant(&[entry("true", &b.path("up"), 1)]), "cwd-missing"),
         (grant(&[entry("true", &b.path("no"), 1)]), "cwd-missing"),
         (grant(&[entry("true", &long, 1)]), "cwd-length"),
         (with("x", json!(1)), "json"),

@@ -160,6 +160,17 @@ impl Broker {
         self.root.display().to_string()
     }
 
+    /// What `client` gets for every directory that it may not use.
+    pub(crate) fn unshared(&self, client: &str) -> Reply {
+        let root = self.root();
+
+        reply(
+            125,
+            "",
+            &format!("{client}: cwd not shared with host; cd into {root}\n"),
+        )
+    }
+
     pub(crate) fn connect(&self, raw: &[u8]) -> UnixStream {
         let mut conn = UnixStream::connect(&self.sock).unwrap();
 

@@ -1,15 +1,13 @@
 //! Commands and jobs that the user approves ahead.
 
-use std::fs::File;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use host_service::{boottime, gone, json_string, task, wrap_words};
 
 use crate::broker::{Broker, Client};
-use crate::cwd::{open_dir, opened_path};
+use crate::cwd::open_dir;
 use crate::request::{
     GrantCommand, GrantJob, GrantRequest, GrantTerms, HostCommand, JobRequest, Mode, Refusal,
     Request, WRAP, valid_reason, validate, wrap,
@@ -163,7 +161,7 @@ impl Broker {
 
         let found = grants
             .find(command)
-            .and_then(|granted| Some((granted, open_granted(cwd)?)));
+            .and_then(|granted| Some((granted, open_dir(cwd).ok()?)));
         let Some((granted, dir)) = found else {
             return self.refuse_if_away(client, grants, cmd, cwd);
         };
@@ -217,7 +215,7 @@ impl Broker {
             return true;
         }
 
-        if open_granted(cwd).is_none() || self.jobs.has_git() != git {
+        if open_dir(cwd).is_err() || self.jobs.has_git() != git {
             return self.refuse_if_away(client, self.lock_grants(), cmd, cwd);
         }
 
@@ -251,7 +249,7 @@ impl Broker {
         );
         drop(grants);
 
-        self.launch_job(client, name, cwd.clone(), git, command);
+        self.launch_job(client, name, git, command);
 
         true
     }
@@ -366,7 +364,7 @@ impl Broker {
             .iter()
             .map(|c| (&c.cmd, &c.cwd))
             .chain(jobs.iter().map(|j| (&j.cmd, &j.cwd)))
-            .all(|(cmd, cwd)| self.check_real(client, cmd, cwd, reason))
+            .all(|(cmd, cwd)| self.check(client, cmd, cwd, reason).is_some())
     }
 
     fn ask_grant(&self, client: Client, terms: &GrantTerms, git: bool) -> Result<(), Refusal> {
@@ -381,21 +379,6 @@ impl Broker {
             Refusal::NoTerminal => Refusal::GrantUnshown,
             refusal => refusal,
         })
-    }
-
-    // Refuses a path through a symlink like one outside, since the jail can lead it past any host
-    // path. The clients name their directory by the real path.
-    fn check_real(&self, client: Client, cmd: &str, cwd: &str, reason: &str) -> bool {
-        let Some((_, real)) = self.check(client, cmd, cwd, reason) else {
-            return false;
-        };
-        let is_real = real == cwd;
-
-        if !is_real {
-            self.invalid(client, Refusal::CwdOutside, cmd);
-        }
-
-        is_real
     }
 
     fn grant_text(&self, terms: &GrantTerms, git: bool) -> String {
@@ -488,14 +471,6 @@ impl Broker {
             )
         })
     }
-}
-
-/// The directory `cwd`, or `None` when there is none any more or the jail has put a symlink in its
-/// place since the approval.
-fn open_granted(cwd: &str) -> Option<File> {
-    open_dir(cwd)
-        .ok()
-        .filter(|dir| opened_path(dir).is_ok_and(|real| real == Path::new(cwd)))
 }
 
 #[cfg(test)]

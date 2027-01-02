@@ -5,6 +5,7 @@ use host_service::{json_string, printable};
 use serde::Deserialize;
 
 const MAX_CMD: usize = 1000;
+const MAX_CWD: usize = 300;
 const MAX_ENTRIES: usize = 4;
 // With the mark, the widest row the terminal prompt shows whole at 80 columns.
 pub(crate) const WRAP: usize = 71;
@@ -268,6 +269,8 @@ pub(crate) fn validate(cmd: &str, cwd: &str, reason: &str) -> Result<(), Refusal
         Err(Refusal::Length)
     } else if !valid_reason(reason) {
         Err(Refusal::Reason)
+    } else if cwd.len() > MAX_CWD {
+        Err(Refusal::CwdLength)
     } else if !cwd.starts_with('/') {
         Err(Refusal::CwdOutside)
     } else {

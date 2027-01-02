@@ -169,12 +169,11 @@ fn remove(path: &Path) {
 }
 
 impl Broker {
-    /// A FIFO for the approved `command` in `real` that raises the unlock screen until the time
+    /// A FIFO for the approved `command` that raises the unlock screen until the time
     /// `until` since the epoch, or `None` when no such screen could show.
     pub(crate) fn unlock_pipe(
         &'static self,
         command: &HostCommand,
-        real: &str,
         until: Duration,
     ) -> Option<Pipe> {
         let unlocks = self.unlocks.as_ref()?;
@@ -193,7 +192,7 @@ impl Broker {
                 file,
                 path: pipe.path.clone(),
                 ended: Arc::clone(&pipe.ended),
-                text: self.unlock_text(command, real),
+                text: self.unlock_text(command),
                 cmd: command.cmd.clone(),
                 until,
                 asked: Cell::new(None),
@@ -210,7 +209,7 @@ impl Broker {
     }
 
     // Only what the user approved, as the approval showed it.
-    fn unlock_text(&self, command: &HostCommand, real: &str) -> String {
+    fn unlock_text(&self, command: &HostCommand) -> String {
         let sentence = format!(
             "{} waits for the password vault in this command, which you approved:",
             self.name_jail()
@@ -220,7 +219,7 @@ impl Broker {
             "{}\n\n{}\n\ncwd:\n{}",
             wrap_words(&sentence, WRAP),
             wrap(&command.cmd),
-            wrap(real)
+            wrap(&command.cwd)
         )
     }
 
