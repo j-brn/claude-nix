@@ -161,6 +161,14 @@ With `claude.review.enable`, review pages are published through the relay. The s
 - While no shell is open, Claude's pane has no label, so Claude can draw a shell and its label too. Trust a shell only after you pressed F9 and see both labels.
 - The jail's tmux has `escape-time 0`, so on a slow link a function key that arrives in parts can be typed as text into the active pane, also the host shell. An outer tmux of yours with `escape-time 0` can cause the same.
 
+## Image paste
+
+- Every session's jail can read an image that Ctrl+V or `claude-paste-image` stored, until the first new image or session launch after 24 hours. That includes an image, or part of one, that was read but not pasted because the 0.7 s ran out.
+- Whatever makes the terminal send Ctrl+V to Claude's pane triggers the read of the clipboard's image.
+- A child's view keeps the environment of the terminal that attached last, also after that terminal left and when the view is opened again, until another terminal attaches. With a local and an SSH terminal on the same meta session, Ctrl+V over SSH can so read the clipboard of the local machine.
+- `claude-paste-image send <host>` trusts that host with the image.
+- tmux holds the keys typed after Ctrl+V for up to about 0.7 s and then gives them to whatever the terminal shows. The limit is below the quiet second of a host prompt, so a held Enter does not approve one.
+
 ## Jobs
 
 - A `jail-job` job keeps the repository, the jail's cache, the extra paths, the network, docker and the GPU until it ends, also after its session has ended.
@@ -176,6 +184,7 @@ With `claude.review.enable`, review pages are published through the relay. The s
 
 - A discovery task's meta orchestrator can read the whole projects directory, untracked files included, and has internet access.
 - Child sessions of a task make git signatures without a prompt, even when `claude.jail.sshAgentMode` says `confirm`. Only `off` holds for them.
+- A child session writes the `view` file that says whether an agent's transcript is open, and controls the screen on which the launcher looks for the agents screen. It can so get a nudge refused, or `continue` typed into another view of itself.
 - A launch records only the path of the brief, so the brief can still change after you approve it.
 - A confirmed member repository gets folder trust, and all later child sessions of the task can read it.
 - The rules for child sessions on pushes and on work on a remote host are instructions, not hooks. Only the SSH login prompt enforces anything, or under a push approval the git relay, which checks a push's host, path, branch and count and refuses other logins. The question about a push shows the remote's name, not its URL.

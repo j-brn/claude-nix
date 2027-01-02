@@ -183,6 +183,7 @@ in {
             "${p.claude-mem-marketplace}/plugin"
             "${inputs.claude-plugins-official}/plugins/code-review"
             "${p.claude-router}"
+            "${p.claude-agent-view}"
           ];
           # The flake pins the plugins. The nixpkgs wrapper forces updates unless FORCE_AUTOUPDATE_PLUGINS is already
           # set, so it belongs in the session environment, not in settings.

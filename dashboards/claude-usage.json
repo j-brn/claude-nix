@@ -585,7 +585,7 @@
       "id": 10,
       "type": "stat",
       "title": "Tokens per day, without cache reads",
-      "description": "UTC days, all machines, the last 52 weeks. Cache reads are left out. Today is not over yet. The average is over active days only, which are days with more than 0 tokens, today included.",
+      "description": "UTC days, all machines, the last 53 weeks. Cache reads are left out. Today is not over yet. The average is over active days only, which are days with more than 0 tokens, today included.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -672,7 +672,7 @@
       "id": 11,
       "type": "status-history",
       "title": "Token calendar, without cache reads",
-      "description": "Tokens of each UTC day over 52 weeks, all machines. Cache reads are left out. Each column is a week from Monday to Sunday, the newest on the right. Four shades of blue, the strongest for the most tokens: more than 0, from 25 %, from 50 % and from 75 % of the busiest day. Grey is a day without use, blank a day still to come. Hover a cell for the amount; the date shown is the Monday of its week. \"Data does not have a time field\" means that the usage service is not reachable.",
+      "description": "Tokens of each UTC day over 53 weeks, all machines. Cache reads are left out. Each column is a week from Monday to Sunday, the newest on the right. Four shades of blue, the strongest for the most tokens: more than 0, from 25 %, from 50 % and from 75 % of the busiest day. Grey is a day without use, blank a day still to come. Hover a cell for the amount; the date shown is the Monday of its week. \"Data does not have a time field\" means that the usage service is not reachable.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1942,8 +1942,8 @@
     {
       "id": 12,
       "type": "table",
-      "title": "Tasks, ${window:text}",
-      "description": "Estimate at API prices, not a bill, in UTC days. Models without a known price have no cost. Tokens of all kinds, cache reads included. A task that also used models without a price shows only the priced part. Top 30 tasks, the rest is (other). A task without a name shows its id as the name. Sorted by cost; select Tokens to sort by usage.",
+      "title": "Meta tasks, ${window:text}",
+      "description": "Only meta tasks, each with its meta session, child sessions and subagents. Work outside a meta task is not listed here. Estimate at API prices, not a bill, in UTC days. Models without a known price have no cost. Tokens of all kinds, cache reads included. A task that also used models without a price shows only the priced part. Top 30 tasks, the rest is (other). A task without a name shows its id as the name. Sorted by cost; select Tokens to sort by usage.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

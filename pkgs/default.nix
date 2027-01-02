@@ -285,6 +285,11 @@ in {
     cp -r -- ${../profile/mods/claude-router} "$out"
   '';
 
+  claude-agent-view = pkgs.runCommand "claude-agent-view" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+    node ${../profile/mods/claude-agent-view.test.mjs} ${../profile/mods/claude-agent-view}/hooks/register.js
+    cp -r -- ${../profile/mods/claude-agent-view} "$out"
+  '';
+
   inherit claude-tools;
 
   # Its own derivation, so the jail's PATH entry offers host-run and jail-job and not the broker.

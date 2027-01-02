@@ -454,6 +454,15 @@ in
     ${lib.getExe packages.claude-mem-sync-test}
     touch -- "$out"
   '';
+  # claude-task recognises Claude Code's agents screen by these texts.
+  agents-screen-text = pkgs.runCommand "claude-agents-screen-text-checked" { } ''
+    sed -n '/^const AGENTS_SCREEN/,/^];/s/^ *"\(.*\)",$/\1/p' ${./tools/claude-tools/claude-task/src/screen.rs} >texts
+    [[ $(wc -l <texts) == 2 ]] || { echo "expected 2 texts in AGENTS_SCREEN" >&2; exit 1; }
+    while IFS= read -r text; do
+      grep -rqF -- "$text" ${alice.claude.package}/bin || { echo "Claude Code no longer holds: $text" >&2; exit 1; }
+    done <texts
+    touch "$out"
+  '';
   # Only the drvPath, so the modules are checked together without building a system.
   modules =
     assert lib.assertMsg (lib.any (a: lib.hasInfix "claude.net differs" a.message) mismatchFailures)
@@ -591,6 +600,8 @@ in
       "the hetzner preset env, and only it, does not name the agents whose model sees images";
     assert lib.assertMsg ((alice.claude.settings.env.DO_NOT_TRACK or null) == "1")
       "settings.env no longer sets DO_NOT_TRACK";
+    assert lib.assertMsg (lib.elem "${alice.claude.internal.packages.claude-agent-view}" (lib.splitString ":" alice.claude.jail.env.CLAUDE_CODE_PLUGIN_DIRS))
+      "the profile no longer loads the claude-agent-view mod";
     assert lib.assertMsg ((alice.claude.settings.idleCompaction or null) == false)
       "the profile no longer turns idle compaction off";
     assert lib.assertMsg ((alice.claude.settings.autoCompactWindow or null) == 1000000)
