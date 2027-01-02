@@ -19,11 +19,11 @@ use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::{task, time};
-use usage_format::{DayName, Index, Invalid, MAX_BODY, Machine, utc_date};
+use usage_format::{DayName, Index, Invalid, MAX_BODY, Machine, TaskIndex, utc_date};
 
 use crate::files::StoreError;
 use crate::hub::Hub;
-use crate::tokens::{Caller, Upload};
+use crate::tokens::Caller;
 
 const JSON: &str = "application/json";
 const METRICS: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -42,6 +42,9 @@ pub fn usage_router(hub: &'static Hub) -> Router {
         .route("/v1/usage/days/{day}", put(put_day))
         .route("/v1/usage/days/{machine}/{day}", get(day))
         .route("/v1/usage/limits", put(put_limits))
+        .route("/v1/usage/tasks/index", get(task_index))
+        .route("/v1/usage/tasks/{day}", put(put_task_day))
+        .route("/v1/usage/task-names", put(put_task_names))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(hub, authenticate))
         .with_state(hub)
@@ -134,25 +137,12 @@ async fn put_day(
     Path(day): Path<String>,
     request: Request,
 ) -> Result<StatusCode, Refusal> {
-    let today = utc_date(SystemTime::now().into());
-    let day = day
-        .parse()
-        .and_then(|day: DayName| day.until_tomorrow(today))
-        .map_err(bad_request)?;
-    let (upload, body) = receive(caller, request).await?;
+    let day = storable(&day)?;
 
-    blocking(move || {
-        let stored = hub.days.put(&caller.machine, day, &body);
-
-        // In this order, so that no upload starts while the body of the last one is still held.
-        drop(body);
-        drop(upload);
-
-        stored.map_err(|e| refused(format_args!("storing {day} of {}", caller.machine), e))
+    store(caller, request, day, move |body| {
+        hub.days.put(&caller.machine, day, body)
     })
-    .await?;
-
-    Ok(StatusCode::NO_CONTENT)
+    .await
 }
 
 async fn put_limits(
@@ -160,29 +150,84 @@ async fn put_limits(
     Extension(caller): Extension<&'static Caller>,
     request: Request,
 ) -> Result<StatusCode, Refusal> {
-    let (upload, body) = receive(caller, request).await?;
-
-    blocking(move || {
-        let stored = hub.limits.put(&caller.machine, &body);
-
-        // In this order, so that no upload starts while the body of the last one is still held.
-        drop(body);
-        drop(upload);
-
-        stored.map_err(|e| refused(format_args!("storing the limits of {}", caller.machine), e))
+    store(caller, request, "the limits", |body| {
+        hub.limits.put(&caller.machine, body)
     })
-    .await?;
-
-    Ok(StatusCode::NO_CONTENT)
+    .await
 }
 
-async fn receive(caller: &'static Caller, request: Request) -> Result<(Upload, Bytes), Refusal> {
+async fn task_index(
+    State(hub): State<&'static Hub>,
+    Extension(caller): Extension<&'static Caller>,
+) -> Result<Response, Refusal> {
+    let stored = blocking(|| hub.task_days.index().remove(&caller.machine)).await;
+    let index = TaskIndex {
+        days: stored.map(|stored| stored.days).unwrap_or_default(),
+    };
+    let json = serde_json::to_vec(&index).map_err(|e| failed("writing the task index", e))?;
+
+    Ok(([(CONTENT_TYPE, JSON)], json).into_response())
+}
+
+async fn put_task_day(
+    State(hub): State<&'static Hub>,
+    Extension(caller): Extension<&'static Caller>,
+    Path(day): Path<String>,
+    request: Request,
+) -> Result<StatusCode, Refusal> {
+    let day = storable(&day)?;
+
+    store(
+        caller,
+        request,
+        format!("the tasks on {day}"),
+        move |body| hub.task_days.put(&caller.machine, day, body),
+    )
+    .await
+}
+
+async fn put_task_names(
+    State(hub): State<&'static Hub>,
+    Extension(caller): Extension<&'static Caller>,
+    request: Request,
+) -> Result<StatusCode, Refusal> {
+    store(caller, request, "the task names", |body| {
+        hub.task_names.put(&caller.machine, body)
+    })
+    .await
+}
+
+fn storable(day: &str) -> Result<DayName, Refusal> {
+    let today = utc_date(SystemTime::now().into());
+
+    day.parse()
+        .and_then(|day: DayName| day.until_tomorrow(today))
+        .map_err(bad_request)
+}
+
+async fn store(
+    caller: &'static Caller,
+    request: Request,
+    what: impl Display + Send + 'static,
+    put: impl FnOnce(&[u8]) -> Result<(), StoreError> + Send + 'static,
+) -> Result<StatusCode, Refusal> {
     let upload = caller.start_upload().await;
     let body = Bytes::from_request(request, &())
         .await
         .map_err(|e| (e.status(), e.body_text()))?;
 
-    Ok((upload, body))
+    blocking(move || {
+        let stored = put(&body);
+
+        // In this order, so that no upload starts while the body of the last one is still held.
+        drop(body);
+        drop(upload);
+
+        stored.map_err(|e| refused(format_args!("storing {what} of {}", caller.machine), e))
+    })
+    .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn day(

@@ -34,12 +34,17 @@ fn no_route_writes_for_another_machine() {
         (format!("days/two/{today}"), 405),
         (format!("days/..%2Ftwo%2F{today}"), 400),
         ("limits/two".to_owned(), 404),
+        (format!("tasks/two/{today}"), 404),
+        (format!("tasks/..%2Ftwo%2F{today}"), 400),
+        ("task-names/two".to_owned(), 404),
     ] {
         assert_eq!(hub.put("one", &path, EMPTY_DAY).status, status, "{path}");
     }
 
     assert!(hub.files("two").is_empty());
     assert!(hub.files("limits").is_empty());
+    assert!(hub.files("_tasks/two").is_empty());
+    assert!(hub.files("_task-names").is_empty());
 }
 
 #[test]
@@ -64,6 +69,9 @@ fn every_route_needs_a_known_token() {
             ("GET", "/v1/usage/days/one/2026-12-01"),
             ("GET", "/v1/usage/days/../x"),
             ("PUT", "/v1/usage/limits"),
+            ("GET", "/v1/usage/tasks/index"),
+            ("PUT", "/v1/usage/tasks/2026-12-01"),
+            ("PUT", "/v1/usage/task-names"),
             ("POST", "/v1/usage/index"),
             ("GET", "/metrics"),
             ("GET", "/"),

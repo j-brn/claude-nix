@@ -110,7 +110,7 @@ fn a_body_has_at_most_a_mebibyte() {
     let day = format!("days/{}", day(0));
     let largest = "x".repeat(MAX_BODY);
 
-    for path in [day.as_str(), "limits"] {
+    for path in [day.as_str(), "limits", "tasks/2026-12-01", "task-names"] {
         assert_eq!(hub.put("one", path, &largest).status, 422);
         assert_eq!(hub.put("one", path, &format!("{largest}x")).status, 413);
     }

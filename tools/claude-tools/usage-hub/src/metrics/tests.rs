@@ -37,8 +37,25 @@ fn usage(today: Date, days: &[(&str, &str, Vec<Row>)]) -> Usage {
     usage
 }
 
+fn add_tasks(usage: &mut Usage, machine: &str, day: &str, rows: Vec<Row>) {
+    let machine = Machine::new(machine).unwrap();
+
+    usage.add_tasks(&machine, day.parse().unwrap(), &DayFile::new(rows).unwrap());
+}
+
+fn task_names(machine: &str, json: &str) -> BTreeMap<Machine, TaskNames> {
+    BTreeMap::from([(
+        Machine::new(machine).unwrap(),
+        TaskNames::parse(json.as_bytes()).unwrap(),
+    )])
+}
+
 fn text(usage: &Usage) -> String {
-    usage.text(&BTreeMap::new(), &BTreeMap::new())
+    text_with(usage, &BTreeMap::new())
+}
+
+fn text_with(usage: &Usage, task_names: &BTreeMap<Machine, TaskNames>) -> String {
+    usage.text(&BTreeMap::new(), &BTreeMap::new(), task_names)
 }
 
 fn samples<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
@@ -56,7 +73,7 @@ fn values<'a>(text: &'a str, before: &str, between: &str) -> Vec<(&'a str, &'a s
 
 #[test]
 fn the_text_of_every_metric() {
-    let usage = usage(
+    let mut usage = usage(
         TODAY,
         &[(
             "one",
@@ -67,6 +84,17 @@ fn the_text_of_every_metric() {
             ],
         )],
     );
+
+    add_tasks(
+        &mut usage,
+        "one",
+        "2027-01-30",
+        vec![
+            row("a (b)", "m", "task-1220-0815", 1, Some(1_234_567)),
+            row("a (b)", "m", "task-1231-0900", 1, None),
+        ],
+    );
+
     let limit = |name, percent, resets_at: Option<u64>| Limit {
         name: usage_format::LimitName::new(name).unwrap(),
         percent: usage_format::Percent::try_from(percent).unwrap(),
@@ -83,10 +111,12 @@ fn the_text_of_every_metric() {
         Machine::new("one").unwrap(),
         Int53::try_from(1_799_999_999).unwrap(),
     )]);
-    let text = usage.text(&limits, &last_push);
+    let names = task_names("one", r#"{"names":{"task-1220-0815":"away-days"}}"#);
+    let text = usage.text(&limits, &last_push, &names);
     let today: Vec<&str> = text
         .lines()
         .filter(|line| !line.contains("window=\"7d\"") && !line.contains("window=\"30d\""))
+        .filter(|line| !line.contains("week=") || line.contains("week=\"2027-01-25\""))
         .collect();
 
     assert_eq!(today.join("\n") + "\n", include_str!("expected.txt"));
@@ -267,4 +297,209 @@ fn the_smallest_accounts_of_a_machine_join_other() {
     assert_eq!(one[0], pair(OTHER, "1000100"));
     assert_eq!(one[1], pair("n02", "200"));
     assert_eq!(inputs(&days, "two"), [pair("n01", "7")]);
+}
+
+#[test]
+fn the_directories_of_meta_sessions_are_one_project() {
+    let named = |prefix: &str, input| -> Vec<Row> {
+        (1..=20)
+            .map(|i| row("a", "m", &format!("{prefix}{i:02}"), input, Some(1)))
+            .collect()
+    };
+    let mut rows = named("-home-me--local-state-claude-task-task-1227-03", 100);
+
+    rows.push(row("a", "m", "claude-task", 1, Some(1)));
+    rows.extend(named("n", 1_000));
+
+    let text = text(&usage(TODAY, &[("one", "2027-01-30", rows)]));
+    let projects = values(
+        &text,
+        r#"claude_usage_project_tokens{window="today",project=""#,
+        r#""} "#,
+    );
+
+    assert_eq!(projects.len(), 21);
+    assert_eq!(projects[0], (OTHER, "1014"));
+    assert_eq!(projects[1], ("claude-task", "2295"));
+    assert!(text.contains(
+        r#"claude_usage_project_cost_usd{window="today",project="claude-task"} 0.000021"#
+    ));
+}
+
+#[test]
+fn the_smallest_tasks_join_other_of_their_machine() {
+    let tasks = |range: std::ops::RangeInclusive<u64>| -> Vec<Row> {
+        range
+            .map(|i| row("a", "m", &format!("t{i:02}"), i * 100, Some(1)))
+            .collect()
+    };
+    let mut usage = Usage::new(TODAY);
+    let mut two = vec![row("a", "m", OTHER, 1_000_000, Some(1))];
+
+    two.extend(tasks(1..=15));
+    add_tasks(&mut usage, "one", "2027-01-30", tasks(1..=17));
+    add_tasks(&mut usage, "two", "2027-01-30", two);
+
+    let text = text_with(
+        &usage,
+        &task_names("one", r#"{"names":{"t01":"small","t17":"large"}}"#),
+    );
+    let of = |machine| {
+        values(
+            &text,
+            &format!(r#"claude_usage_task_tokens{{window="today",machine="{machine}",task=""#),
+            r#""} "#,
+        )
+    };
+    let (one, two) = (of("one"), of("two"));
+
+    assert_eq!(one.len() + two.len(), 30 + 2);
+    assert_eq!(one[0], (r#"(other)",name="(other)"#, "114"));
+    assert_eq!(one[1], (r#"t02",name="t02"#, "214"));
+    assert_eq!(one[16], (r#"t17",name="large"#, "1714"));
+    assert_eq!(two[0], (r#"(other)",name="(other)"#, "1000128"));
+    assert_eq!(two[1], (r#"t02",name="t02"#, "214"));
+    assert!(text.contains(
+        r#"claude_usage_task_cost_usd{window="today",machine="two",task="(other)",name="(other)"} 0.000002"#
+    ));
+}
+
+#[test]
+fn a_task_is_in_the_windows_of_its_days() {
+    let mut usage = Usage::new(TODAY);
+
+    for (day, input) in [
+        ("2026-12-31", 1),
+        ("2027-01-01", 10),
+        ("2027-01-24", 100),
+        ("2027-01-30", 1_000),
+        ("2027-01-31", 10_000),
+    ] {
+        assert_eq!(
+            usage.covers_tasks(day.parse().unwrap()),
+            [10, 100, 1_000].contains(&input)
+        );
+        add_tasks(
+            &mut usage,
+            "one",
+            day,
+            vec![row("a", "m", "t", input, None)],
+        );
+    }
+
+    assert_eq!(
+        samples(&text(&usage), "claude_usage_task_tokens"),
+        [
+            r#"{window="today",machine="one",task="t",name="t"} 1014"#,
+            r#"{window="7d",machine="one",task="t",name="t"} 1128"#,
+            r#"{window="30d",machine="one",task="t",name="t"} 1152"#,
+        ]
+    );
+}
+
+#[test]
+fn a_name_counts_for_its_machine_while_it_is_stored() {
+    let mut usage = Usage::new(TODAY);
+
+    for (machine, day) in [
+        ("one", "2027-01-02"),
+        ("one", "2027-01-30"),
+        ("two", "2027-01-30"),
+    ] {
+        add_tasks(&mut usage, machine, day, vec![row("a", "m", "t", 1, None)]);
+    }
+
+    let names = |task_names: &BTreeMap<Machine, TaskNames>| -> Vec<String> {
+        let text = text_with(&usage, task_names);
+
+        ["one", "two"]
+            .into_iter()
+            .flat_map(|machine| {
+                let labels = format!(
+                    r#"claude_usage_task_tokens{{window="30d",machine="{machine}",task="t",name=""#
+                );
+
+                values(&text, &labels, r#""} "#)
+            })
+            .map(|(name, tokens)| format!("{name} {tokens}"))
+            .collect()
+    };
+
+    assert_eq!(names(&BTreeMap::new()), ["t 30", "t 15"]);
+    assert_eq!(
+        names(&task_names("one", r#"{"names":{"t":"late"}}"#)),
+        ["late 30", "t 15"]
+    );
+    assert_eq!(
+        names(&task_names("one", r#"{"names":{}}"#)),
+        ["t 30", "t 15"]
+    );
+}
+
+#[test]
+fn the_calendar_has_every_day_from_a_monday_until_today() {
+    for (today, weekday, week, count) in [
+        (date(2027, 1, 25), "Mon", "2027-01-25", 52 * 7 + 1),
+        (date(2027, 1, 30), "Sat", "2027-01-25", 52 * 7 + 6),
+        (date(2027, 1, 31), "Sun", "2027-01-25", 53 * 7),
+        (date(2027, 2, 1), "Mon", "2027-02-01", 52 * 7 + 1),
+    ] {
+        let text = text(&Usage::new(today));
+        let days = samples(&text, "claude_usage_calendar_tokens");
+        let first = monday(today).checked_sub(364.days()).unwrap();
+
+        assert_eq!(days.len(), count, "{today}");
+        assert_eq!(
+            days[0],
+            format!(r#"{{day="{first}",week="{first}",weekday="Mon"}} 0"#)
+        );
+        assert_eq!(
+            days[count - 1],
+            format!(r#"{{day="{today}",week="{week}",weekday="{weekday}"}} 0"#)
+        );
+        assert!(days.is_sorted());
+    }
+}
+
+#[test]
+fn the_calendar_sums_the_machines_without_cache_reads() {
+    let days = [
+        ("one", "2026-12-06", vec![row("a", "m", "p", 1, None)]),
+        ("one", "2027-01-29", vec![row("a", "m", "p", 10, None)]),
+        (
+            "two",
+            "2027-01-29",
+            vec![row("a", "m", "p", 100, None), row("b", "m", "p", 0, None)],
+        ),
+        ("one", "2027-01-31", vec![row("a", "m", "p", 1_000, None)]),
+    ];
+    let text = text(&usage(TODAY, &days));
+    let used: Vec<&str> = samples(&text, "claude_usage_calendar_tokens")
+        .into_iter()
+        .filter(|sample| !sample.ends_with(" 0"))
+        .collect();
+
+    assert_eq!(
+        used,
+        [
+            r#"{day="2026-12-06",week="2026-11-30",weekday="Sun"} 12"#,
+            r#"{day="2027-01-29",week="2027-01-25",weekday="Fri"} 143"#,
+        ]
+    );
+}
+
+#[test]
+fn a_day_before_the_history_is_only_in_the_calendar() {
+    let recent = || ("one", "2027-01-30", vec![row("a", "m", "p", 1, Some(1))]);
+    let old = ("old", "2026-12-31", vec![row("b", "n", "q", 1, None)]);
+    let others = |days: &[(&str, &str, Vec<Row>)]| -> Vec<String> {
+        text(&usage(TODAY, days))
+            .lines()
+            .filter(|line| !line.starts_with("claude_usage_calendar_tokens{"))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    assert!(Usage::new(TODAY).covers(old.1.parse().unwrap()));
+    assert_eq!(others(&[recent(), old]), others(&[recent()]));
 }

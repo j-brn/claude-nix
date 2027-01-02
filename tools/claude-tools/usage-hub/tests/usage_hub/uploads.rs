@@ -7,11 +7,11 @@ use test_support::{Client, WAIT, connect, read_head, wait_until};
 use crate::fixture::{EMPTY_DAY, Hub, day, day_with};
 
 // The service asks for the body only once the upload has its turn.
-fn start_upload(client: &Client) -> TcpStream {
+fn start_upload(client: &Client, path: &str) -> TcpStream {
     let length = EMPTY_DAY.len().to_string();
     let head = client.raw_request(
         "PUT",
-        &format!("/v1/usage/days/{}", day(0)),
+        &format!("/v1/usage/{path}"),
         &[("Content-Length", &length), ("Expect", "100-continue")],
         "",
     );
@@ -30,15 +30,17 @@ fn status(conn: &TcpStream) -> String {
 fn at_most_two_uploads_of_a_machine_run_at_once() {
     let hub = Hub::start(&["one", "two"]);
     let client = hub.client("one");
-    let mut stalled: Vec<TcpStream> = (0..2)
-        .map(|_| {
-            let conn = start_upload(&client);
+    let today = format!("days/{}", day(0));
+    let mut stalled: Vec<TcpStream> = ["tasks/2026-12-01", "task-names"]
+        .into_iter()
+        .map(|path| {
+            let conn = start_upload(&client, path);
 
             assert_eq!(status(&conn), "HTTP/1.1 100 Continue");
             conn
         })
         .collect();
-    let mut third = start_upload(&client);
+    let mut third = start_upload(&client, &today);
 
     third
         .set_read_timeout(Some(Duration::from_millis(500)))
@@ -52,11 +54,7 @@ fn at_most_two_uploads_of_a_machine_run_at_once() {
         .unwrap();
 
     assert!(hub.index("one").machines.is_empty());
-    assert_eq!(
-        hub.put("two", &format!("days/{}", day(0)), EMPTY_DAY)
-            .status,
-        204
-    );
+    assert_eq!(hub.put("two", &today, EMPTY_DAY).status, 204);
 
     stalled.pop();
     assert_eq!(status(&third), "HTTP/1.1 100 Continue");

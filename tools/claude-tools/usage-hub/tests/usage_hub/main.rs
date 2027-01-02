@@ -8,4 +8,5 @@ mod metrics;
 mod restart;
 mod start;
 mod store;
+mod tasks;
 mod uploads;

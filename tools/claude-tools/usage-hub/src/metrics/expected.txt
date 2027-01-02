@@ -21,6 +21,13 @@ claude_usage_project_tokens{window="today",project="q"} 15
 # HELP claude_usage_project_cost_usd Estimated cost of a project, without the calls that have no known price.
 # TYPE claude_usage_project_cost_usd gauge
 claude_usage_project_cost_usd{window="today",project="p"} 1.234567
+# HELP claude_usage_task_tokens Tokens of a task in the window's UTC days.
+# TYPE claude_usage_task_tokens gauge
+claude_usage_task_tokens{window="today",machine="one",task="task-1220-0815",name="away-days"} 15
+claude_usage_task_tokens{window="today",machine="one",task="task-1231-0900",name="task-1231-0900"} 15
+# HELP claude_usage_task_cost_usd Estimated cost of a task, without the calls that have no known price.
+# TYPE claude_usage_task_cost_usd gauge
+claude_usage_task_cost_usd{window="today",machine="one",task="task-1220-0815",name="away-days"} 1.234567
 # HELP claude_usage_day_tokens Tokens of a UTC day.
 # TYPE claude_usage_day_tokens gauge
 claude_usage_day_tokens{day="2027-01-30",machine="one",kind="input"} 2
@@ -28,6 +35,14 @@ claude_usage_day_tokens{day="2027-01-30",machine="one",kind="output"} 4
 claude_usage_day_tokens{day="2027-01-30",machine="one",kind="cache_read"} 6
 claude_usage_day_tokens{day="2027-01-30",machine="one",kind="cache_write"} 8
 claude_usage_day_tokens{day="2027-01-30",machine="one",kind="unclassified"} 10
+# HELP claude_usage_calendar_tokens Tokens of a UTC day on all machines, without cache reads.
+# TYPE claude_usage_calendar_tokens gauge
+claude_usage_calendar_tokens{day="2027-01-25",week="2027-01-25",weekday="Mon"} 0
+claude_usage_calendar_tokens{day="2027-01-26",week="2027-01-25",weekday="Tue"} 0
+claude_usage_calendar_tokens{day="2027-01-27",week="2027-01-25",weekday="Wed"} 0
+claude_usage_calendar_tokens{day="2027-01-28",week="2027-01-25",weekday="Thu"} 0
+claude_usage_calendar_tokens{day="2027-01-29",week="2027-01-25",weekday="Fri"} 0
+claude_usage_calendar_tokens{day="2027-01-30",week="2027-01-25",weekday="Sat"} 24
 # HELP claude_limit_percent How much of the account's limit is used.
 # TYPE claude_limit_percent gauge
 claude_limit_percent{account="a (b)",limit="5-hour"} 90

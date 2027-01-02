@@ -1,17 +1,26 @@
-//! The metrics as text, computed from the days, the limits and the times of the last pushes.
+//! The metrics as text, computed from the days, the limits, the tasks and the times of the last
+//! pushes.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
+use jiff::ToSpan;
 use jiff::civil::Date;
-use usage_format::{Account, DayFile, DayName, Int53, Limit, Machine, Model, OTHER, Project, Row};
+use usage_format::{
+    Account, DayFile, DayName, Int53, Limit, Machine, Model, OTHER, Project, Row, TaskNames,
+};
 
 const WINDOWS: [(&str, i64); 3] = [("today", 1), ("7d", 7), ("30d", 30)];
 const HISTORY_DAYS: i64 = 30;
 const MAX_ACCOUNTS: usize = 20;
 const MAX_MODELS: usize = 15;
 const MAX_PROJECTS: usize = 20;
+const MAX_TASKS: usize = 30;
+const CALENDAR_WEEKS: i64 = 52;
+// A meta session runs in a directory of its own below ~/.local/state/claude-task.
+const TASK_DIRECTORY: &str = "-local-state-claude-task-";
+const TASK_PROJECT: &str = "claude-task";
 const KINDS: [&str; 5] = [
     "input",
     "output",
@@ -19,6 +28,7 @@ const KINDS: [&str; 5] = [
     "cache_write",
     "unclassified",
 ];
+const CACHE_READ: usize = 2;
 
 // The sums are wider than the counts, which can reach 2^53 in each of thousands of rows.
 #[derive(Default)]
@@ -60,12 +70,17 @@ impl Totals {
     fn all_tokens(&self) -> u128 {
         self.tokens.iter().sum()
     }
+
+    fn without_cache_reads(&self) -> u128 {
+        self.all_tokens() - self.tokens[CACHE_READ]
+    }
 }
 
 #[derive(Default)]
 struct Window {
     models: BTreeMap<(Machine, Account, Model), Totals>,
     projects: BTreeMap<Project, Totals>,
+    tasks: BTreeMap<(Machine, Project), Totals>,
     unpriced_tokens: u128,
 }
 
@@ -83,7 +98,7 @@ impl Window {
                     .filter(|((m, _, _), _)| m == machine)
                     .map(|((_, account, _), totals)| (account.as_str(), totals));
 
-                (machine, largest(accounts, MAX_ACCOUNTS))
+                (machine, largest(accounts, |account| account, MAX_ACCOUNTS))
             })
             .collect()
     }
@@ -94,6 +109,7 @@ pub struct Usage {
     today: Date,
     windows: [Window; WINDOWS.len()],
     history: BTreeMap<(DayName, Machine), Totals>,
+    calendar: BTreeMap<Date, u128>,
 }
 
 impl Usage {
@@ -103,12 +119,22 @@ impl Usage {
             today,
             windows: Default::default(),
             history: BTreeMap::new(),
+            calendar: BTreeMap::new(),
         }
     }
 
-    /// Whether `day` is in any window or the history.
+    /// Whether `day` is in any window, the history or the calendar.
     pub fn covers(&self, day: DayName) -> bool {
-        self.within(day, HISTORY_DAYS)
+        (self.calendar_start()..=self.today).contains(&day.date())
+    }
+
+    /// Whether `day` is in any window of the tasks.
+    pub fn covers_tasks(&self, day: DayName) -> bool {
+        WINDOWS.iter().any(|(_, days)| self.within(day, *days))
+    }
+
+    fn calendar_start(&self) -> Date {
+        monday(self.today).saturating_sub(CALENDAR_WEEKS.weeks())
     }
 
     fn within(&self, day: DayName, days: i64) -> bool {
@@ -118,12 +144,12 @@ impl Usage {
     /// Adds a covered day of `machine`.
     pub fn add(&mut self, machine: &Machine, day: DayName, file: &DayFile) {
         let covered = WINDOWS.map(|(_, days)| self.within(day, days));
-        let history = self.history.entry((day, machine.clone())).or_default();
+        let mut all = Totals::default();
 
         for row in file.rows() {
             let totals = Totals::of(row);
 
-            history.add(&totals);
+            all.add(&totals);
 
             for (window, _) in self.windows.iter_mut().zip(covered).filter(|(_, c)| *c) {
                 let model = (machine.clone(), row.account.clone(), row.model.clone());
@@ -140,19 +166,42 @@ impl Usage {
                 }
             }
         }
+
+        *self.calendar.entry(day.date()).or_default() += all.without_cache_reads();
+
+        if self.within(day, HISTORY_DAYS) {
+            self.history.insert((day, machine.clone()), all);
+        }
     }
 
-    /// The text of all metrics, with the `limits` of each account and the time of each
-    /// machine's `last_push`.
+    /// Adds a covered day of `machine` whose projects are task ids.
+    pub fn add_tasks(&mut self, machine: &Machine, day: DayName, file: &DayFile) {
+        let covered = WINDOWS.map(|(_, days)| self.within(day, days));
+
+        for (window, _) in self.windows.iter_mut().zip(covered).filter(|(_, c)| *c) {
+            for row in file.rows() {
+                window
+                    .tasks
+                    .entry((machine.clone(), row.project.clone()))
+                    .or_default()
+                    .add(&Totals::of(row));
+            }
+        }
+    }
+
+    /// The text of all metrics, with the `limits` of each account, the time of each machine's
+    /// `last_push` and its `task_names`.
     pub fn text(
         &self,
         limits: &BTreeMap<Account, Vec<Limit>>,
         last_push: &BTreeMap<Machine, Int53>,
+        task_names: &BTreeMap<Machine, TaskNames>,
     ) -> String {
         let mut text = String::new();
 
         self.write_models(&mut text);
         self.write_projects(&mut text);
+        self.write_tasks(&mut text, task_names);
         gauge(
             &mut text,
             "claude_usage_day_tokens",
@@ -161,6 +210,7 @@ impl Usage {
                 by_kind(format!(r#"day="{day}",machine="{machine}""#), totals)
             }),
         );
+        self.write_calendar(&mut text);
         write_limits(&mut text, limits);
         gauge(
             &mut text,
@@ -185,6 +235,7 @@ impl Usage {
             let accounts = window.largest_accounts();
             let kept = largest(
                 window.models.iter().map(|((_, _, m), t)| (m.as_str(), t)),
+                |model| model,
                 MAX_MODELS,
             );
             let folded = sums(window.models.iter().map(|((machine, account, model), t)| {
@@ -236,8 +287,8 @@ impl Usage {
         let mut projects = Vec::new();
 
         for (name, window) in self.named_windows() {
-            let all = || window.projects.iter().map(|(p, t)| (p.as_str(), t));
-            let kept = largest(all(), MAX_PROJECTS);
+            let all = || window.projects.iter().map(|(p, t)| (shown_project(p), t));
+            let kept = largest(all(), |project| project, MAX_PROJECTS);
 
             for (project, totals) in sums(all().map(|(p, t)| (kept_or_other(&kept, p), t))) {
                 projects.push((format!(r#"window="{name}",project="{project}""#), totals));
@@ -257,6 +308,76 @@ impl Usage {
             "claude_usage_project_cost_usd",
             "Estimated cost of a project, without the calls that have no known price.",
             projects.iter().filter_map(cost),
+        );
+    }
+
+    fn write_tasks(&self, text: &mut String, task_names: &BTreeMap<Machine, TaskNames>) {
+        let mut tasks = Vec::new();
+
+        for (window_name, window) in self.named_windows() {
+            let all = || {
+                window
+                    .tasks
+                    .iter()
+                    .map(|((m, task), t)| ((m, task.as_str()), t))
+            };
+            let kept = largest(all(), |(_, task)| task, MAX_TASKS);
+            let folded = sums(all().map(|((machine, task), t)| {
+                let shown = if kept.contains(&(machine, task)) {
+                    task
+                } else {
+                    OTHER
+                };
+
+                ((machine, shown), t)
+            }));
+
+            for ((machine, task), totals) in folded {
+                let given = task_names.get(machine).and_then(|names| names.name(task));
+                let name = given.map_or(task, |name| name.as_str());
+                let labels = format!(
+                    r#"window="{window_name}",machine="{machine}",task="{task}",name="{name}""#
+                );
+
+                tasks.push((labels, totals));
+            }
+        }
+
+        gauge(
+            text,
+            "claude_usage_task_tokens",
+            "Tokens of a task in the window's UTC days.",
+            tasks
+                .iter()
+                .map(|(labels, totals)| (labels, totals.all_tokens())),
+        );
+        gauge(
+            text,
+            "claude_usage_task_cost_usd",
+            "Estimated cost of a task, without the calls that have no known price.",
+            tasks.iter().filter_map(cost),
+        );
+    }
+
+    fn write_calendar(&self, text: &mut String) {
+        let days = self
+            .calendar_start()
+            .series(1.day())
+            .take_while(|day| *day <= self.today);
+
+        gauge(
+            text,
+            "claude_usage_calendar_tokens",
+            "Tokens of a UTC day on all machines, without cache reads.",
+            days.map(|day| {
+                let labels = format!(
+                    r#"day="{day}",week="{}",weekday="{}""#,
+                    monday(day),
+                    day.strftime("%a")
+                );
+
+                (labels, self.calendar.get(&day).copied().unwrap_or_default())
+            }),
         );
     }
 }
@@ -286,6 +407,18 @@ fn write_limits(text: &mut String, limits: &BTreeMap<Account, Vec<Limit>>) {
     );
 }
 
+fn monday(day: Date) -> Date {
+    day.saturating_sub(day.weekday().to_monday_zero_offset().days())
+}
+
+fn shown_project(project: &Project) -> &str {
+    if project.as_str().contains(TASK_DIRECTORY) {
+        TASK_PROJECT
+    } else {
+        project.as_str()
+    }
+}
+
 fn wide(count: Int53) -> u128 {
     u64::from(count).into()
 }
@@ -300,21 +433,17 @@ fn sums<'a, K: Ord>(parts: impl Iterator<Item = (K, &'a Totals)>) -> BTreeMap<K,
     sums
 }
 
-fn largest<'a>(
-    parts: impl Iterator<Item = (&'a str, &'a Totals)>,
+fn largest<'a, K: Ord>(
+    parts: impl Iterator<Item = (K, &'a Totals)>,
+    name: fn(&K) -> &str,
     count: usize,
-) -> BTreeSet<&'a str> {
-    let mut names: Vec<(&str, Totals)> = sums(parts.filter(|(name, _)| *name != OTHER))
-        .into_iter()
-        .collect();
+) -> BTreeSet<K> {
+    let named = parts.filter(|(key, _)| name(key) != OTHER);
+    let mut keys: Vec<(K, Totals)> = sums(named).into_iter().collect();
 
-    names.sort_by_key(|(_, totals)| Reverse(totals.all_tokens()));
+    keys.sort_by_key(|(_, totals)| Reverse(totals.all_tokens()));
 
-    names
-        .into_iter()
-        .take(count)
-        .map(|(name, _)| name)
-        .collect()
+    keys.into_iter().take(count).map(|(key, _)| key).collect()
 }
 
 fn kept_or_other<'a>(kept: &BTreeSet<&str>, name: &'a str) -> &'a str {

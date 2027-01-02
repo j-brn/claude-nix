@@ -13,6 +13,7 @@ mod days;
 mod files;
 mod hub;
 mod limits;
+mod machine_files;
 mod metrics;
 mod tokens;
 mod web;

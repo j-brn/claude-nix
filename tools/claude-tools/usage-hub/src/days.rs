@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
+use anyhow::Result;
 use usage_format::{DayFile, DayName, Machine, MachineIndex, Sha256Hex};
 
 use crate::files::{self, Replacement, StoreError};
@@ -82,6 +83,13 @@ impl Days {
         known
             .then(|| files::read(&self.root.join(machine.as_str()), &day.to_string()))
             .transpose()
+    }
+
+    /// The content of a day in the index.
+    pub fn day(&self, machine: &Machine, day: DayName) -> Result<Option<DayFile>> {
+        let bytes = self.read(machine, day)?;
+
+        Ok(bytes.map(|bytes| DayFile::parse(&bytes)).transpose()?)
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<Machine, MachineIndex>> {
