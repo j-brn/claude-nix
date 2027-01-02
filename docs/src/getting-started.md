@@ -84,7 +84,7 @@ cat hostkey
 Compare the fingerprint with the one the server's operator publishes, since `ssh-keyscan` trusts whatever answers. If they match, put the line that `cat` prints into `claude.jail.knownHosts`, in place of the commented line above, and switch.
 
 - The line must not be hashed, so do not pass `-H`. The jail's SSH agent filter and git relay skip hashed lines and `@cert-authority` lines, so a login to a host listed only that way is refused. If a host listed by a hashed line runs a server older than OpenSSH 8.9, a login as `git` asks you instead, without naming the host.
-- The jail's SSH accepts only `ssh-ed25519` and `ssh-rsa` host keys. Use the Ed25519 key where the server has one: with `ssh-rsa` the jail asks for a SHA-1 signature, which OpenSSH servers refuse by default.
+- The jail's SSH accepts only Ed25519 and RSA host keys, in lines with `ssh-ed25519` or `ssh-rsa`. For an RSA key, the server must sign with SHA-2, which OpenSSH does since 7.2.
 - For a port other than 22, add `-p <port>`. The line then names the host as `[host]:port`.
 
 After your first session has started, test it with:
