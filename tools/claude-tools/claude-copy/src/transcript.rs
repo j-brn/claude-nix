@@ -1,6 +1,7 @@
 //! The session's transcript, found through its hint, and what its last answers offer to copy.
 //! Every jail can write both files.
 
+mod links;
 mod markdown;
 
 use std::fs::{self, File};
